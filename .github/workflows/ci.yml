@@ -27,6 +27,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      # Cargo.toml optimises Bevy and the build tools for speed when running.
+      # Here they're built once and barely run, so build them quickly instead.
+      - name: Don't optimise dependencies
+        shell: bash
+        run: printf '[profile.dev]\ndebug = 0\n[profile.dev.package."*"]\nopt-level = 0\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
       - uses: Swatinem/rust-cache@v2
       - name: Install what Bevy links to
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev libudev-dev
@@ -47,5 +52,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # Cargo.toml optimises Bevy and the build tools for speed when running.
+      # Here they're built once and barely run, so build them quickly instead.
+      - name: Don't optimise dependencies
+        shell: bash
+        run: printf '[profile.dev]\ndebug = 0\n[profile.dev.package."*"]\nopt-level = 0\n' >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets --locked
