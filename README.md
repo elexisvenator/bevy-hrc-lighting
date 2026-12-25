@@ -97,7 +97,7 @@ fn setup(mut commands: Commands) {
     // A wall and a lamp.
     commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
     commands.spawn((
-        LightShape(Shape::disc(Vec2::ZERO, 12.0, Material::lamp(Vec3::new(8.0, 6.0, 4.0)))),
+        LightShape(Shape::disc(Vec2::ZERO, 24.0, Material::lamp(Vec3::new(20.0, 15.0, 10.0)))),
         Transform::from_xyz(200.0, 0.0, 0.0),
     ));
 }
