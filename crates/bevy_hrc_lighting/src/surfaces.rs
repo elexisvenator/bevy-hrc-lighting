@@ -129,6 +129,21 @@ pub(super) fn drawn_image(format: TextureFormat) -> Image {
     }
 }
 
+/// Gives a camera that draws into an image the scale factor of the lit
+/// `camera`'s target, as an image has none of its own: on a screen scaled
+/// to 150%, say, it would see half as much again. Whether it changed, when
+/// its projection must be set again for Bevy to notice.
+pub(super) fn match_scale(camera: &Camera, target: &mut Mut<RenderTarget>) -> bool {
+    let scale = camera.target_scaling_factor().unwrap_or(1.0);
+    if !matches!(&**target, RenderTarget::Image(image) if image.scale_factor != scale) {
+        return false;
+    }
+    if let RenderTarget::Image(image) = &mut **target {
+        image.scale_factor = scale;
+    }
+    true
+}
+
 /// Gives each camera with new [`LightSurfaces`] its images and the cameras
 /// that draw them. Images are a pixel until [`fit_surfaces`] knows the
 /// viewport.
@@ -167,8 +182,8 @@ fn add_surface_cameras(
 }
 
 /// Keeps each map's image the size of its camera's viewport, and its
-/// camera's projection and order in step with the lit camera's. The camera
-/// rests while nothing is shaded.
+/// camera's scale, projection and order in step with the lit camera's. The
+/// camera rests while nothing is shaded.
 fn fit_surfaces(
     cameras: Query<
         (
@@ -184,6 +199,7 @@ fn fit_surfaces(
     mut maps: Query<(
         &LightSurfaceCamera,
         &mut Camera,
+        &mut RenderTarget,
         &mut Projection,
         &mut RenderLayers,
     )>,
@@ -210,8 +226,13 @@ fn fit_surfaces(
             }
         }
         for &child in children {
-            let Ok((LightSurfaceCamera(map), mut map_camera, mut map_projection, mut layers)) =
-                maps.get_mut(child)
+            let Ok((
+                LightSurfaceCamera(map),
+                mut map_camera,
+                mut target,
+                mut map_projection,
+                mut layers,
+            )) = maps.get_mut(child)
             else {
                 continue;
             };
@@ -221,7 +242,8 @@ fn fit_surfaces(
             if map_camera.order != camera.order - 1 {
                 map_camera.order = camera.order - 1;
             }
-            if projection.is_changed() || map_projection.is_added() {
+            let scaled = match_scale(camera, &mut target);
+            if scaled || projection.is_changed() || map_projection.is_added() {
                 *map_projection = Projection::clone(&projection);
             }
             if let Some(wanted) = map.layers(surfaces)

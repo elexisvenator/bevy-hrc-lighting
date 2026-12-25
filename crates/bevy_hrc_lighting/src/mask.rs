@@ -11,7 +11,7 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{Extent3d, TextureFormat};
 use bevy::render::view::DebandDither;
 
-use super::surfaces::drawn_image;
+use super::surfaces::{drawn_image, match_scale};
 use super::{LightView, RadianceCascades2d};
 
 pub(super) fn build(app: &mut App) {
@@ -81,7 +81,7 @@ fn add_mask_cameras(
 }
 
 /// Keeps each mask's image the size of its camera's viewport, and its
-/// camera's projection, layers and order in step with the lit camera's. The
+/// camera's scale, projection, layers and order in step with the lit camera's. The
 /// camera rests while its view isn't shown lit.
 fn fit_masks(
     cameras: Query<
@@ -95,7 +95,15 @@ fn fit_masks(
         ),
         Without<LightMaskCamera>,
     >,
-    mut masks: Query<(&mut Camera, &mut Projection, &mut RenderLayers), With<LightMaskCamera>>,
+    mut masks: Query<
+        (
+            &mut Camera,
+            &mut RenderTarget,
+            &mut Projection,
+            &mut RenderLayers,
+        ),
+        With<LightMaskCamera>,
+    >,
     mut images: ResMut<Assets<Image>>,
 ) {
     for (camera, projection, mask, LightMaskImage(image), children, lit) in &cameras {
@@ -111,7 +119,8 @@ fn fit_masks(
             });
         }
         for &child in children {
-            let Ok((mut mask_camera, mut mask_projection, mut layers)) = masks.get_mut(child)
+            let Ok((mut mask_camera, mut target, mut mask_projection, mut layers)) =
+                masks.get_mut(child)
             else {
                 continue;
             };
@@ -121,7 +130,8 @@ fn fit_masks(
             if mask_camera.order != camera.order - 1 {
                 mask_camera.order = camera.order - 1;
             }
-            if projection.is_changed() || mask_projection.is_added() {
+            let scaled = match_scale(camera, &mut target);
+            if scaled || projection.is_changed() || mask_projection.is_added() {
                 *mask_projection = Projection::clone(&projection);
             }
             if *layers != mask.layers {

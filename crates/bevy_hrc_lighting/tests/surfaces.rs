@@ -612,6 +612,55 @@ fn emissive_maps_glow_in_unlit_space() {
     glows_all_over(&pixels);
 }
 
+/// On a screen scaled to 200%, maps and masks still land on what they're
+/// for: here a glow and the only unlit part, each away from the middle.
+#[test]
+fn maps_and_masks_line_up_on_scaled_screens() {
+    let at = |layer: usize, colour: Vec3, x: f32, width: f32| {
+        (
+            Sprite::from_color(
+                Color::linear_rgb(colour.x, colour.y, colour.z),
+                Vec2::new(width, SIZE as f32),
+            ),
+            Transform::from_xyz(x, 0.0, 0.0),
+            RenderLayers::layer(layer),
+        )
+    };
+    let Some(pixels) = render_with(
+        open(),
+        EdgeRing::dark(),
+        Some(plain()),
+        |world| {
+            // The view is 32 units across. The glow is 4 to 12 right of the
+            // middle, and all but the leftmost 4 is lit, by no light.
+            world.spawn(at(EMISSIVE, Vec3::new(0.5, 0.0, 0.0), 8.0, 8.0));
+            world.spawn(at(MASK, Vec3::ONE, 2.0, 28.0));
+        },
+        |camera| {
+            camera.insert(LightMask {
+                layers: RenderLayers::layer(MASK),
+            });
+            let mut target = camera.get_mut::<RenderTarget>().unwrap();
+            let RenderTarget::Image(image) = &mut *target else {
+                unreachable!()
+            };
+            image.scale_factor = 2.0;
+        },
+    ) else {
+        return;
+    };
+    let columns = [
+        ("unlit", 1..7, 1.0),
+        ("dark", 9..39, 0.0),
+        ("glow", 41..55, 0.5),
+        ("dark", 57..63, 0.0),
+    ];
+    for (name, xs, expect) in columns {
+        let red = mean(&pixels, xs.clone()).x;
+        assert!((red - expect).abs() < 0.01, "{name} at {xs:?} is {red}");
+    }
+}
+
 /// A wall down the middle shades the floor right beside it, and not far
 /// from it.
 #[test]
@@ -1067,8 +1116,16 @@ fn capture(app: &mut App, target: &Handle<Image>) -> Vec<Vec<Vec3>> {
         app.update();
         if frame == 20 {
             let captured = captured.clone();
-            app.world_mut()
-                .spawn(Screenshot::image(target.clone()))
+            let world = app.world_mut();
+            // As the camera has it: at another scale it's another target.
+            let target = world
+                .query::<&RenderTarget>()
+                .iter(world)
+                .find(|t| t.as_image() == Some(target))
+                .expect("no camera draws the target")
+                .clone();
+            world
+                .spawn(Screenshot(target))
                 .observe(move |shot: On<ScreenshotCaptured>| {
                     *captured.lock().unwrap() = Some(shot.image.clone());
                 });
