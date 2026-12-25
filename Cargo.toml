@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/hrc-lighting", "crates/bevy-hrc-lighting"]
+
+# Both crates are released together, under one version. The release workflow
+# rewrites the two marked lines; don't move them onto others.
+[workspace.package]
+version = "0.1.0" # release
+edition = "2024"
+rust-version = "1.97.1"
+authors = ["Ben Edwards"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/elexisvenator/bevy-hrc-lighting"
+
+[workspace.dependencies]
+hrc-lighting = { path = "crates/hrc-lighting", version = "0.1.0" } # release
+# With no features: the plugin picks its own.
+bevy = { version = "0.20.1", default-features = false }
+glam = "0.33.12" # must match the version Bevy uses
+# Half floats, for textures. Already in the tree through wgpu.
+half = "2.7"
+# The engine talks to wgpu directly, and under Bevy it runs on Bevy's own
+# device and queue, so this must be the wgpu Bevy uses.
+wgpu = "30.0.2"
+# The WESL shader compiler: the version Bevy compiles its own shaders with.
+wesl = { version = "0.6.0", features = ["naga-ext"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Every unsafe block explains why it is sound (`// SAFETY: ...`).
+undocumented_unsafe_blocks = "warn"
+# Bevy systems routinely take many parameters and nested query types.
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+# Bevy's recommendation: some optimisation for this code in dev builds, and
+# full optimisation for dependencies. The CPU reference is slow without it.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

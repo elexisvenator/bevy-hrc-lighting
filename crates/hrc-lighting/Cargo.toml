@@ -1,0 +1,27 @@
+[package]
+name = "hrc-lighting"
+description = "2D global illumination on the GPU with holographic radiance cascades: soft shadows, bounce light, glass and fog, on plain wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["lighting", "global-illumination", "radiance-cascades", "2d", "wgpu"]
+categories = ["graphics", "rendering", "game-development"]
+# The tests compare against images too big to ship.
+exclude = ["/tests"]
+
+[dependencies]
+glam = { workspace = true }
+half = { workspace = true }
+# PNG dumps of any grid, for tests, examples and debugging.
+image = { version = "0.25", default-features = false, features = ["png"] }
+wgpu = { workspace = true }
+
+[build-dependencies]
+wesl = { workspace = true }
+
+[lints]
+workspace = true

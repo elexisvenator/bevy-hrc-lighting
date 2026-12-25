@@ -1,0 +1,82 @@
+name: Release
+
+# Only ever started by hand: Actions > Release > Run workflow. It checks the
+# code, sets the version, publishes both crates to crates.io, then tags the
+# commit and makes a GitHub release. See RELEASING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, such as 0.2.0"
+        required: true
+        type: string
+      dry_run:
+        description: "Only check that it would work: publish and push nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Publish
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # push the version and tag, make the release
+      id-token: write # prove to crates.io which workflow this is
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version and branch
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::'$VERSION' isn't a version like 0.2.0 (no leading v)"; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Release from main, not $GITHUB_REF"; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install what Bevy links to
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev libudev-dev
+      - name: Refuse a version that's already released
+        run: |
+          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then echo "::error::v$VERSION is already tagged"; exit 1; fi
+      - name: Set the version
+        run: |
+          ./scripts/set-version.sh "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --quiet || git commit -am "Release $VERSION"
+      - name: Package both crates and build them as they'd be downloaded
+        run: cargo publish --workspace --dry-run --locked
+      - name: Sign in to crates.io
+        if: ${{ !inputs.dry_run }}
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+      # Skips a crate that's already up at this version, so a release that
+      # failed halfway can be run again.
+      - name: Publish to crates.io
+        if: ${{ !inputs.dry_run }}
+        run: ./scripts/publish.sh "$VERSION"
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - name: Tag it and make the GitHub release
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git tag -a "v$VERSION" -m "Release $VERSION"
+          git push --atomic origin HEAD:main "v$VERSION"
+          gh release create "v$VERSION" --title "v$VERSION" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

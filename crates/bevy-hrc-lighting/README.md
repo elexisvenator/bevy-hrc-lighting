@@ -1,0 +1,42 @@
+# bevy-hrc-lighting
+
+2D global illumination for [Bevy](https://bevy.org) with holographic radiance cascades (HRC): soft shadows from any number of lights, bounce light, tinted glass, glowing fog, sunlight, normal maps, metal, wetness and ambient occlusion.
+
+![A demo scene of nine rooms, each lit differently](https://raw.githubusercontent.com/elexisvenator/bevy-hrc-lighting/main/docs/images/gallery.png)
+
+```rust,no_run
+use bevy::camera::Hdr;
+use bevy::prelude::*;
+use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+
+fn main() {
+    App::new()
+        .add_plugins((DefaultPlugins, LightingPlugin))
+        .add_systems(Startup, setup)
+        .run();
+}
+
+fn setup(mut commands: Commands) {
+    // A camera lit by grids that follow it.
+    let grid = LightGrid::new(UVec2::splat(64), 1.0);
+    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    // Something to light: any sprite will do.
+    commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
+    // A wall and a lamp.
+    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn((
+        LightShape(Shape::disc(Vec2::ZERO, 12.0, Material::lamp(Vec3::new(8.0, 6.0, 4.0)))),
+        Transform::from_xyz(200.0, 0.0, 0.0),
+    ));
+}
+```
+
+The method is from [Holographic Radiance Cascades for 2D Global Illumination](https://arxiv.org/abs/2505.02041) by Rouli Freeman, Alexander Sannikov and Adrian Margel (2025). The engine is a crate of its own, [`hrc-lighting`](https://crates.io/crates/hrc-lighting), with no Bevy in it.
+
+**Built with AI:** almost all of this code, its tests and its docs were written by Claude, Anthropic's AI model, under a person's direction. The [project readme](https://github.com/elexisvenator/bevy-hrc-lighting#built-with-ai) says how, and has more pictures, the full feature list, timings and the limits.
+
+| bevy-hrc-lighting | Bevy |
+| --- | --- |
+| 0.1 | 0.20 |
+
+Licensed under [MIT](https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/LICENSE-MIT) or [Apache-2.0](https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/LICENSE-APACHE), as you prefer.

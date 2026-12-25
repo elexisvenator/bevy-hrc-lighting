@@ -1,0 +1,177 @@
+# bevy-hrc-lighting
+
+[![CI](https://github.com/elexisvenator/bevy-hrc-lighting/actions/workflows/ci.yml/badge.svg)](https://github.com/elexisvenator/bevy-hrc-lighting/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+
+Real-time 2D global illumination on the GPU, with holographic radiance cascades (HRC). Every light casts soft shadows, light bounces off walls and takes their colour, glass tints it and fog glows in it. There's no noise, no ghosting, and no limit on the number of lights: the cost depends on the size of the grid, not on what's in it.
+
+![Nine rooms, each lit differently: shadows, coloured lamps, tinted windows, glass and smoke, glowing gas, pillars, a strip light and a corridor](docs/images/gallery.png)
+
+This repository holds two crates:
+
+| Crate | What it is |
+| --- | --- |
+| [`bevy-hrc-lighting`](crates/bevy-hrc-lighting) | The [Bevy](https://bevy.org) plugin. Start here if you use Bevy. |
+| [`hrc-lighting`](crates/hrc-lighting) | The engine, on plain [wgpu](https://wgpu.rs) with no Bevy, for any other renderer. |
+
+> **This code was written by AI.** Claude, Anthropic's AI model, wrote nearly all of it, directed by a person. See [Built with AI](#built-with-ai) before you rely on it.
+
+## The method
+
+The lighting implements this paper:
+
+> Rouli Freeman, Alexander Sannikov, Adrian Margel. **[Holographic Radiance Cascades for 2D Global Illumination](https://arxiv.org/abs/2505.02041)**. arXiv:2505.02041, 2025.
+
+The idea and the algorithm are theirs. This project has no connection with them, and any mistakes in it are its own. The authors' implementation is [amitabha](https://github.com/entropylost/amitabha). What's added or changed here is listed in [the design doc](docs/design.md#departures-from-the-paper).
+
+## Features
+
+**Light**
+- Soft shadows from lights of any shape and number
+- Glass that tints light, and smoke and fog that dim it
+- Bounce light that picks up the colour of the walls
+- Fog that glows where light crosses it
+- Sunlight through windows, sharp at any distance, and light from the sky around
+- A light range, to make big grids cheaper
+
+**Surfaces**, from maps you draw as ordinary sprites
+- Normal and height maps
+- Roughness, metal and brushed metal
+- Wetness and dirt
+- Emissive maps, for screens and signs
+- Ambient occlusion, from height maps and walls
+
+**In Bevy**
+- Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
+- Images as light sources and blockers, for simulated smoke or painted maps (`LightLayer`)
+- Grids that follow the camera and change resolution as it zooms (`LightFollow`)
+- Masks for what's lit and what's left as drawn (`LightMask`)
+- Sprites that carry their own surface maps (`LitSprite`)
+- Works with HDR, bloom and tonemapping
+- Only what's on screen is lit, and nothing is worked out again while nothing changes
+
+## Pictures
+
+All from the sandbox example.
+
+| Bounce light off | Bounce light on |
+| --- | --- |
+| ![A room with a red wall and a green wall, lit by one lamp, with a black shadow behind the pillar](docs/images/bounce-off.png) | ![The same room, with red and green light spilling from the walls across the floor](docs/images/bounce-on.png) |
+
+| Fog that glows | Metal and brushed metal |
+| --- | --- |
+| ![Sunbeams crossing a room full of haze](docs/images/fog.png) | ![Domes and discs of polished and brushed metal with highlights](docs/images/metal.png) |
+
+| Lit without its surface maps | Lit with them |
+| --- | --- |
+| ![A storeroom of crates and drums, evenly lit and flat](docs/images/surfaces-off.png) | ![The same storeroom with bevels, highlights and shade between the crates](docs/images/surfaces-on.png) |
+
+![Nine rooms showing bounce light, fog, normal maps, bumps, metal, wet and dirty tiles, lit screens and crates](docs/images/materials.png)
+
+## Quick start
+
+```toml
+[dependencies]
+bevy = "0.20"
+bevy-hrc-lighting = "0.1"
+```
+
+```rust
+use bevy::camera::Hdr;
+use bevy::prelude::*;
+use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+
+fn main() {
+    App::new()
+        .add_plugins((DefaultPlugins, LightingPlugin))
+        .add_systems(Startup, setup)
+        .run();
+}
+
+fn setup(mut commands: Commands) {
+    // A camera lit by grids that follow it.
+    let grid = LightGrid::new(UVec2::splat(64), 1.0);
+    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    // Something to light: any sprite will do.
+    commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
+    // A wall and a lamp.
+    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn((
+        LightShape(Shape::disc(Vec2::ZERO, 12.0, Material::lamp(Vec3::new(8.0, 6.0, 4.0)))),
+        Transform::from_xyz(200.0, 0.0, 0.0),
+    ));
+}
+```
+
+For bounce light, set `grid.settings.directional = true` and `grid.bounce = Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`.
+
+Then look at the examples:
+
+```
+cargo run -p bevy-hrc-lighting --example minimal
+cargo run -p bevy-hrc-lighting --example sandbox
+cargo run -p bevy-hrc-lighting --example sandbox -- --scene materials --gi
+```
+
+In the sandbox you can paint walls, lamps, glass and smoke. It lists its keys on screen.
+
+| bevy-hrc-lighting | hrc-lighting | Bevy | wgpu |
+| --- | --- | --- | --- |
+| 0.1 | 0.1 | 0.20 | 30 |
+
+## Performance
+
+GPU time a frame at 1920 × 1080, by how many screen pixels each cell of light covers. Fewer pixels a cell means finer light, with sharper shadows and thinner walls.
+
+| Pixels per cell | Grid | Light | Light, with bounce | Everything on | GPU memory |
+| --- | --- | --- | --- | --- | --- |
+| 8 | 448 × 320 | 1.0 ms | 1.0 ms | 2.1 ms | 25 MiB |
+| **4** (the default) | 832 × 512 | 2.0 ms | 2.5 ms | 3.7 ms | 79 MiB |
+| 2 | 1536 × 960 | 5.8 ms | 7.0 ms | 8.2 ms | 190 MiB |
+| 1 | 3008 × 1728 | 18.7 ms | 20.4 ms | 21.3 ms | 702 MiB |
+
+- **Everything on** is light with bounce, plus applying it to the picture with every surface map and ambient occlusion (about 1.1 ms). Without maps, applying it takes about 0.3 ms. At 60 frames a second there are 16.7 ms to spend.
+- **Grid** is larger than the screen, so lamps just off it still light it. It's sized for the furthest zoom at that cell size.
+- **When nothing changes,** the light isn't worked out again, and only applying it is left. These figures are with lamps moving in every frame.
+- **Memory** is the engine's own, for one grid with bounce. Two grids following a camera share most of it.
+
+Measured on an RTX 4060 Laptop GPU running flat out at its power limit of about 38 W (Vulkan, Windows), with the sandbox's materials scene: medians of five warmed-up runs, which varied by up to about 30% either way. Before the laptop warms up it's 20 to 35% faster. To measure your own:
+
+```
+cargo run -p bevy-hrc-lighting --example sandbox -- --scene materials --gi --zoom 1 \
+    --pixels-per-cell 4 --no-vsync --frames 800 --screenshot out.png
+```
+
+It prints the time of each pass. `cargo run --release -p hrc-lighting --example bench` times the engine alone, pass by pass.
+
+## Limits
+
+- Top-down 2D only, and it needs compute shaders, so no WebGL.
+- No mirror reflections: gloss shows on bumps and bevels, not as an image in a puddle.
+- A slight cross shape round lamps, a few percent, which comes with the method.
+- Very small lamps (under about 8 cells) shimmer a little as they move.
+- The first time a grid size or setting is used on a machine, its shaders take a few seconds to compile. After that it's milliseconds.
+- Only tested on one NVIDIA GPU, with Vulkan on Windows. It should run wherever wgpu has compute shaders; reports are welcome.
+
+[The design doc](docs/design.md) has more on these, and on how it all works.
+
+## Built with AI
+
+Being clear about where this came from:
+
+- **Claude wrote it.** Nearly all of the code, shaders, tests and documentation here, this page included, was written by Claude (Opus 5.5 and 5.6), Anthropic's AI model, using [Claude Code](https://claude.com/claude-code). Every commit to the lighting code had it as a co-author.
+- **A person directed it.** Ben Edwards chose what to build, judged how it looked, asked for changes and decided what to keep. Don't take that as a line-by-line human review of the code.
+- **How it's checked.** By tests more than by reading: a brute-force CPU version sets what the light should be, a CPU transcription of the paper is checked against that, and the GPU engine is checked against the transcription. About 175 tests cover the engine and the plugin.
+- **What to make of that.** It's new and little used so far. Read the parts you depend on, and expect the API to change before 1.0.
+
+Contributions are welcome whether or not AI helped. If it did, please say so.
+
+## Contributing
+
+`cargo test --workspace` runs everything. Tests that need a GPU skip themselves without one. After changing the look on purpose, `LIGHTING_BLESS=1 cargo test -p hrc-lighting --test golden` saves new reference pictures. [RELEASING.md](RELEASING.md) covers releases.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+
+Unless you say otherwise, any contribution you submit for inclusion in this work, as defined in the Apache-2.0 license, is licensed as above, with no extra terms.

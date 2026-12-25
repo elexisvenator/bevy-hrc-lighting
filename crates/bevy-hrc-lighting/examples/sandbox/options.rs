@@ -1,0 +1,232 @@
+//! Command-line options.
+
+use bevy::prelude::*;
+use bevy_hrc_lighting::{LightView, Upscale};
+
+use crate::scenes::SceneChoice;
+use crate::sky::{START_SUN_ANGLE, Sky};
+
+/// Light grid cell sizes to pick from, in world units: grids of 1024² to
+/// 128².
+pub const CELL_SIZES: [f32; 4] = [2.0, 4.0, 8.0, 16.0];
+/// Starts at 512² cells, about two screen pixels each at the start zoom.
+const START_CELL: usize = 1;
+/// World units per screen pixel at the start: the canvas fits a 1080p
+/// window.
+const START_ZOOM: f32 = 2.0;
+
+/// How the sandbox starts, from the command line:
+///
+/// ```text
+/// --cell 0-3                  grid cell size (index into CELL_SIZES)
+/// --view lit|light|emission|absorption|unlit
+/// --upscale wall|bilinear|nearest
+/// --zoom F                    world units per screen pixel
+/// --centre X,Y                world point at the window's centre
+/// --scene gallery|materials|demo|u
+///                             nine bays of features, nine of bounce light
+///                             and surfaces, two rooms, or a
+///                             U-shaped hull in space
+/// --sky dark|sun|planet|sun+planet|sun-ring
+///                             light from outside (each scene has its own);
+///                             sun-ring is the sun in the edge ring, to compare
+/// --sun                       the same as --sky sun
+/// --sun-angle DEGREES         towards the sun, clockwise from screen right
+///                             (200: left and a little up)
+/// --no-bounce                 sunlit floors don't light their rooms
+/// --gi                        bounce light off walls (`G`)
+/// --light-all                 light the whole grid every frame, not only
+///                             what's in view (`F`)
+/// --no-fog                    smoke doesn't glow in light that crosses it
+///                             (`Y`; only with bounce light)
+/// --no-shading                light every pixel as flat matte floor, with
+///                             no normal maps, shine or the rest (`X`)
+/// --no-lean                   shade with light from four fixed directions,
+///                             not from where its lamps are (`E`)
+/// --grime                     dirty the control desk
+/// --dirt-cover N              how much of a screen's glow dirt hides, 0 to 1
+/// --range METRES              how far light travels (16 units a metre)
+/// --no-blur, --no-near-field  turn the engine's blur or near field off
+/// --still                     the lamps don't move or flicker (`M`)
+/// --power-cut                 start with the mains off (`P`)
+/// --follow                    light the view with grids that follow the camera
+///                             (cell size from the zoom, `[ ]` set pixels a cell)
+/// --pixels-per-cell N         follow the camera, with cells of about N screen
+///                             pixels, a power of two (4)
+/// --no-hud                    hide the text
+/// --no-labels                 hide the scene's labels
+/// --no-vsync                  don't wait for the display (to time frames)
+/// --fullscreen                borderless fullscreen at the monitor's resolution
+/// --oblong W:H                light only a band of the canvas shaped like a
+///                             W:H screen (16:9, 3:2), on an oblong grid
+/// --screenshot PATH           save one frame as PNG, print the frame time
+///                             and exit
+/// --frames N                  frames to run before the screenshot (30)
+/// --pan UNITS                 move the camera right this many world units a
+///                             second (to watch for shimmer)
+/// --sweep SECONDS             zoom in and out by up to 2x and back over this
+///                             long (to watch crossfades)
+/// ```
+#[derive(Resource, Clone)]
+pub struct Options {
+    pub cell: usize,
+    pub view: LightView,
+    pub upscale: Upscale,
+    pub zoom: f32,
+    pub centre: Vec2,
+    pub scene: SceneChoice,
+    pub sky: Option<Sky>,
+    pub sun_angle: f32,
+    pub bounce: bool,
+    pub gi: bool,
+    /// Light only what's in view, not the whole grid.
+    pub only_seen: bool,
+    pub fog: bool,
+    pub shading: bool,
+    pub lean: bool,
+    pub grime: bool,
+    pub dirt_cover: f32,
+    pub range: Option<f32>,
+    pub blur: bool,
+    pub near_field: bool,
+    pub hud: bool,
+    pub labels: bool,
+    pub vsync: bool,
+    pub screenshot: Option<String>,
+    pub frames: u32,
+    /// Borderless fullscreen at the monitor's own resolution.
+    pub fullscreen: bool,
+    /// Whether the lamps move and flicker.
+    pub animate: bool,
+    /// Whether the mains are on.
+    pub power: bool,
+    /// Grids that follow the camera, rather than one over the canvas.
+    pub follow: bool,
+    /// Screen pixels a cell of those.
+    pub pixels_per_cell: f32,
+    /// World units a second the camera moves right.
+    pub pan: f32,
+    /// Seconds the zoom takes to go in and out by up to 2x and back.
+    pub sweep: Option<f32>,
+    /// Light only a band of the canvas this high for its width, on an
+    /// oblong grid, as for a screen of that shape.
+    pub oblong: Option<f32>,
+}
+
+impl Options {
+    pub fn parse() -> Self {
+        let mut options = Self {
+            cell: START_CELL,
+            view: LightView::Lit,
+            upscale: Upscale::WallAware,
+            zoom: START_ZOOM,
+            centre: Vec2::new(-120.0, 0.0),
+            scene: SceneChoice::Gallery,
+            sky: None,
+            sun_angle: START_SUN_ANGLE,
+            bounce: true,
+            gi: false,
+            only_seen: true,
+            fog: true,
+            shading: true,
+            lean: true,
+            grime: false,
+            dirt_cover: 1.0,
+            range: None,
+            blur: true,
+            near_field: true,
+            hud: true,
+            labels: true,
+            vsync: true,
+            screenshot: None,
+            frames: 30,
+            fullscreen: false,
+            oblong: None,
+            animate: true,
+            power: true,
+            follow: false,
+            pixels_per_cell: 4.0,
+            pan: 0.0,
+            sweep: None,
+        };
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
+            match arg.as_str() {
+                "--cell" => options.cell = value().parse::<usize>().expect("--cell 0-3").min(3),
+                "--view" => {
+                    options.view = match value().as_str() {
+                        "light" => LightView::Light,
+                        "emission" => LightView::Emission,
+                        "absorption" => LightView::Absorption,
+                        "unlit" => LightView::Unlit,
+                        _ => LightView::Lit,
+                    }
+                }
+                "--upscale" => {
+                    options.upscale = match value().as_str() {
+                        "bilinear" => Upscale::Bilinear,
+                        "nearest" => Upscale::Nearest,
+                        _ => Upscale::WallAware,
+                    }
+                }
+                "--zoom" => options.zoom = value().parse().expect("--zoom F"),
+                "--fullscreen" => options.fullscreen = true,
+                "--oblong" => {
+                    let v = value();
+                    let (w, h) = v.split_once(':').expect("--oblong W:H");
+                    let (w, h): (f32, f32) = (w.parse().unwrap(), h.parse().unwrap());
+                    options.oblong = Some(h / w);
+                }
+                "--centre" => {
+                    let v = value();
+                    let (x, y) = v.split_once(',').expect("--centre X,Y");
+                    options.centre = Vec2::new(x.parse().unwrap(), y.parse().unwrap());
+                }
+                "--scene" => {
+                    options.scene = match value().as_str() {
+                        "u" => SceneChoice::U,
+                        "demo" => SceneChoice::Demo,
+                        "materials" => SceneChoice::Materials,
+                        _ => SceneChoice::Gallery,
+                    }
+                }
+                "--sky" => options.sky = Some(Sky::parse(&value())),
+                "--sun" => options.sky = Some(Sky::Sun),
+                "--sun-angle" => {
+                    let degrees: f32 = value().parse().expect("--sun-angle DEGREES");
+                    options.sun_angle = degrees.to_radians();
+                }
+                "--no-bounce" => options.bounce = false,
+                "--gi" => options.gi = true,
+                "--light-all" => options.only_seen = false,
+                "--no-fog" => options.fog = false,
+                "--no-shading" => options.shading = false,
+                "--no-lean" => options.lean = false,
+                "--grime" => options.grime = true,
+                "--dirt-cover" => {
+                    options.dirt_cover = value().parse().expect("--dirt-cover 0 to 1");
+                }
+                "--range" => options.range = Some(value().parse().expect("--range METRES")),
+                "--no-blur" => options.blur = false,
+                "--no-near-field" => options.near_field = false,
+                "--still" => options.animate = false,
+                "--power-cut" => options.power = false,
+                "--follow" => options.follow = true,
+                "--pixels-per-cell" => {
+                    options.follow = true;
+                    options.pixels_per_cell = value().parse().expect("--pixels-per-cell N");
+                }
+                "--pan" => options.pan = value().parse().expect("--pan UNITS"),
+                "--sweep" => options.sweep = Some(value().parse().expect("--sweep SECONDS")),
+                "--no-hud" => options.hud = false,
+                "--no-labels" => options.labels = false,
+                "--no-vsync" => options.vsync = false,
+                "--screenshot" => options.screenshot = Some(value()),
+                "--frames" => options.frames = value().parse().expect("--frames N"),
+                other => panic!("unknown option {other}"),
+            }
+        }
+        options
+    }
+}

@@ -1,0 +1,1130 @@
+//! The render world: each [`LightGrid`]'s inputs drawn from the world's
+//! shapes and layers and lit by its [`HrcEngine`], before the cameras, and
+//! the composite after each lit camera's main pass.
+
+use bevy::core_pipeline::Core2dSystems;
+use bevy::core_pipeline::schedule::{Core2d, camera_driver};
+use bevy::platform::collections::HashMap;
+use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::renderer::{
+    RenderAdapter, RenderContext, RenderDevice, RenderGraph, RenderQueue, ViewQuery,
+};
+use bevy::render::texture::{CachedTexture, GpuImage, TextureCache};
+use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderSystems};
+use hrc_lighting::gpu::wgpu::{
+    self,
+    util::{BufferInitDescriptor, DeviceExt},
+};
+
+use super::{
+    Background, LightGrid, LightLayer, LightLayerSurface, LightMaskImage, LightShape,
+    LightSurfaceImages, LightView, RadianceCascades2d, Upscale,
+};
+use hrc_lighting::gpu::textures::output_texture;
+use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, shaders};
+use hrc_lighting::reference::hrc::{Quadrant, Settings};
+use hrc_lighting::scene::{SIDE_STEP, valid_side};
+use hrc_lighting::shapes::{GridShape, Outline, Placement, Shape};
+use hrc_lighting::{Bounce, EdgeRing, Sun};
+
+pub(super) fn build(render_app: &mut SubApp) {
+    render_app
+        .init_resource::<ExtractedGrids>()
+        .init_resource::<ExtractedShapes>()
+        .init_resource::<ExtractedLayers>()
+        .init_resource::<ImageChanges>()
+        .init_resource::<GridEngines>()
+        .init_resource::<CompositePipelines>()
+        .add_systems(
+            ExtractSchedule,
+            (
+                extract_grids,
+                extract_shapes,
+                extract_layers,
+                extract_changes,
+            ),
+        )
+        .add_systems(
+            Render,
+            (prepare_engines, prepare_pipelines).in_set(RenderSystems::Prepare),
+        )
+        .add_systems(RenderGraph, run_engines.before(camera_driver))
+        .add_systems(
+            Core2d,
+            composite
+                .in_set(Core2dSystems::EarlyPostProcess)
+                .after(Core2dSystems::MainPass)
+                .before(Core2dSystems::PostProcess),
+        );
+}
+
+/// A grid as the render world sees it, keyed by its main-world entity.
+struct ExtractedGrid {
+    size: UVec2,
+    cell_size: f32,
+    centre: Vec2,
+    background: Background,
+    /// The glow image and its world rectangle.
+    glow: Option<(AssetId<Image>, Vec2, Vec2)>,
+    settings: Settings,
+    edge: EdgeRing,
+    sun: Option<Sun>,
+    bounce: Option<Bounce>,
+    only_seen: bool,
+    only_quadrant: Option<Quadrant>,
+}
+
+impl ExtractedGrid {
+    fn placement(&self) -> Placement {
+        Placement::centred(self.centre, self.size, self.cell_size)
+    }
+}
+
+#[derive(Resource, Default)]
+struct ExtractedGrids(HashMap<Entity, ExtractedGrid>);
+
+fn extract_grids(
+    mut extracted: ResMut<ExtractedGrids>,
+    grids: Extract<Query<(Entity, &LightGrid, &GlobalTransform)>>,
+) {
+    extracted.0.clear();
+    for (entity, grid, transform) in &grids {
+        extracted.0.insert(
+            entity,
+            ExtractedGrid {
+                size: grid.size,
+                cell_size: grid.cell_size,
+                centre: transform.translation().truncate(),
+                background: grid.background,
+                glow: grid.glow.as_ref().map(|g| (g.image.id(), g.min, g.max)),
+                settings: grid.settings,
+                edge: grid.edge.clone(),
+                sun: grid.sun,
+                bounce: grid.bounce,
+                only_seen: grid.only_seen,
+                only_quadrant: grid.only_quadrant,
+            },
+        );
+    }
+}
+
+/// Every visible shape, in world units.
+#[derive(Resource, Default)]
+struct ExtractedShapes(Vec<Shape>);
+
+fn extract_shapes(
+    mut extracted: ResMut<ExtractedShapes>,
+    shapes: Extract<Query<(&LightShape, &GlobalTransform, &InheritedVisibility)>>,
+) {
+    extracted.0.clear();
+    extracted.0.extend(
+        shapes
+            .iter()
+            .filter(|(_, _, visible)| visible.get())
+            .map(|(LightShape(shape), transform, _)| in_world(shape, transform)),
+    );
+}
+
+/// A shape in its entity's frame moved into the world.
+fn in_world(shape: &Shape, transform: &GlobalTransform) -> Shape {
+    let affine = transform.affine();
+    let point = |p: Vec2| affine.transform_point3(p.extend(0.0)).truncate();
+    let outline = match shape.outline {
+        Outline::Capsule { a, b, radius } => {
+            let scale = affine.matrix3.x_axis.truncate().length()
+                + affine.matrix3.y_axis.truncate().length();
+            Outline::Capsule {
+                a: point(a),
+                b: point(b),
+                radius: radius * scale / 2.0,
+            }
+        }
+        Outline::Triangle(points) => Outline::Triangle(points.map(point)),
+    };
+    Shape { outline, ..*shape }
+}
+
+/// A visible layer: its images and world rectangle.
+struct ExtractedLayer {
+    emission: AssetId<Image>,
+    absorption: AssetId<Image>,
+    surface: Option<AssetId<Image>>,
+    min: Vec2,
+    max: Vec2,
+}
+
+#[derive(Resource, Default)]
+struct ExtractedLayers(Vec<ExtractedLayer>);
+
+fn extract_layers(
+    mut extracted: ResMut<ExtractedLayers>,
+    layers: Extract<
+        Query<(
+            &LightLayer,
+            Option<&LightLayerSurface>,
+            &GlobalTransform,
+            &InheritedVisibility,
+        )>,
+    >,
+) {
+    extracted.0.clear();
+    for (layer, surface, transform, visible) in &layers {
+        if visible.get() {
+            let centre = transform.translation().truncate();
+            extracted.0.push(ExtractedLayer {
+                emission: layer.emission.id(),
+                absorption: layer.absorption.id(),
+                surface: surface.map(|s| s.0.id()),
+                min: centre - layer.size / 2.0,
+                max: centre + layer.size / 2.0,
+            });
+        }
+    }
+}
+
+/// When each image last changed, in frames, to tell whether layers have.
+#[derive(Resource, Default)]
+struct ImageChanges {
+    frame: u64,
+    last: HashMap<AssetId<Image>, u64>,
+}
+
+fn extract_changes(
+    mut changes: ResMut<ImageChanges>,
+    mut events: Extract<MessageReader<AssetEvent<Image>>>,
+) {
+    changes.frame += 1;
+    let frame = changes.frame;
+    for event in events.read() {
+        match *event {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+                changes.last.insert(id, frame);
+            }
+            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
+                changes.last.remove(&id);
+            }
+            AssetEvent::LoadedWithDependencies { .. } => {}
+        }
+    }
+}
+
+/// All that a grid's light depends on, besides its size, settings and
+/// edge: while it stays the same, so does the light, once settled.
+#[derive(PartialEq)]
+struct LitFrom {
+    placement: Placement,
+    background: Background,
+    shapes: Vec<GridShape>,
+    /// Each layer's images and when they last changed, and its rectangle.
+    layers: Vec<([Option<(AssetId<Image>, u64)>; 3], Vec2, Vec2)>,
+    sun: Option<Sun>,
+    bounce: Option<Bounce>,
+    only_quadrant: Option<Quadrant>,
+}
+
+/// Frames a grid is lit for after its last change: a changed image can
+/// reach the GPU a frame or so after the news of it.
+const SETTLES: u32 = 3;
+/// The same with bounce light, which each frame adds a bounce to: walls that
+/// reflect nine tenths are down to a thousandth of the light by then.
+const BOUNCE_SETTLES: u32 = 64;
+/// The same where walls out of view are lit in four turns.
+const TURNS_SETTLE: u32 = 4 * BOUNCE_SETTLES;
+
+/// Cells the light is read from past those a camera shows: the composite
+/// takes a pixel's from up to two cells away, ambient occlusion
+/// ([`occludes_from`]) aside.
+const READ_PAST: i32 = 3;
+/// Seen cells are rounded out to tiles of this many, so panning over a still
+/// scene doesn't light it again every cell.
+const SEEN_TILE: i32 = 16;
+
+/// A grid's painter, its engine and the texture it lights.
+struct GridGpu {
+    painter: Painter,
+    engine: HrcEngine,
+    size: UVec2,
+    settings: Settings,
+    edge: EdgeRing,
+    output: wgpu::TextureView,
+    /// Whether `output` holds light yet.
+    lit: bool,
+    /// Where the grid was when `output` was lit, for bounce light.
+    lit_at: Option<Placement>,
+    /// What `output` was lit from, and for how many frames.
+    lit_from: Option<(LitFrom, u32)>,
+    /// The cells of `output` that are up to date.
+    lit_cells: (IVec2, IVec2),
+}
+
+/// Each grid's GPU side, and spares from grids that are gone or changed
+/// size or settings, newest last, for grids that come to need them: a new
+/// engine compiles its shaders.
+#[derive(Resource, Default)]
+struct GridEngines {
+    grids: HashMap<Entity, GridGpu>,
+    spares: Vec<GridGpu>,
+}
+
+/// Spare engines kept.
+const SPARES: usize = 4;
+
+impl GridEngines {
+    fn retire(&mut self, gpu: GridGpu) {
+        self.spares.push(gpu);
+        if self.spares.len() > SPARES {
+            self.spares.remove(0);
+        }
+    }
+
+    /// An engine for a grid of `size` with `settings`, in use or spare.
+    fn alike(&self, size: UVec2, settings: Settings) -> Option<&HrcEngine> {
+        self.grids
+            .values()
+            .chain(&self.spares)
+            .find(|gpu| gpu.size == size && gpu.settings == settings)
+            .map(|gpu| &gpu.engine)
+    }
+
+    fn spare(&mut self, size: UVec2, settings: Settings) -> Option<GridGpu> {
+        let index = self
+            .spares
+            .iter()
+            .rposition(|gpu| gpu.size == size && gpu.settings == settings)?;
+        Some(self.spares.remove(index))
+    }
+}
+
+/// Builds engines for new grids (or ones whose size or settings changed),
+/// drops those of grids that are gone, and passes on edge light and sun
+/// changes.
+fn prepare_engines(
+    grids: Res<ExtractedGrids>,
+    mut engines: ResMut<GridEngines>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    adapter: Res<RenderAdapter>,
+) {
+    let gone: Vec<Entity> = engines
+        .grids
+        .keys()
+        .filter(|&&entity| !grids.0.contains_key(&entity))
+        .copied()
+        .collect();
+    for entity in gone {
+        let gpu = engines.grids.remove(&entity).expect("listed above");
+        engines.retire(gpu);
+    }
+    for (entity, grid) in &grids.0 {
+        if !valid_side(grid.size.x) || !valid_side(grid.size.y) {
+            warn_once!(
+                "LightGrid sides must be powers of two (at least 4) or multiples of {SIDE_STEP}, not {}",
+                grid.size
+            );
+            continue;
+        }
+        let stale = engines
+            .grids
+            .get(entity)
+            .is_none_or(|gpu| gpu.size != grid.size || gpu.settings != grid.settings);
+        if stale && let Some(old) = engines.grids.remove(entity) {
+            engines.retire(old);
+        }
+        if stale && let Some(mut gpu) = engines.spare(grid.size, grid.settings) {
+            gpu.lit = false;
+            gpu.lit_at = None;
+            gpu.lit_from = None;
+            engines.grids.insert(*entity, gpu);
+        } else if stale {
+            let device = device.wgpu_device();
+            let storage = Storage::best(&adapter);
+            // Grids alike, as `LightFollow`'s pairs are, share what they
+            // work in: they're lit one after the other.
+            let engine = match engines.alike(grid.size, grid.settings) {
+                Some(other) => other.sharing(),
+                None => HrcEngine::new(device, grid.size, grid.settings, storage),
+            };
+            engine.set_edge(&queue, &grid.edge);
+            let output =
+                output_texture(device, grid.size, storage).create_view(&Default::default());
+            engines.grids.insert(
+                *entity,
+                GridGpu {
+                    painter: Painter::new(device, grid.size),
+                    engine,
+                    size: grid.size,
+                    settings: grid.settings,
+                    edge: grid.edge.clone(),
+                    output,
+                    lit: false,
+                    lit_at: None,
+                    lit_from: None,
+                    lit_cells: (IVec2::ZERO, IVec2::ZERO),
+                },
+            );
+        }
+        let gpu = engines.grids.get_mut(entity).expect("built above");
+        if gpu.edge != grid.edge {
+            gpu.engine.set_edge(&queue, &grid.edge);
+            gpu.edge = grid.edge.clone();
+            gpu.lit_from = None;
+        }
+        if gpu.engine.sun() != grid.sun {
+            gpu.engine.set_sun(&queue, grid.sun);
+        }
+        if gpu.engine.bounce() != grid.bounce {
+            gpu.engine.set_bounce(&queue, grid.bounce);
+        }
+        gpu.painter
+            .set_surface(device.wgpu_device(), grid.bounce.is_some());
+    }
+}
+
+/// For bounce light: the offset from a cell of the grid at `now` to the
+/// same place in the grid at `then`, or `None` if the cells differ in size.
+fn moved(then: Placement, now: Placement) -> Option<IVec2> {
+    if then.cell_size != now.cell_size {
+        return None;
+    }
+    Some(then.to_grid(now.top_left).round().as_ivec2())
+}
+
+fn clip_from_world(view: &ExtractedView) -> Mat4 {
+    view.clip_from_world
+        .unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse())
+}
+
+/// How far past what `camera` shows it looks for walls that darken the floor
+/// in view, in world units.
+fn occludes_from(camera: &RadianceCascades2d) -> f32 {
+    camera
+        .shading
+        .filter(|s| camera.view == LightView::Lit && s.occlusion > 0.0 && s.wall_height > 0.0)
+        .map_or(0.0, |s| s.occlusion_radius.max(0.0))
+}
+
+/// The world rectangle `view` shows, its smallest corner and largest.
+fn shown_by(view: &ExtractedView) -> (Vec2, Vec2) {
+    let world_from_clip = clip_from_world(view).inverse();
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
+        world_from_clip
+            .project_point3(Vec3::new(x, y, 0.5))
+            .truncate()
+    });
+    let (min, max) = (corners[0], corners[0]);
+    corners
+        .into_iter()
+        .fold((min, max), |(min, max), c| (min.min(c), max.max(c)))
+}
+
+/// The cells of a grid at `placement`, `size` cells, that showing the world
+/// rectangles `shown` reads light from, rounded out to tiles: from the first
+/// up to but not including the second.
+fn seen_cells(shown: &[(Vec2, Vec2)], placement: Placement, size: IVec2) -> (IVec2, IVec2) {
+    let mut seen = (IVec2::MAX, IVec2::MIN);
+    for &(min, max) in shown {
+        let (a, b) = (placement.to_grid(min), placement.to_grid(max));
+        let first = a.min(b).floor().as_ivec2() - READ_PAST;
+        let last = a.max(b).floor().as_ivec2() + READ_PAST;
+        // A camera off the grid reads the cells at its edge.
+        let on_grid = |cell: IVec2| cell.clamp(IVec2::ZERO, size - 1);
+        seen.0 = seen.0.min(on_grid(first));
+        seen.1 = seen.1.max(on_grid(last) + 1);
+    }
+    let tile = IVec2::splat(SEEN_TILE);
+    (
+        seen.0 / tile * tile,
+        ((seen.1 + tile - 1) / tile * tile).min(size),
+    )
+}
+
+/// Draws the inputs of every grid a camera shows and lights it, unless
+/// nothing it depends on has changed.
+#[allow(clippy::too_many_arguments)]
+fn run_engines(
+    mut ctx: RenderContext,
+    cameras: Query<(&RadianceCascades2d, &ExtractedView), With<ExtractedCamera>>,
+    grids: Res<ExtractedGrids>,
+    shapes: Res<ExtractedShapes>,
+    layers: Res<ExtractedLayers>,
+    changes: Res<ImageChanges>,
+    mut engines: ResMut<GridEngines>,
+    images: Res<RenderAssets<GpuImage>>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+) {
+    // What cameras show of each grid.
+    let mut shown: HashMap<Entity, Vec<(Vec2, Vec2)>> = HashMap::default();
+    for (camera, view) in &cameras {
+        if camera.view == LightView::Unlit {
+            continue;
+        }
+        let (min, max) = shown_by(view);
+        let past = Vec2::splat(occludes_from(camera));
+        let other = camera.crossfade.map(|(grid, _)| grid);
+        for grid in [Some(camera.grid), other].into_iter().flatten() {
+            shown
+                .entry(grid)
+                .or_default()
+                .push((min - past, max + past));
+        }
+    }
+    // GPU time, when anything is lit, as `render/hrc light/elapsed_gpu`.
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let mut span = None;
+    for (entity, grid) in &grids.0 {
+        let Some(shown) = shown.get(entity) else {
+            continue;
+        };
+        let Some(gpu) = engines.grids.get_mut(entity) else {
+            continue;
+        };
+        let placement = grid.placement();
+        let size = grid.size.as_ivec2();
+        let in_grid: Vec<_> = shapes
+            .0
+            .iter()
+            .map(|shape| shape.in_grid(&placement))
+            .filter(|shape| {
+                let (min, max) = shape.cells();
+                max.cmpge(IVec2::ZERO).all() && min.cmplt(size).all()
+            })
+            .collect();
+        let mut from = LitFrom {
+            placement,
+            background: grid.background,
+            shapes: in_grid,
+            layers: Vec::new(),
+            sun: grid.sun,
+            bounce: grid.bounce,
+            only_quadrant: grid.only_quadrant,
+        };
+        // Whether the GPU draws any of the layers, so nobody says when they
+        // change.
+        let mut drawn = false;
+        // Layers whose images aren't on the GPU yet are left out.
+        let gpu_layers: Vec<_> = layers
+            .0
+            .iter()
+            .filter_map(|layer| {
+                let emission = images.get(layer.emission)?;
+                let absorption = images.get(layer.absorption)?;
+                let extent = emission.texture_descriptor.size;
+                let surface = layer
+                    .surface
+                    .and_then(|s| images.get(s))
+                    .filter(|s| s.texture_descriptor.size == extent);
+                let written =
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::STORAGE_BINDING;
+                drawn |= [Some(emission), Some(absorption), surface]
+                    .into_iter()
+                    .flatten()
+                    .any(|image| image.texture_descriptor.usage.intersects(written));
+                let dated =
+                    |id: AssetId<Image>| (id, changes.last.get(&id).copied().unwrap_or_default());
+                from.layers.push((
+                    [
+                        Some(dated(layer.emission)),
+                        Some(dated(layer.absorption)),
+                        surface.and(layer.surface).map(dated),
+                    ],
+                    layer.min,
+                    layer.max,
+                ));
+                Some(GpuLayer {
+                    emission: &emission.texture_view,
+                    absorption: &absorption.texture_view,
+                    surface: surface.map(|s| &*s.texture_view),
+                    size: UVec2::new(extent.width, extent.height),
+                    min: layer.min,
+                    max: layer.max,
+                })
+            })
+            .collect();
+        // The cells to light, if not all, and whether to light the rest in
+        // turns: bounce light comes from there too. The engine keeps its
+        // light by quadrant, and in place, to the cell, when the grid moves.
+        let everything = (IVec2::ZERO, size);
+        let turns = grid.bounce.is_some();
+        let some =
+            grid.only_seen && grid.only_quadrant.is_none() && (!turns || grid.settings.directional);
+        let seen = some.then(|| seen_cells(shown, placement, size));
+        let moved = gpu.lit_at.and_then(|then| moved(then, placement));
+        let view = seen.filter(|_| !turns || moved.is_some());
+        let rest = turns.then(|| moved.unwrap_or_default());
+        let cells = seen.filter(|_| !turns).unwrap_or(everything);
+        let up_to_date =
+            cells.0.cmpge(gpu.lit_cells.0).all() && cells.1.cmple(gpu.lit_cells.1).all();
+        let frames = match &gpu.lit_from {
+            Some((last, frames)) if *last == from && !drawn && up_to_date => frames + 1,
+            _ => 1,
+        };
+        let settles = match (turns, some) {
+            (true, true) => TURNS_SETTLE,
+            (true, false) => BOUNCE_SETTLES,
+            (false, _) => SETTLES,
+        };
+        if frames > settles {
+            continue;
+        }
+        gpu.engine.set_view(&queue, view, rest);
+        gpu.lit_cells = cells;
+        let encoder = ctx.command_encoder();
+        if span.is_none() {
+            span = Some(diagnostics.time_span(encoder, "hrc light"));
+        }
+        gpu.painter.paint(
+            device.wgpu_device(),
+            &queue,
+            encoder,
+            &placement,
+            grid.background,
+            &gpu_layers,
+            &from.shapes,
+        );
+        let inputs = gpu.painter.inputs();
+        match grid.only_quadrant {
+            Some(q) => gpu.engine.encode_only(encoder, &inputs, &gpu.output, q),
+            None => {
+                let outputs = Outputs {
+                    light: &gpu.output,
+                    direction: None,
+                    previous: moved,
+                };
+                gpu.engine.encode_to(encoder, &inputs, &outputs);
+            }
+        }
+        gpu.lit = true;
+        gpu.lit_at = Some(placement);
+        gpu.lit_from = Some((from, frames));
+    }
+    if let Some(span) = span {
+        span.end(ctx.command_encoder());
+    }
+}
+
+/// Ambient occlusion's textures: how much is hidden, and the height it's
+/// for.
+const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+
+/// The format of the heights ambient occlusion is gathered from.
+const HEIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+
+/// Ambient occlusion's textures for one grid, each half the viewport's
+/// resolution: the heights, then what's gathered from them, then that
+/// softened.
+type OcclusionTextures = [CachedTexture; 3];
+
+/// The composite pipelines per target format (HDR or not): one that
+/// replaces the target, and one that adds to it, for the second grid of a
+/// crossfade.
+#[derive(Resource, Default)]
+struct CompositePipelines {
+    shader: Option<wgpu::ShaderModule>,
+    by_format: HashMap<wgpu::TextureFormat, [wgpu::RenderPipeline; 2]>,
+    /// The passes before it that find the heights for ambient occlusion,
+    /// gather it and soften it.
+    occlusion: Option<[wgpu::RenderPipeline; 3]>,
+}
+
+/// A full-screen pass running the composite shader's `entry`, its layout
+/// made from what that uses.
+fn full_screen(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+    target: wgpu::ColorTargetState,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("hrc composite"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(target)],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn prepare_pipelines(
+    mut pipelines: ResMut<CompositePipelines>,
+    views: Query<&ViewTarget, With<RadianceCascades2d>>,
+    device: Res<RenderDevice>,
+) {
+    let device = device.wgpu_device();
+    for target in &views {
+        let format = target.main_texture_format();
+        if pipelines.by_format.contains_key(&format) {
+            continue;
+        }
+        let shader = pipelines
+            .shader
+            .get_or_insert_with(|| shaders::module(device, "hrc composite", shaders::COMPOSITE))
+            .clone();
+        pipelines.occlusion.get_or_insert_with(|| {
+            [
+                ("heights", HEIGHTS_FORMAT),
+                ("occlude", OCCLUSION_FORMAT),
+                ("soften", OCCLUSION_FORMAT),
+            ]
+            .map(|(entry, format)| full_screen(device, &shader, entry, format.into()))
+        });
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let pipeline = |blend: Option<wgpu::BlendState>| {
+            let target = wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            };
+            full_screen(device, &shader, "fragment", target)
+        };
+        let pipelines_for_format = [
+            pipeline(None),
+            pipeline(Some(wgpu::BlendState {
+                color: add,
+                alpha: add,
+            })),
+        ];
+        pipelines.by_format.insert(format, pipelines_for_format);
+    }
+}
+
+/// Lights one camera's view with its grid, or crossfades between two.
+#[allow(clippy::too_many_arguments)]
+fn composite(
+    view: ViewQuery<(
+        &ViewTarget,
+        &ExtractedView,
+        &RadianceCascades2d,
+        Option<&LightMaskImage>,
+        Option<&LightSurfaceImages>,
+    )>,
+    grids: Res<ExtractedGrids>,
+    engines: Res<GridEngines>,
+    images: Res<RenderAssets<GpuImage>>,
+    pipelines: Res<CompositePipelines>,
+    mut textures: ResMut<TextureCache>,
+    device: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    let (target, extracted, settings, mask, surfaces) = view.into_inner();
+    if settings.view == LightView::Unlit {
+        return;
+    }
+    let (Some(occlusion_pipelines), Some(pipelines)) = (
+        &pipelines.occlusion,
+        pipelines.by_format.get(&target.main_texture_format()),
+    ) else {
+        return;
+    };
+    let lit = |entity: Entity| {
+        let grid = grids.0.get(&entity)?;
+        let gpu = engines.grids.get(&entity).filter(|gpu| gpu.lit)?;
+        Some((grid, gpu))
+    };
+    let Some(shown) = lit(settings.grid) else {
+        return;
+    };
+    // Each grid's share: the crossfade's only if its grid is lit too.
+    let mut passes = vec![(shown, 1.0)];
+    if let Some((other, weight)) = settings.crossfade
+        && let Some(other) = lit(other)
+    {
+        let weight = weight.clamp(0.0, 1.0);
+        passes = vec![(shown, 1.0 - weight), (other, weight)];
+    }
+    // Without a mask (or before its image is on the GPU), every pixel is lit.
+    let mask = mask.and_then(|LightMaskImage(image)| images.get(image));
+    // Each surface map on the GPU, in `SurfaceMap` order; only with shading.
+    let maps: [Option<&GpuImage>; 4] = std::array::from_fn(|i| {
+        let image = surfaces?.0[i].as_ref()?;
+        settings.shading.and_then(|_| images.get(image))
+    });
+    // Ambient occlusion's textures for each grid, whose walls differ, if
+    // it shows and there's anything to cast it.
+    let occludes = settings.view == LightView::Lit
+        && settings.shading.is_some_and(|s| {
+            s.occlusion > 0.0
+                && s.occlusion_radius > 0.0
+                && (maps[0].is_some() || s.wall_height > 0.0)
+        });
+    let occlusion: Vec<Option<OcclusionTextures>> = passes
+        .iter()
+        .map(|_| {
+            occludes.then(|| {
+                [HEIGHTS_FORMAT, OCCLUSION_FORMAT, OCCLUSION_FORMAT].map(|format| {
+                    textures.get(&device, occlusion_texture(extracted.viewport.zw(), format))
+                })
+            })
+        })
+        .collect();
+    let device = device.wgpu_device();
+    let post = target.post_process_write();
+    // Pipelines with layouts made from their shaders can't share bind
+    // groups: each pass's is made for its own.
+    let (uniforms, groups): (Vec<_>, Vec<_>) = passes
+        .iter()
+        .zip(pipelines)
+        .zip(&occlusion)
+        .map(|((&((grid, gpu), weight), pipeline), occlusion)| {
+            let inputs = gpu.painter.inputs();
+            // Without a glow image (or before it's on the GPU), any texture
+            // fills the binding and the shader ignores it.
+            let glow = grid
+                .glow
+                .and_then(|(id, min, max)| Some((images.get(id)?, min, max)));
+            let uniform = device.create_buffer_init(&BufferInitDescriptor {
+                label: Some("hrc composite"),
+                contents: &composite_uniform(
+                    grid,
+                    extracted,
+                    settings,
+                    glow.map(|(_, min, max)| (min, max)),
+                    mask.is_some(),
+                    weight,
+                    Surfaces {
+                        shares: gpu.settings.directional,
+                        maps: maps.map(|map| map.is_some()),
+                        occluded: occlusion.is_some(),
+                    },
+                ),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("hrc composite"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(post.source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&gpu.output),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(inputs.emission),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(inputs.absorption),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(
+                            glow.map_or(inputs.emission, |(image, _, _)| &image.texture_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(
+                            mask.map_or(inputs.emission, |image| &image.texture_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(gpu.engine.direction_view()),
+                    },
+                    map_entry(8, maps[0], inputs.emission),
+                    map_entry(9, maps[1], inputs.emission),
+                    map_entry(10, maps[2], inputs.emission),
+                    map_entry(11, maps[3], inputs.emission),
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::TextureView(gpu.engine.tilt_view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 13,
+                        resource: wgpu::BindingResource::TextureView(
+                            occlusion
+                                .as_ref()
+                                .map_or(inputs.emission, |[_, _, softened]| &softened.default_view),
+                        ),
+                    },
+                ],
+            });
+            (uniform, group)
+        })
+        .unzip();
+    // GPU time, ambient occlusion's passes included, with Bevy's
+    // `RenderDiagnosticsPlugin`, as `render/hrc composite/elapsed_gpu`.
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "hrc composite");
+    for ((((_, gpu), _), uniform), occlusion) in passes.iter().zip(&uniforms).zip(&occlusion) {
+        if let Some(occlusion) = occlusion {
+            encode_occlusion(
+                device,
+                ctx.command_encoder(),
+                occlusion_pipelines,
+                uniform,
+                &gpu.output,
+                maps[0],
+                occlusion,
+            );
+        }
+    }
+    let mut pass = ctx
+        .command_encoder()
+        .begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hrc composite"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: post.destination,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    // The first replaces the target, the second adds to it.
+    for (pipeline, group) in pipelines.iter().zip(&groups) {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    drop(pass);
+    span.end(ctx.command_encoder());
+}
+
+/// A texture for ambient occlusion in a viewport of `size` pixels: half as
+/// many each way.
+fn occlusion_texture(size: UVec2, format: wgpu::TextureFormat) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: Some("hrc occlusion"),
+        size: wgpu::Extent3d {
+            width: size.x.div_ceil(2).max(1),
+            height: size.y.div_ceil(2).max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    }
+}
+
+/// Ambient occlusion from a grid's walls and the normal map's heights, each
+/// step into the next of `textures`.
+fn encode_occlusion(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    pipelines: &[wgpu::RenderPipeline; 3],
+    uniform: &wgpu::Buffer,
+    light: &wgpu::TextureView,
+    normals: Option<&GpuImage>,
+    textures: &OcclusionTextures,
+) {
+    let [heights, gathered, softened] = textures;
+    for (pipeline, from, to) in [
+        (&pipelines[0], None, heights),
+        (&pipelines[1], Some((14, heights)), gathered),
+        (&pipelines[2], Some((13, gathered)), softened),
+    ] {
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            map_entry(2, None, light),
+            map_entry(8, normals, light),
+        ];
+        if let Some((binding, from)) = from {
+            entries.push(map_entry(binding, None, &from.default_view));
+        }
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hrc occlusion"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hrc occlusion"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &to.default_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// A surface map's binding, or `fallback` (which the shader ignores)
+/// without one.
+fn map_entry<'a>(
+    binding: u32,
+    map: Option<&'a GpuImage>,
+    fallback: &'a wgpu::TextureView,
+) -> wgpu::BindGroupEntry<'a> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(
+            map.map_or(fallback, |image| &image.texture_view),
+        ),
+    }
+}
+
+/// What a composite can shade pixels with: whether the grid's direction
+/// and tilt textures hold light's direction, which surface maps are there,
+/// and whether ambient occlusion is.
+struct Surfaces {
+    shares: bool,
+    maps: [bool; 4],
+    occluded: bool,
+}
+
+/// The composite's constants, in `composite.wesl`'s layout (208 bytes).
+/// `glow` is the glow image's world rectangle, if there is one, `masked`
+/// whether a light mask says which pixels are lit, and `weight` this
+/// grid's share of a crossfade.
+fn composite_uniform(
+    grid: &ExtractedGrid,
+    view: &ExtractedView,
+    settings: &RadianceCascades2d,
+    glow: Option<(Vec2, Vec2)>,
+    masked: bool,
+    weight: f32,
+    surfaces: Surfaces,
+) -> Vec<u8> {
+    let clip_from_world = clip_from_world(view);
+    let Placement {
+        top_left: Vec2 { x: left, y: top },
+        ..
+    } = grid.placement();
+    let inv = 1.0 / grid.cell_size;
+    // x = (world.x − left) / cell, y = (top − world.y) / cell.
+    let grid_from_world = Mat4::from_cols(
+        Vec4::new(inv, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, -inv, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 1.0, 0.0),
+        Vec4::new(-left * inv, top * inv, 0.0, 1.0),
+    );
+    let grid_from_clip = grid_from_world * clip_from_world.inverse();
+    let viewport = view.viewport.as_vec4();
+
+    let mut floats: Vec<f32> = Vec::with_capacity(32);
+    floats.extend(grid_from_clip.to_cols_array());
+    floats.extend(viewport.to_array());
+    floats.extend(
+        settings
+            .outside
+            .extend(f32::from(u8::from(settings.unlit_space)))
+            .to_array(),
+    );
+    let mut bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let view_mode: u32 = match settings.view {
+        LightView::Lit => 0,
+        LightView::Light => 1,
+        LightView::Emission => 2,
+        LightView::Absorption => 3,
+        LightView::Unlit => 0,
+    };
+    let upscale: u32 = match settings.upscale {
+        Upscale::Nearest => 0,
+        Upscale::Bilinear => 1,
+        Upscale::WallAware => 2,
+    };
+    for word in [
+        grid.size.x,
+        grid.size.y,
+        view_mode,
+        upscale,
+        settings.exposure.to_bits(),
+        settings.glow.to_bits(),
+        u32::from(glow.is_some()),
+        weight.to_bits(),
+    ] {
+        bytes.extend(word.to_le_bytes());
+    }
+    // The glow image's top left in grid cells, and its size's reciprocal.
+    let (min, max) = glow.unwrap_or((Vec2::ZERO, Vec2::ONE));
+    let origin = grid.placement().to_grid(Vec2::new(min.x, max.y));
+    let cells = (max - min) / grid.cell_size;
+    for f in [origin.x, origin.y, 1.0 / cells.x, 1.0 / cells.y] {
+        bytes.extend(f.to_le_bytes());
+    }
+    let shading = settings.shading.unwrap_or_default();
+    let mut flags = 0;
+    if settings.shading.is_some() {
+        flags |= 1;
+        if surfaces.shares {
+            flags |= 2;
+        }
+        for (i, &map) in surfaces.maps.iter().enumerate() {
+            if map {
+                flags |= 4 << i;
+            }
+        }
+        if surfaces.occluded {
+            flags |= 64;
+        }
+        if grid.bounce.is_some() {
+            flags |= 128;
+        }
+    }
+    for word in [
+        u32::from(masked),
+        flags,
+        shading.brushing.to_bits(),
+        shading.lean.to_bits(),
+    ] {
+        bytes.extend(word.to_le_bytes());
+    }
+    // Pixels per world unit, from how far clip space's x moves per unit.
+    let pixels = clip_from_world.x_axis.truncate().length() * viewport.z / 2.0;
+    let cells_per_pixel = 1.0 / (pixels * grid.cell_size);
+    for f in [
+        shading.light_height,
+        shading.specular,
+        shading.height * pixels,
+        shading.wall_height * pixels,
+        shading.occlusion,
+        shading.occlusion_radius * pixels,
+        cells_per_pixel,
+        shading.wet_darkening,
+    ]
+    .into_iter()
+    .chain(shading.dirt.extend(shading.dirt_cover).to_array())
+    {
+        bytes.extend(f.to_le_bytes());
+    }
+    debug_assert_eq!(bytes.len(), 208);
+    bytes
+}

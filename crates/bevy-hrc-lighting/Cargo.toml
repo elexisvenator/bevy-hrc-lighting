@@ -1,0 +1,25 @@
+[package]
+name = "bevy-hrc-lighting"
+description = "Bevy plugin for 2D global illumination with holographic radiance cascades: soft shadows, bounce light, fog, normal maps and ambient occlusion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["bevy", "lighting", "global-illumination", "radiance-cascades", "2d"]
+categories = ["game-development", "graphics", "rendering"]
+exclude = ["/tests"]
+
+[dependencies]
+hrc-lighting = { workspace = true }
+bevy = { workspace = true, features = ["2d"] }
+half = { workspace = true }
+
+[dev-dependencies]
+# The sandbox's on-screen text and pan camera.
+bevy = { workspace = true, features = ["2d", "ui", "pan_camera"] }
+
+[lints]
+workspace = true

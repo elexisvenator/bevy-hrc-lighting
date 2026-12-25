@@ -1,0 +1,854 @@
+//! The Bevy plugin end to end, with no window: a white sprite under a lit
+//! camera, rendered to an image and read back. Checks that the grid lines
+//! up with the camera (row 0 at the top), that light is fluence / 2π, that
+//! walls block it and that lamps glow. Also that a crossfade mixes two grids'
+//! light, that grids follow a camera and that a light mask lights only its
+//! pixels. Skipped when there is no GPU.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use bevy::camera::RenderTarget;
+use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::prelude::*;
+use bevy::render::RenderPlugin;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::window::ExitCondition;
+use bevy::winit::WinitPlugin;
+use bevy_hrc_lighting::{
+    Background, GlowImage, LightFollow, LightGrid, LightLayer, LightMask, LightShape, LightView,
+    LightingPlugin, RadianceCascades2d, Shading, glow_image, scene_images, write_scene,
+};
+use hrc_lighting::gpu::Headless;
+use hrc_lighting::shapes::Shape;
+use hrc_lighting::{Bounce, EdgeRing, Material, Scene};
+
+const SIZE: u32 = 64;
+
+/// Renders `scene` lit from `edge`, one pixel per cell, centred in a
+/// `SIZE` × `SIZE` view, and returns each pixel's linear red, row 0 at the
+/// top. `None` without a GPU.
+fn render(scene: Scene, edge: EdgeRing) -> Option<Vec<Vec<f32>>> {
+    render_with(scene, edge, None, LightView::Lit, &[])
+}
+
+/// [`render`], with a glow image made from `glow` (any size), a view, and
+/// shapes on entities placed by their transforms.
+fn render_with(
+    scene: Scene,
+    edge: EdgeRing,
+    glow: Option<&Scene>,
+    view: LightView,
+    shapes: &[(Shape, Transform)],
+) -> Option<Vec<Vec<f32>>> {
+    let (_gpu, mut app, target) = lit_app()?;
+    let world = app.world_mut();
+    let mut images = world.resource_mut::<Assets<Image>>();
+    let (emission, absorption) = scene_images(&scene, &mut images);
+    // The scene as a layer over the grid, a texel a cell.
+    let extent = scene.size().as_vec2();
+    let mut grid = LightGrid::new(scene.size(), 1.0);
+    grid.edge = edge;
+    grid.glow = glow.map(|g| GlowImage {
+        image: glow_image(g, &mut images),
+        min: -extent / 2.0,
+        max: extent / 2.0,
+    });
+    world.spawn(LightLayer {
+        emission,
+        absorption,
+        size: extent,
+    });
+    for &(shape, transform) in shapes {
+        world.spawn((LightShape(shape), transform));
+    }
+    let grid = world.spawn(grid).id();
+    spawn_camera(
+        world,
+        &target,
+        RadianceCascades2d {
+            view,
+            ..RadianceCascades2d::new(grid)
+        },
+    );
+    Some(capture(&mut app, &target))
+}
+
+/// An app with the plugin and no window, ready to step with `update`, and
+/// a `SIZE` × `SIZE` image to render into. `None` without a GPU.
+///
+/// Hold the guard until the app is gone, so there's one app at a time: side
+/// by side, these have hung in the GPU driver as one app's threads ended.
+fn lit_app() -> Option<(MutexGuard<'static, ()>, App, Handle<Image>)> {
+    static GPU: Mutex<()> = Mutex::new(());
+    let gpu = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Headless::new()?;
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                // Pipelines ready on the frame that asks for them.
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<WinitPlugin>(),
+        LightingPlugin,
+    ))
+    .insert_resource(ClearColor(Color::BLACK));
+    // `App::run` does these; stepping by hand with `update` doesn't. The
+    // renderer starts in `finish`.
+    app.finish();
+    app.cleanup();
+    let target = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::new_target_texture(
+            SIZE,
+            SIZE,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ));
+    Some((gpu, app, target))
+}
+
+/// A white sprite filling the view, and a camera lit by `lit` rendering
+/// into `target`.
+fn spawn_camera(world: &mut World, target: &Handle<Image>, lit: impl Bundle) -> Entity {
+    world.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(SIZE as f32)));
+    world
+        .spawn((
+            Camera2d,
+            RenderTarget::Image(target.clone().into()),
+            // Keep values linear; the default tonemapper needs extra features.
+            Tonemapping::None,
+            lit,
+        ))
+        .id()
+}
+
+/// Steps `app` until a screenshot of `target` comes back, and returns each
+/// pixel's linear red, row 0 at the top.
+fn capture(app: &mut App, target: &Handle<Image>) -> Vec<Vec<f32>> {
+    let captured: Arc<Mutex<Option<Image>>> = Arc::default();
+    // By the clock, not by frames: the picture comes back in the GPU's own
+    // time, however quick frames are. From when it's asked for: before that,
+    // new shaders compile, for as long as that takes.
+    let mut started = Instant::now();
+    for frame in 0.. {
+        app.update();
+        if frame == 20 {
+            started = Instant::now();
+            let captured = captured.clone();
+            app.world_mut()
+                .spawn(Screenshot::image(target.clone()))
+                .observe(move |shot: On<ScreenshotCaptured>| {
+                    *captured.lock().unwrap() = Some(shot.image.clone());
+                });
+        }
+        if captured.lock().unwrap().is_some()
+            || (frame > 20 && started.elapsed() > Duration::from_secs(20))
+        {
+            break;
+        }
+    }
+    let image = captured
+        .lock()
+        .unwrap()
+        .take()
+        .expect("no screenshot captured");
+    (0..SIZE)
+        .map(|y| {
+            (0..SIZE)
+                .map(|x| image.get_color_at(x, y).unwrap().to_linear().red)
+                .collect()
+        })
+        .collect()
+}
+
+/// Light from every side at radiance ½ lights an empty grid at ½ everywhere
+/// (fluence π, over 2π), on a white sprite that fills the view.
+#[test]
+fn uniform_light_is_half_everywhere() {
+    let Some(pixels) = render(Scene::new(SIZE), EdgeRing::uniform(Vec3::splat(0.5))) else {
+        return;
+    };
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate() {
+            assert!((v - 0.5).abs() < 0.03, "pixel ({x}, {y}) is {v}");
+        }
+    }
+}
+
+/// A lamp near the top left, behind a wall down the middle: the image is
+/// brightest at the lamp (so the grid isn't flipped against the camera),
+/// lit on the lamp's side and dark on the other.
+#[test]
+fn lamp_lights_its_side_of_a_wall() {
+    let mut scene = Scene::new(SIZE);
+    scene.fill_circle(Vec2::new(12.0, 10.0), 2.5, Material::lamp(Vec3::splat(4.0)));
+    scene.fill_rect(
+        IVec2::new(32, 0),
+        IVec2::new(34, SIZE as i32),
+        Material::wall(),
+    );
+    let Some(pixels) = render(scene, EdgeRing::dark()) else {
+        return;
+    };
+    let (mut best, mut at) = (0.0, (0, 0));
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate() {
+            if v > best {
+                (best, at) = (v, (x, y));
+            }
+        }
+    }
+    assert!(
+        at.0.abs_diff(12) <= 3 && at.1.abs_diff(10) <= 3,
+        "brightest pixel at {at:?}, not by the lamp"
+    );
+    assert!(pixels[40][20] > 0.02, "lamp side: {}", pixels[40][20]);
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate().skip(36) {
+            assert!(v < 1e-3, "behind the wall at ({x}, {y}): {v}");
+        }
+    }
+}
+
+/// A lamp painted on a grid twice as fine, averaged down to the grid as
+/// the sandbox does. Shown from a glow image of the fine painting, it's as
+/// round as it was painted, rim pixels partly lit. Shown from the grid's
+/// own cells it's brighter and blocky, because a lamp cell glows almost
+/// fully even when the lamp covers only a quarter of it.
+#[test]
+fn glow_image_keeps_lamps_round() {
+    let mut fine = Scene::new(SIZE * 2);
+    let centre = Vec2::splat(SIZE as f32);
+    let radius = 12.0;
+    fine.fill_where(Material::lamp(Vec3::splat(0.5)), |p| {
+        p.distance(centre) <= radius
+    });
+    let mut coarse = Scene::new(SIZE);
+    for y in 0..SIZE as i32 {
+        for x in 0..SIZE as i32 {
+            let mut sum = Material::EMPTY;
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let m = fine.get(IVec2::new(2 * x + dx, 2 * y + dy));
+                sum.emission += m.emission;
+                sum.absorption += m.absorption;
+            }
+            coarse.set(
+                IVec2::new(x, y),
+                Material {
+                    emission: sum.emission / 2.0,
+                    absorption: sum.absorption / 2.0,
+                },
+            );
+        }
+    }
+    let Some(round) = render_with(
+        coarse.clone(),
+        EdgeRing::dark(),
+        Some(&fine),
+        LightView::Emission,
+        &[],
+    ) else {
+        return;
+    };
+    let blocky = render_with(coarse, EdgeRing::dark(), None, LightView::Emission, &[]).unwrap();
+    let total = |pixels: &Vec<Vec<f32>>| pixels.iter().flatten().sum::<f32>();
+    // Rim pixels the lamp only partly covers.
+    let partial = |pixels: &Vec<Vec<f32>>| {
+        pixels
+            .iter()
+            .flatten()
+            .filter(|&&v| v > 0.05 && v < 0.4)
+            .count()
+    };
+    let centre_value = round[SIZE as usize / 2][SIZE as usize / 2];
+    assert!(
+        (centre_value - 0.5).abs() < 0.03,
+        "lamp centre: {centre_value}"
+    );
+    // Radiance ½ over π (r/2)² grid cells.
+    let painted = 0.5 * std::f32::consts::PI * (radius / 2.0).powi(2);
+    let (round_total, blocky_total) = (total(&round), total(&blocky));
+    assert!(
+        (round_total / painted - 1.0).abs() < 0.03,
+        "glow from the image {round_total}, painted {painted}"
+    );
+    assert!(
+        blocky_total > round_total * 1.05,
+        "glow from cells {blocky_total}, from the image {round_total}"
+    );
+    assert!(
+        partial(&round) >= 12,
+        "{} partly lit rim pixels",
+        partial(&round)
+    );
+    assert!(
+        partial(&blocky) <= 2,
+        "{} partly lit cells",
+        partial(&blocky)
+    );
+}
+
+/// An oblong grid, 64 × 32, across the middle of the square view: lit
+/// inside and lined up with the camera (the lamp shows where it was
+/// painted, 16 rows down), with the light outside the grid (none) above
+/// and below it.
+#[test]
+fn oblong_grid_lines_up_with_the_camera() {
+    let mut scene = Scene::with_size(UVec2::new(SIZE, SIZE / 2));
+    scene.fill_circle(Vec2::new(12.0, 10.0), 2.5, Material::lamp(Vec3::splat(4.0)));
+    scene.fill_rect(
+        IVec2::new(32, 0),
+        IVec2::new(34, SIZE as i32 / 2),
+        Material::wall(),
+    );
+    let Some(pixels) = render(scene, EdgeRing::dark()) else {
+        return;
+    };
+    let top = SIZE as usize / 4;
+    let (mut best, mut at) = (0.0, (0, 0));
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate() {
+            if v > best {
+                (best, at) = (v, (x, y));
+            }
+        }
+    }
+    assert!(
+        at.0.abs_diff(12) <= 3 && at.1.abs_diff(top + 10) <= 3,
+        "brightest pixel at {at:?}, not by the lamp"
+    );
+    assert!(
+        pixels[top + 24][20] > 0.02,
+        "lamp side: {}",
+        pixels[top + 24][20]
+    );
+    for (y, row) in pixels.iter().enumerate() {
+        let in_band = (top..top + SIZE as usize / 2).contains(&y);
+        for (x, &v) in row.iter().enumerate() {
+            if !in_band {
+                assert!(v < 1e-3, "outside the grid at ({x}, {y}): {v}");
+            } else if x >= 36 {
+                assert!(v < 1e-3, "behind the wall at ({x}, {y}): {v}");
+            }
+        }
+    }
+}
+
+/// A lamp and a wall as shapes on entities: each is drawn where its
+/// entity's transform puts it (the world's `+y` up, the image's down), and
+/// the wall, rotated a quarter turn from lying flat and scaled, blocks the
+/// lamp's light.
+#[test]
+fn shapes_light_where_their_entities_put_them() {
+    let lamp = Shape::disc(Vec2::ZERO, 2.5, Material::lamp(Vec3::splat(4.0)));
+    // Lying along x, 8 units long; turned upright and scaled to 64.
+    let wall = Shape::line(
+        Vec2::new(-4.0, 0.0),
+        Vec2::new(4.0, 0.0),
+        0.25,
+        Material::wall(),
+    );
+    let shapes = [
+        // 12 cells from the left, 10 from the top of a 64-cell view.
+        (lamp, Transform::from_xyz(-20.0, 22.0, 0.0)),
+        (
+            wall,
+            Transform::from_xyz(1.0, 0.0, 0.0)
+                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::splat(8.0)),
+        ),
+    ];
+    let Some(pixels) = render_with(
+        Scene::new(SIZE),
+        EdgeRing::dark(),
+        None,
+        LightView::Lit,
+        &shapes,
+    ) else {
+        return;
+    };
+    // The lamp saturates the 8-bit target: the middle of what it does.
+    let (mut sum, mut count) = (Vec2::ZERO, 0.0);
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate() {
+            if v > 0.99 {
+                sum += Vec2::new(x as f32, y as f32) + 0.5;
+                count += 1.0;
+            }
+        }
+    }
+    let middle = sum / count;
+    assert!(
+        middle.distance(Vec2::new(12.0, 10.0)) < 0.5,
+        "the lamp shows at {middle}"
+    );
+    assert!(pixels[40][20] > 0.02, "lamp side: {}", pixels[40][20]);
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate().skip(36) {
+            assert!(v < 1e-3, "behind the wall at ({x}, {y}): {v}");
+        }
+    }
+}
+
+/// Cells 8 pixels wide, lit from every side, and a wall 6 wide that covers
+/// only the right edge of a cell (x 7 to 13, the cell 0 to 8). The floor
+/// between that cell's middle and the wall is lit right up to the wall, not
+/// dark like the cell, whose own light is mostly the wall's.
+#[test]
+fn floor_is_lit_up_to_a_wall_thinner_than_a_cell() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    world.spawn(LightShape(Shape::line(
+        Vec2::new(10.0, -40.0),
+        Vec2::new(10.0, 40.0),
+        3.0,
+        Material::wall(),
+    )));
+    let mut grid = LightGrid::new(UVec2::splat(SIZE / 8), 8.0);
+    grid.edge = EdgeRing::uniform(Vec3::splat(0.5));
+    let grid = world.spawn(grid).id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+    let pixels = capture(&mut app, &target);
+    // World x 4 to 7 is pixels 36 to 38, away from the grid's top and bottom.
+    for row in &pixels[16..48] {
+        let open = row[12];
+        for (x, &v) in row.iter().enumerate().take(39).skip(36) {
+            assert!(
+                v > open * 0.3,
+                "floor beside the wall at x {x}: {v}, open floor {open}"
+            );
+        }
+    }
+}
+
+/// A lamp beside a wall, as shapes, for grids of any cell size.
+fn lamp_and_wall(world: &mut World) {
+    world.spawn((
+        LightShape(Shape::disc(
+            Vec2::ZERO,
+            2.5,
+            Material::lamp(Vec3::splat(4.0)),
+        )),
+        Transform::from_xyz(-14.0, 10.0, 0.0),
+    ));
+    world.spawn(LightShape(
+        Shape::line(
+            Vec2::new(4.0, -20.0),
+            Vec2::new(4.0, 20.0),
+            1.0,
+            Material::wall(),
+        )
+        .at_least(1.0),
+    ));
+}
+
+/// The view lit by a grid of cell size 1 crossfading to one of cell size 2,
+/// `weight` of the way: `None` lights it with the first alone.
+fn render_crossfade(weight: Option<f32>) -> Option<Vec<Vec<f32>>> {
+    let (_gpu, mut app, target) = lit_app()?;
+    let world = app.world_mut();
+    lamp_and_wall(world);
+    let fine = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
+    let coarse = world
+        .spawn(LightGrid::new(UVec2::splat(SIZE / 2), 2.0))
+        .id();
+    spawn_camera(
+        world,
+        &target,
+        RadianceCascades2d {
+            crossfade: weight.map(|w| (coarse, w)),
+            ..RadianceCascades2d::new(fine)
+        },
+    );
+    Some(capture(&mut app, &target))
+}
+
+/// A crossfade shows each grid's light in proportion: all of one at either
+/// end, half of each halfway.
+#[test]
+fn crossfades_mix_two_grids() {
+    let Some(fine) = render_crossfade(None) else {
+        return;
+    };
+    let start = render_crossfade(Some(0.0)).unwrap();
+    let end = render_crossfade(Some(1.0)).unwrap();
+    let half = render_crossfade(Some(0.5)).unwrap();
+    assert_eq!(start, fine, "no weight is the first grid alone");
+    let (mut differs, mut checked) = (0.0f32, 0);
+    for y in 0..SIZE as usize {
+        for x in 0..SIZE as usize {
+            let (a, b, mixed) = (fine[y][x], end[y][x], half[y][x]);
+            differs = differs.max((a - b).abs());
+            // The 8-bit target clips the lamp, and each pass rounds.
+            if a.max(b) < 0.9 {
+                let expected = (a + b) / 2.0;
+                assert!(
+                    (mixed - expected).abs() < 0.01 + expected * 0.03,
+                    "halfway at ({x}, {y}): {mixed}, not {expected} (from {a} and {b})"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(differs > 0.05, "the two grids should light it differently");
+    assert!(checked > 3000, "only {checked} pixels compared");
+}
+
+/// A camera with `LightFollow` gets two grids sized for its view, centred
+/// on it to the nearest step; zooming in halves the cell size, crossfading
+/// over a few frames, and both grids keep their size.
+#[test]
+fn grids_follow_the_camera_and_crossfade_on_zoom() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        50,
+    )));
+    let world = app.world_mut();
+    lamp_and_wall(world);
+    let mut follow = LightFollow::new(LightGrid::new(UVec2::ONE, 1.0));
+    (follow.margin, follow.step, follow.fade) = (4, 4, 0.2);
+    let camera = spawn_camera(world, &target, follow);
+    world
+        .entity_mut(camera)
+        .get_mut::<Transform>()
+        .unwrap()
+        .translation = Vec3::new(13.0, -7.0, 0.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    let grids = |app: &mut App| {
+        let world = app.world_mut();
+        let follow = world.get::<LightFollow>(camera).unwrap().clone();
+        let [shown, other] = follow.grids().expect("no grids yet");
+        let lit = world.get::<RadianceCascades2d>(camera).unwrap().clone();
+        assert_eq!(lit.grid, shown);
+        let grid = |e: Entity| {
+            let grid = world.get::<LightGrid>(e).unwrap();
+            let at = world.get::<Transform>(e).unwrap().translation.truncate();
+            (grid.size, grid.cell_size, at)
+        };
+        (grid(shown), grid(other), lit.crossfade)
+    };
+    // 64 pixels at 1 unit each, 4 pixels a cell: cells of 4. At least 4
+    // pixels a cell over 2^0.6 needs 25 cells, plus 12: 64.
+    let (shown, other, crossfade) = grids(&mut app);
+    assert_eq!(shown, (UVec2::splat(64), 4.0, Vec2::new(16.0, 0.0)));
+    assert_eq!(other, shown);
+    assert_eq!(crossfade, None);
+
+    // Zoom in: half a unit a pixel wants cells of 2.
+    let world = app.world_mut();
+    if let Projection::Orthographic(ortho) = &mut *world.get_mut::<Projection>(camera).unwrap() {
+        ortho.scale = 0.5;
+    }
+    app.update();
+    let (shown, old, crossfade) = grids(&mut app);
+    assert_eq!(shown, (UVec2::splat(64), 2.0, Vec2::new(16.0, -8.0)));
+    assert_eq!(old.1, 4.0);
+    let (from, weight) = crossfade.expect("no crossfade");
+    assert!((0.5..=1.0).contains(&weight), "weight {weight}");
+    assert_eq!(
+        from,
+        app.world()
+            .get::<LightFollow>(camera)
+            .unwrap()
+            .grids()
+            .unwrap()[1]
+    );
+    let mut weights = vec![weight];
+    for _ in 0..6 {
+        app.update();
+        weights.push(grids(&mut app).2.map_or(0.0, |(_, w)| w));
+    }
+    assert!(
+        weights.windows(2).all(|w| w[1] < w[0] || w[1] == 0.0),
+        "weights {weights:?}"
+    );
+    assert_eq!(*weights.last().unwrap(), 0.0, "weights {weights:?}");
+
+    // Still lit: the lamp, now just off screen to the left, lights the
+    // left of the view.
+    let pixels = capture(&mut app, &target);
+    let brightest = pixels.iter().flatten().fold(0.0f32, |a, &b| a.max(b));
+    assert!(brightest > 0.2, "brightest {brightest}");
+}
+
+/// Renders a dark grid of open space with a hull (a closed square of
+/// triangles) over its left half, the camera showing open space unlit, in
+/// `view`.
+fn render_hull(view: LightView) -> Option<Vec<Vec<f32>>> {
+    let (_gpu, mut app, target) = lit_app()?;
+    let world = app.world_mut();
+    let mut grid = LightGrid::new(UVec2::splat(SIZE), 1.0);
+    grid.background = Background::SPACE;
+    let grid = world.spawn(grid).id();
+    let h = SIZE as f32 / 2.0;
+    let corners = [
+        Vec2::new(-h, -h),
+        Vec2::new(0.0, -h),
+        Vec2::new(0.0, h),
+        Vec2::new(-h, h),
+    ];
+    for points in [
+        [corners[0], corners[1], corners[2]],
+        [corners[0], corners[2], corners[3]],
+    ] {
+        world.spawn(LightShape(
+            Shape::triangle(points, Material::EMPTY).with_open(-1.0),
+        ));
+    }
+    spawn_camera(
+        world,
+        &target,
+        RadianceCascades2d {
+            view,
+            unlit_space: true,
+            ..RadianceCascades2d::new(grid)
+        },
+    );
+    Some(capture(&mut app, &target))
+}
+
+/// With `unlit_space`, open space shows the sprite as drawn while the dark
+/// hull shows black, with a soft edge only a cell or two wide.
+#[test]
+fn open_space_can_show_unlit() {
+    let Some(pixels) = render_hull(LightView::Lit) else {
+        return;
+    };
+    let half = SIZE as usize / 2;
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate() {
+            if x + 2 < half {
+                assert!(v < 0.01, "hull pixel ({x}, {y}) is {v}");
+            } else if x > half + 1 {
+                assert!(v > 0.99, "space pixel ({x}, {y}) is {v}");
+            }
+        }
+    }
+}
+
+/// `LightView::Unlit` leaves the camera's image as it is.
+#[test]
+fn unlit_view_shows_the_image_as_drawn() {
+    let Some(pixels) = render_hull(LightView::Unlit) else {
+        return;
+    };
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate() {
+            assert!(v > 0.99, "pixel ({x}, {y}) is {v}");
+        }
+    }
+}
+
+/// Uniform light at ½ on the white sprite, with a light mask covering the
+/// left half and half a pixel more: the left is lit, the right shows as
+/// drawn, and the pixel the mask's edge crosses is lit halfway, smoothed by
+/// MSAA.
+#[test]
+fn light_mask_lights_only_its_pixels() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    let mut grid = LightGrid::new(UVec2::splat(SIZE), 1.0);
+    grid.edge = EdgeRing::uniform(Vec3::splat(0.5));
+    let grid = world.spawn(grid).id();
+    let h = SIZE as f32 / 2.0;
+    let width = h + 0.5;
+    world.spawn((
+        Sprite::from_color(Color::WHITE, Vec2::new(width, SIZE as f32)),
+        Transform::from_xyz(-h + width / 2.0, 0.0, 0.0),
+        RenderLayers::layer(1),
+    ));
+    spawn_camera(
+        world,
+        &target,
+        (
+            RadianceCascades2d::new(grid),
+            LightMask {
+                layers: RenderLayers::layer(1),
+            },
+        ),
+    );
+    let pixels = capture(&mut app, &target);
+    let half = SIZE as usize / 2;
+    for (y, row) in pixels.iter().enumerate() {
+        for (x, &v) in row.iter().enumerate() {
+            if x < half {
+                assert!((v - 0.5).abs() < 0.03, "lit pixel ({x}, {y}) is {v}");
+            } else if x > half {
+                assert!(v > 0.99, "unlit pixel ({x}, {y}) is {v}");
+            } else {
+                assert!((0.6..0.9).contains(&v), "edge pixel ({x}, {y}) is {v}");
+            }
+        }
+    }
+}
+
+/// Lighting only what a camera shows looks the same as lighting everything,
+/// with and without bounce light, as the camera pans within a step of its
+/// grid and past it, and zooms.
+#[test]
+fn only_seen_looks_the_same() {
+    let lamp = |at: Vec2, light: Vec3| Shape::disc(at, 2.5, Material::lamp(light));
+    let wall = |a: Vec2, b: Vec2| {
+        Shape::line(a, b, 3.0, Material::wall()).with_albedo(Vec3::new(0.9, 0.6, 0.6))
+    };
+    let shapes = [
+        lamp(Vec2::new(-20.0, 11.0), Vec3::splat(2.0)),
+        // Out of view, as are the walls its light bounces off.
+        lamp(Vec2::new(62.0, -20.0), Vec3::splat(6.0)),
+        wall(Vec2::new(75.0, -60.0), Vec2::new(75.0, 30.0)),
+        wall(Vec2::new(-50.0, -45.0), Vec2::new(70.0, -45.0)),
+        wall(Vec2::new(4.0, 5.0), Vec2::new(4.0, 60.0)),
+    ];
+    // The pictures at each stop, for one app.
+    let pictures = |only_seen: bool, bounce: Option<Bounce>| {
+        let (_gpu, mut app, target) = lit_app()?;
+        let world = app.world_mut();
+        for shape in shapes {
+            world.spawn(LightShape(shape));
+        }
+        let mut grid = LightGrid::new(UVec2::ONE, 1.0);
+        grid.settings.directional = true;
+        (grid.only_seen, grid.bounce) = (only_seen, bounce);
+        let mut follow = LightFollow::new(grid);
+        (follow.pixels_per_cell, follow.fade) = (1.0, 0.0);
+        // Ambient occlusion looks for walls past the view's edge.
+        let lit = RadianceCascades2d {
+            shading: Some(Shading {
+                occlusion_radius: 40.0,
+                ..Shading::default()
+            }),
+            ..RadianceCascades2d::new(Entity::PLACEHOLDER)
+        };
+        let camera = spawn_camera(world, &target, (follow, lit));
+        // White wherever the camera goes.
+        world.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(500.0)));
+        let stops = [
+            (0.0, 0.0, 1.0),
+            (5.0, -7.0, 1.0),
+            (21.0, 3.0, 1.0),
+            (21.0, 3.0, 0.5),
+        ];
+        let pictures = stops.map(|(x, y, zoom)| {
+            let mut camera = app.world_mut().entity_mut(camera);
+            camera.get_mut::<Transform>().unwrap().translation = Vec3::new(x, y, 0.0);
+            if let Projection::Orthographic(o) = &mut *camera.get_mut::<Projection>().unwrap() {
+                o.scale = zoom;
+            }
+            capture(&mut app, &target)
+        });
+        Some(pictures)
+    };
+    let mut plain = None;
+    for bounce in [None, Some(Bounce::default())] {
+        let (Some(seen), Some(all)) = (pictures(true, bounce), pictures(false, bounce)) else {
+            return;
+        };
+        for (stop, (a, b)) in seen.iter().zip(&all).enumerate() {
+            let pairs = || a.iter().flatten().zip(b.iter().flatten());
+            let worst = pairs().map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            println!("bounce {}, stop {stop}: off by {worst}", bounce.is_some());
+            // Bounce light from out of view is still settling.
+            let most = if bounce.is_some() { 0.01 } else { 0.0 };
+            assert!(worst <= most, "bounce {bounce:?}, stop {stop}: {worst}");
+            assert!(pairs().any(|(&a, _)| a > 0.1), "dark at stop {stop}");
+        }
+        if let Some(plain) = plain.replace(all.clone()) {
+            assert!(plain != all, "no bounce light in view");
+        }
+    }
+}
+
+/// A grid isn't lit again while nothing it's lit from changes, but it is as
+/// soon as something does: a repainted layer, a shape that moved, its edge
+/// light, or bounce light turned on.
+#[test]
+fn still_grids_notice_changes() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    let wall_at = |x: i32| {
+        let mut scene = Scene::new(SIZE);
+        scene.fill_rect(
+            IVec2::new(x, 0),
+            IVec2::new(x + 2, SIZE as i32),
+            Material::wall(),
+        );
+        scene
+    };
+    let mut images = world.resource_mut::<Assets<Image>>();
+    let (emission, absorption) = scene_images(&wall_at(32), &mut images);
+    world.spawn(LightLayer {
+        emission: emission.clone(),
+        absorption: absorption.clone(),
+        size: Vec2::splat(SIZE as f32),
+    });
+    let lamp = Shape::disc(Vec2::ZERO, 2.5, Material::lamp(Vec3::splat(2.0)));
+    let lamp = world
+        .spawn((LightShape(lamp), Transform::from_xyz(-20.0, 0.0, 0.0)))
+        .id();
+    let mut grid = LightGrid::new(UVec2::splat(SIZE), 1.0);
+    grid.edge = EdgeRing::dark();
+    let grid = world.spawn(grid).id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+
+    // Each capture steps the app 20 frames or more: long since settled.
+    let before = capture(&mut app, &target);
+    assert!(before[32][24] > 0.05 && before[32][40] < 1e-3);
+    // Repaint the wall further right.
+    app.world_mut()
+        .resource_scope(|_, mut images: Mut<Assets<Image>>| {
+            let mut e = images.remove(&emission).unwrap();
+            let mut a = images.remove(&absorption).unwrap();
+            write_scene(&wall_at(50), &mut e, &mut a);
+            images.insert(&emission, e).unwrap();
+            images.insert(&absorption, a).unwrap();
+        });
+    let repainted = capture(&mut app, &target);
+    assert!(repainted[32][40] > 0.02, "wall: {}", repainted[32][40]);
+    // The lamp moves away, up.
+    app.world_mut()
+        .get_mut::<Transform>(lamp)
+        .unwrap()
+        .translation
+        .y = 25.0;
+    let moved = capture(&mut app, &target);
+    assert!(moved[32][13] < 0.5 * repainted[32][13] && moved[7][12] > 0.9);
+    let edge = EdgeRing::uniform(Vec3::splat(0.5));
+    app.world_mut().get_mut::<LightGrid>(grid).unwrap().edge = edge;
+    let ringed = capture(&mut app, &target);
+    assert!(ringed[60][60] > moved[60][60] + 0.1, "edge light");
+    app.world_mut().get_mut::<LightGrid>(grid).unwrap().bounce = Some(Bounce {
+        wall_albedo: Vec3::ONE,
+        ..Default::default()
+    });
+    let bounced = capture(&mut app, &target);
+    assert!(
+        bounced[32][47] > ringed[32][47] * 1.05,
+        "bounce: {} from {}",
+        bounced[32][47],
+        ringed[32][47]
+    );
+}
