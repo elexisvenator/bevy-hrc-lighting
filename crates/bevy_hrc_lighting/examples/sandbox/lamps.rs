@@ -7,8 +7,9 @@ use bevy_hrc_lighting::LightShape;
 use hrc_lighting::Material;
 use hrc_lighting::shapes::Shape;
 
-use crate::canvas::{Canvas, canvas_to_world};
+use crate::canvas::canvas_to_world;
 use crate::kinds::per_unit;
+use crate::settings::Settings;
 
 /// Lamp radius in world units unless a scene says otherwise.
 pub const LAMP_RADIUS: f32 = 16.0;
@@ -151,12 +152,12 @@ pub fn spawn_lamps(
 /// Moves lamps, makes them flicker and switches them with the power.
 pub fn animate_lamps(
     time: Res<Time>,
-    canvas: Res<Canvas>,
+    settings: Res<Settings>,
     mut lamps: Query<(&Lamp, &mut LightShape, &mut Transform, &mut Visibility)>,
 ) {
     let t = time.elapsed_secs();
     for (lamp, mut shape, mut transform, mut visibility) in &mut lamps {
-        let (at, brightness) = match (canvas.animate, lamp.spec.motion) {
+        let (at, brightness) = match (settings.animate, lamp.spec.motion) {
             (true, Motion::Flicker) => {
                 // A few sines out of step: uneven, never quite repeating,
                 // with the odd drop out.
@@ -175,8 +176,8 @@ pub fn animate_lamps(
         };
         let lit = match lamp.spec.power {
             Power::Always => true,
-            Power::Mains => canvas.power,
-            Power::Emergency => !canvas.power,
+            Power::Mains => settings.power,
+            Power::Emergency => !settings.power,
         };
         let wanted = if lit {
             Visibility::Inherited

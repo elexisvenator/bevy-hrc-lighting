@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandbox · bevy-hrc-lighting</title>
+<meta name="description" content="Paint walls, lamps, glass and smoke and see them lit by holographic radiance cascades, in your browser.">
+<style>
+  html, body { margin: 0; height: 100%; background: #0d0e12; color: #d9dbe3; }
+  body { font: 16px/1.5 system-ui, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  canvas { display: block; outline: none; touch-action: none; }
+  #cover {
+    position: fixed; inset: 0; display: grid; place-content: center; justify-items: center;
+    gap: 12px; padding: 24px; text-align: center; background: #0d0e12;
+  }
+  #cover[hidden] { display: none; }
+  #status { max-width: 46ch; margin: 0; text-wrap: balance; }
+  progress { width: min(320px, 70vw); accent-color: #ffb45c; }
+  a { color: #ffc27d; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="sandbox" tabindex="0" aria-label="Lighting sandbox"></canvas></div>
+<div id="cover">
+  <p id="status" role="status">Loading the sandbox…</p>
+  <progress id="progress" max="1"></progress>
+</div>
+<script type="module">
+  const cover = document.getElementById("cover");
+  const status = document.getElementById("status");
+  const progress = document.getElementById("progress");
+  const canvas = document.getElementById("sandbox");
+
+  function fail(html) {
+    cover.hidden = false;
+    progress.hidden = true;
+    status.innerHTML = html;
+  }
+
+  // The right button erases.
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+  // Bevy panics rather than failing quietly when it can't start or the GPU
+  // is lost, so say so instead of leaving a black page.
+  const error = console.error;
+  console.error = (...args) => {
+    error(...args);
+    if (args.some((arg) => String(arg).includes("panicked at"))) {
+      fail("The sandbox stopped working. Reload the page to start it again. "
+        + "The browser's console says what went wrong.");
+    }
+  };
+
+  async function download(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`${url}: ${response.status}`);
+    // The length sent is of the compressed file, but what arrives here is
+    // unpacked, so the build writes the real one down.
+    const total = Number(document.documentElement.dataset.wasmBytes) || 0;
+    let got = 0;
+    const counted = response.body.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        got += chunk.length;
+        if (total) progress.value = Math.min(got / total, 1);
+        controller.enqueue(chunk);
+      },
+    }));
+    return new Response(counted, { headers: { "content-type": "application/wasm" } });
+  }
+
+  async function start() {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) {
+      fail("This needs WebGPU, which this browser doesn't have or has turned off. "
+        + "Recent versions of Chrome, Edge and Safari on a computer have it, and Firefox on "
+        + "Windows and Mac. "
+        + '<a href="https://github.com/gpuweb/gpuweb/wiki/Implementation-Status" target="_blank" rel="noopener">'
+        + "See which browsers do</a>.");
+      return;
+    }
+    const { default: init } = await import("./sandbox.js");
+    const wasm = await download("./sandbox_bg.wasm");
+    status.textContent = "Starting…";
+    try {
+      await init({ module_or_path: wasm });
+    } catch (e) {
+      // winit leaves its start function by throwing.
+      if (!String(e).includes("Using exceptions for control flow")) throw e;
+    }
+    cover.hidden = true;
+    canvas.focus();
+  }
+
+  start().catch((e) => {
+    error(e);
+    fail("The sandbox couldn't be loaded. Check your connection and reload the page.");
+  });
+</script>
+</body>
+</html>

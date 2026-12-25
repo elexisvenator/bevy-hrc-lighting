@@ -39,15 +39,6 @@ pub struct SceneContents {
 }
 
 impl SceneChoice {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Gallery => Self::Materials,
-            Self::Materials => Self::Demo,
-            Self::Demo => Self::U,
-            Self::U => Self::Gallery,
-        }
-    }
-
     pub fn build(self) -> SceneContents {
         match self {
             Self::Gallery => gallery(),

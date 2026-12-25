@@ -34,6 +34,8 @@ pub const WHITE_WALL: Kind = 17;
 /// What each kind is, by index.
 pub struct KindInfo {
     pub name: &'static str,
+    /// What painting it does, for the panel.
+    pub about: &'static str,
     /// Per canvas cell (see [`per_unit`]).
     pub material: Material,
     /// sRGB, for floor kinds the tile colour.
@@ -126,7 +128,7 @@ pub fn info(kind: Kind) -> KindInfo {
         RED_WALL => ("red wall", Material::wall(), [200, 40, 34], false),
         GREEN_WALL => ("green wall", Material::wall(), [40, 180, 60], false),
         WHITE_WALL => ("white wall", Material::wall(), [235, 235, 230], false),
-        _ => ("eraser (floor)", Material::EMPTY, [160, 158, 152], false),
+        _ => ("floor (eraser)", Material::EMPTY, [160, 158, 152], false),
     };
     let scatter = match kind {
         HAZE => 0.9,
@@ -136,10 +138,51 @@ pub fn info(kind: Kind) -> KindInfo {
     };
     KindInfo {
         name,
+        about: about(kind),
         material,
         albedo,
         open,
         scatter,
+    }
+}
+
+fn about(kind: Kind) -> &'static str {
+    match kind {
+        WALL => "Blocks all light. With bounce light on, it lights what's beside it.",
+        GLASS => "Clear glass, very slightly blue.",
+        SMOKE => "Dims the light that crosses it, and glows in it with bounce light on.",
+        WARM_LAMP => "A bright lamp, the colour of an old light bulb.",
+        CYAN_LAMP => "A bright cyan lamp.",
+        PINK_LAMP => "A bright pink lamp.",
+        GLOW => "Glows green by itself, and lets light through.",
+        SPACE => "Open space outside the hull: sunlight and planet light come in through it.",
+        RED_GLASS => "Lets mostly red light through.",
+        GREEN_GLASS => "Lets mostly green light through.",
+        BLUE_GLASS => "Lets mostly blue light through.",
+        HAZE => "Very thin smoke, for sunbeams with bounce light on.",
+        DENSE_SMOKE => "Thick, dark smoke.",
+        ORANGE_GLOW => "Glows orange by itself, and lets light through.",
+        RED_WALL => "A wall that tints the room red with bounce light on.",
+        GREEN_WALL => "A wall that tints the room green with bounce light on.",
+        WHITE_WALL => "The wall that bounces the most light.",
+        _ => "Empty floor. The right mouse button always paints this.",
+    }
+}
+
+impl KindInfo {
+    /// Its colour in the panel's palette: lamps by the light they give, as
+    /// they're all drawn white.
+    pub fn swatch(&self) -> Color {
+        let Material {
+            emission,
+            absorption,
+        } = self.material;
+        if absorption == Vec3::splat(Material::LAMP_ABSORPTION) {
+            let [r, g, b] = (emission / emission.max_element()).to_array();
+            return Color::linear_rgb(r, g, b);
+        }
+        let [r, g, b] = self.albedo;
+        Color::srgb_u8(r, g, b)
     }
 }
 

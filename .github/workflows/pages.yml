@@ -1,0 +1,63 @@
+name: Pages
+
+# Builds the project page, with the sandbox in it, and puts it up at
+# https://elexisvenator.github.io/bevy-hrc-lighting/. Needs the repository's
+# Settings > Pages > Source to be "GitHub Actions".
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pages.yml
+      - Cargo.*
+      - crates/**
+      - docs/images/**
+      - scripts/build-site.sh
+      - site/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Let a deployment that has started finish, then only do the newest.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # Must be the version Cargo.lock has.
+      - name: Install wasm-bindgen
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - run: ./scripts/build-site.sh
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/site
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write # put the page up
+      id-token: write # prove to Pages which workflow this is
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment

@@ -5,6 +5,8 @@
 
 Real-time 2D global illumination on the GPU, with holographic radiance cascades (HRC). Every light casts soft shadows, light bounces off walls and takes their colour, glass tints it and fog glows in it. There's no noise, no ghosting, and no limit on the number of lights: the cost depends on the size of the grid, not on what's in it.
 
+**[Try it in your browser](https://elexisvenator.github.io/bevy-hrc-lighting/)**: the sandbox runs on the project page, in browsers with WebGPU.
+
 ![Nine rooms, each lit differently: shadows, coloured lamps, tinted windows, glass and smoke, glowing gas, pillars, a strip light and a corridor](docs/images/gallery.png)
 
 This repository holds two crates:
@@ -113,7 +115,7 @@ cargo run -p bevy_hrc_lighting --example sandbox
 cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi
 ```
 
-In the sandbox you can paint walls, lamps, glass and smoke. It lists its keys on screen.
+In the sandbox you can paint walls, lamps, glass and smoke, and change every setting from its panel. Rest the mouse on a setting to see what it does and its key. `./scripts/build-site.sh` builds the project page with the sandbox in it.
 
 | bevy_hrc_lighting | hrc_lighting | Bevy | wgpu |
 | --- | --- | --- | --- |

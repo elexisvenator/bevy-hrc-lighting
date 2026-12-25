@@ -15,7 +15,8 @@ const START_CELL: usize = 1;
 /// window.
 const START_ZOOM: f32 = 2.0;
 
-/// How the sandbox starts, from the command line:
+/// How the sandbox starts, from the command line, or in a browser from the
+/// page's address (`?scene=materials&gi`):
 ///
 /// ```text
 /// --cell 0-3                  grid cell size (index into CELL_SIZES)
@@ -149,7 +150,7 @@ impl Options {
             pan: 0.0,
             sweep: None,
         };
-        let mut args = std::env::args().skip(1);
+        let mut args = arguments().into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
             match arg.as_str() {
@@ -224,9 +225,54 @@ impl Options {
                 "--no-vsync" => options.vsync = false,
                 "--screenshot" => options.screenshot = Some(value()),
                 "--frames" => options.frames = value().parse().expect("--frames N"),
+                // Links pick up all sorts of things on their way.
+                _ if cfg!(target_arch = "wasm32") => {}
                 other => panic!("unknown option {other}"),
             }
         }
         options
     }
+}
+
+/// The command line's arguments.
+#[cfg(not(target_arch = "wasm32"))]
+fn arguments() -> Vec<String> {
+    std::env::args().skip(1).collect()
+}
+
+/// In a browser, the same options from the page's address:
+/// `?scene=materials&gi` is `--scene materials --gi`. Pages come in all
+/// sizes, so unless it says otherwise the whole scene is in view, beside the
+/// panel.
+#[cfg(target_arch = "wasm32")]
+fn arguments() -> Vec<String> {
+    /// A little more than the scenes' height, in units.
+    const HEIGHT: f64 = 1900.0;
+    /// How much of the left the panel covers, in pixels.
+    const PANEL: f64 = 332.0;
+    let Some(window) = web_sys::window() else {
+        return Vec::new();
+    };
+    let height = window.inner_height().ok().and_then(|h| h.as_f64());
+    let zoom = height
+        .map_or(START_ZOOM.into(), |height| HEIGHT / height)
+        .clamp(START_ZOOM.into(), 4.0);
+    let centre = -PANEL / 2.0 * zoom;
+    let search = window.location().search().unwrap_or_default();
+    let given = search
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|option| !option.is_empty())
+        .flat_map(|option| match option.split_once('=') {
+            Some((name, value)) => vec![format!("--{name}"), value.to_string()],
+            None => vec![format!("--{option}")],
+        });
+    // The last of an option counts.
+    let fitted = [
+        "--zoom".to_string(),
+        zoom.to_string(),
+        "--centre".to_string(),
+        format!("{centre},0"),
+    ];
+    fitted.into_iter().chain(given).collect()
 }

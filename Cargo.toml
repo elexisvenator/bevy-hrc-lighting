@@ -46,3 +46,9 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The sandbox for the web page: small, as it's downloaded.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+strip = "debuginfo"

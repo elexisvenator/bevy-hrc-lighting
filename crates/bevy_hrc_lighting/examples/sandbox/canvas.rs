@@ -15,47 +15,19 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::kinds::{self, FLOOR, KIND_COUNT, Kind, per_unit};
+use crate::panel::PointerOnPanel;
 use crate::scenes::SceneChoice;
-use crate::sky::Sky;
+use crate::settings::{Drag, Settings};
 use crate::{FINE, WORLD};
 
-/// The painting, at `FINE` resolution, row 0 at the top, the images made
-/// from it, and the state the keys change.
+/// The painting, at `FINE` resolution, row 0 at the top, and the images
+/// made from it.
 #[derive(Resource)]
 pub struct Canvas {
     pub kinds: Vec<Kind>,
     pub images: CanvasImages,
-    /// Index into `CELL_SIZES`.
-    pub cell_size: usize,
+    /// The scene it started from.
     pub scene: SceneChoice,
-    pub sky: Sky,
-    /// Towards the sun, in the grid's frame (clockwise on screen).
-    pub sun_angle: f32,
-    /// Whether sunlit floors light their rooms.
-    pub bounce: bool,
-    /// Whether light bounces off walls (`G`).
-    pub gi: bool,
-    /// Whether only what's in view is lit, not the whole grid (`F`).
-    pub only_seen: bool,
-    /// Whether smoke glows in the light crossing it, with `gi` (`Y`).
-    pub fog: bool,
-    /// Whether pixels are shaded by their surface maps (`X`).
-    pub shading: bool,
-    /// Whether light is shaded as coming from where its lamps are, rather
-    /// than from its wedge's middle (`E`).
-    pub lean: bool,
-    /// How much of a screen's glow dirt hides, 0 to 1.
-    pub dirt_cover: f32,
-    /// Whether the control desk is dirty.
-    pub grime: bool,
-    /// How far light travels, in metres; `None` across the whole grid.
-    pub range: Option<f32>,
-    /// The grid lights a band this high for its width (`--oblong`).
-    pub oblong: Option<f32>,
-    /// Whether the lamps move and flicker.
-    pub animate: bool,
-    /// Whether the mains are on (`P`).
-    pub power: bool,
     /// Canvas cells changed since the images were last written: from `.0`
     /// (inclusive) to `.1` (exclusive).
     pub dirty: Option<(UVec2, UVec2)>,
@@ -212,25 +184,24 @@ pub fn canvas_to_world(at: Vec2) -> Vec2 {
     )
 }
 
-/// What the brush paints, and how big it is.
-#[derive(Resource)]
-pub struct Brush {
-    pub kind: Kind,
-    /// In canvas cells.
-    pub radius: f32,
-}
-
-/// Left paints the brush's kind, right erases (paints floor).
+/// Left paints the brush's kind, unless it moves the view; right erases
+/// (paints floor).
 pub fn paint(
     mouse: Res<ButtonInput<MouseButton>>,
+    on_panel: Res<PointerOnPanel>,
     windows: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform), With<crate::MainCamera>>,
-    brush: Res<Brush>,
+    settings: Res<Settings>,
     mut canvas: ResMut<Canvas>,
 ) {
-    let kind = if mouse.pressed(MouseButton::Left) {
-        brush.kind
-    } else if mouse.pressed(MouseButton::Right) {
+    if on_panel.0 {
+        return;
+    }
+    // A quick tap can be over within the frame.
+    let down = |button| mouse.pressed(button) || mouse.just_pressed(button);
+    let kind = if down(MouseButton::Left) && settings.drag == Drag::Paint {
+        settings.brush
+    } else if down(MouseButton::Right) {
         FLOOR
     } else {
         return;
@@ -246,7 +217,7 @@ pub fn paint(
     };
     // Canvas cells: x right, y down from the top left.
     let centre = Vec2::new(world.x + WORLD / 2.0, WORLD / 2.0 - world.y) / kinds::CANVAS_CELL;
-    let r = brush.radius;
+    let r = settings.brush_radius;
     let min = (centre - r).floor().max(Vec2::ZERO).as_uvec2();
     let max = (centre + r).ceil().min(Vec2::splat(FINE as f32)).as_uvec2();
     for y in min.y..max.y {

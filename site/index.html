@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bevy_hrc_lighting</title>
+<meta name="description" content="Real-time 2D global illumination for Bevy and wgpu, with holographic radiance cascades. Try it in your browser.">
+<meta property="og:title" content="bevy_hrc_lighting">
+<meta property="og:description" content="Real-time 2D global illumination for Bevy and wgpu. Try it in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://elexisvenator.github.io/bevy-hrc-lighting/">
+<meta property="og:image" content="https://elexisvenator.github.io/bevy-hrc-lighting/images/gallery.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23111'/%3E%3Ccircle cx='8' cy='8' r='6' fill='%231f5d63'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%23dffcff'/%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0c0d0d; --raised: #17191a; --line: #303435;
+    --ink: #eceeec; --soft: #aab1b0; --lamp: #8fe3ea;
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  html { scroll-behavior: smooth; scroll-padding-top: 16px; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 17px/1.6 system-ui, "Segoe UI", Roboto, sans-serif; overflow-x: clip;
+  }
+  header, main > section, footer {
+    max-width: 1240px; margin-inline: auto; padding: clamp(32px, 5vw, 64px) clamp(16px, 4vw, 40px);
+  }
+  header { padding-block: 16px; display: flex; flex-wrap: wrap; gap: 4px 24px; align-items: center; }
+  header strong { margin-right: auto; }
+  header a { padding-block: 8px; }
+  a { color: var(--lamp); text-underline-offset: 3px; }
+  header a { color: var(--soft); text-decoration: none; }
+  header a:hover { color: var(--ink); }
+  h1 { font-size: clamp(34px, 5vw, 56px); line-height: 1.08; margin: 0 0 20px; text-wrap: balance; }
+  h2 { font-size: clamp(26px, 3vw, 34px); line-height: 1.15; margin: 0 0 18px; text-wrap: balance; }
+  h3 { font-size: 19px; margin: 0 0 8px; }
+  p, li { max-width: 68ch; }
+  p { margin: 0 0 16px; }
+  ul { margin: 0; padding-left: 20px; }
+  li + li { margin-top: 6px; }
+  .soft, figcaption, .note { color: var(--soft); }
+  .note, figcaption { font-size: 15px; }
+  img { display: block; max-width: 100%; height: auto; }
+  figure { margin: 0; }
+  figcaption { margin-top: 10px; }
+  code { font: 0.9em/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; overflow-wrap: anywhere; }
+  pre { overflow-x: auto; background: var(--raised); border-radius: 8px; padding: 18px 20px; margin: 0 0 20px; }
+  pre code { font-size: 14px; overflow-wrap: normal; }
+  :focus-visible { outline: 2px solid var(--lamp); outline-offset: 3px; }
+
+  .button {
+    display: inline-flex; align-items: center; min-height: 48px; padding: 0 22px; border-radius: 8px;
+    border: 0; background: var(--lamp); color: #06282b; font: inherit; font-weight: 600;
+    text-decoration: none; cursor: pointer;
+  }
+  .button:hover { background: #b9f1f5; }
+
+  #intro { padding-block: clamp(16px, 2vw, 28px) 24px; }
+  #intro p { margin: 0; }
+  #demo { padding-top: 0; }
+  #stage {
+    position: relative; overflow: hidden; border-radius: 10px; background: #000;
+    aspect-ratio: 16 / 9; min-height: min(560px, 80vh); width: 100%;
+  }
+  #stage > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: left top; }
+  #stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #start {
+    position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px;
+    padding: 20px; text-align: center; background: radial-gradient(closest-side, rgb(6 8 8 / 0.9) 35%, rgb(6 8 8 / 0.3));
+  }
+  #start p { margin: 0; max-width: 44ch; }
+  .under { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 14px; }
+  .under p { margin: 0 auto 0 0; }
+
+  .two, .three { display: grid; gap: clamp(24px, 3vw, 40px); grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+  .two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); }
+  .pictures { margin-top: 28px; }
+  .pictures img, .compare { border-radius: 8px; width: 100%; }
+
+  .compare { position: relative; overflow: hidden; --at: 50%; }
+  .compare img + img { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--at)); }
+  .compare::after {
+    content: ""; position: absolute; inset-block: 0; left: var(--at); width: 2px; margin-left: -1px;
+    background: #fff; pointer-events: none;
+  }
+  .compare span {
+    position: absolute; bottom: 10px; padding: 3px 10px; border-radius: 5px; background: rgb(0 0 0 / 0.72);
+    font-size: 14px; pointer-events: none;
+  }
+  .compare span:first-of-type { left: 10px; }
+  .compare span:last-of-type { right: 10px; }
+  .compare input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+  .compare:focus-within { outline: 2px solid var(--lamp); outline-offset: 3px; }
+
+  .wide { background: var(--raised); max-width: none; padding-inline: max(clamp(16px, 4vw, 40px), calc((100% - 1160px) / 2)); }
+  .table { overflow-x: auto; margin: 20px 0; }
+  table { border-collapse: collapse; width: 100%; min-width: 620px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 11px 16px 11px 0; border-bottom: 1px solid var(--line); }
+  thead th { color: var(--soft); font-weight: 500; font-size: 15px; }
+  tbody th { font-weight: 500; }
+  tr.default { color: var(--lamp); }
+  footer { color: var(--soft); font-size: 15px; border-top: 1px solid var(--line); }
+
+  @media (max-width: 600px) {
+    header strong { width: 100%; }
+    #stage { aspect-ratio: auto; height: 74vh; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <strong>bevy_hrc_lighting</strong>
+  <a href="#demo">Sandbox</a>
+  <a href="#features">Features</a>
+  <a href="#performance">Performance</a>
+  <a href="#start-using">Quick start</a>
+  <a href="#ai">Built with AI</a>
+  <a href="https://github.com/elexisvenator/bevy-hrc-lighting">GitHub</a>
+</header>
+<main>
+
+<section id="intro">
+  <h1>Real-time global illumination for 2D games</h1>
+  <div class="two">
+  <p>Every light casts soft shadows. Light bounces off walls and takes their colour, glass tints it and fog glows in it. There's no noise, no ghosting and no limit on the number of lights. It's a plugin for <a href="https://bevy.org">Bevy</a>, with an engine for any <a href="https://wgpu.rs">wgpu</a> renderer.</p>
+  <p class="soft">This code was written by AI: Claude, Anthropic's AI model, wrote nearly all of it, directed by a person. <a href="#ai">What that means for you</a>.</p>
+  </div>
+</section>
+
+<section id="demo" aria-label="Sandbox">
+  <div id="stage">
+    <img src="images/sandbox.jpg" alt="The sandbox: a panel of settings beside nine rooms, each lit differently" width="1600" height="900">
+    <div id="start">
+      <button class="button" type="button" id="run">Run the sandbox</button>
+      <p>Paint walls, lamps, glass and smoke, and see them lit as you go.</p>
+      <p class="note" id="needs">Downloads about <span id="size">9</span> MB. Made for a computer with a mouse, in a browser with WebGPU.</p>
+    </div>
+  </div>
+  <div class="under">
+    <p class="note">Left button paints, right button erases, the wheel zooms, and W A S D moves. Rest the mouse on a setting to see what it does.</p>
+    <a class="note" href="demo/" id="full">Open it full window</a>
+  </div>
+</section>
+
+<section>
+  <h2>What the light does</h2>
+  <p class="soft">Drag across the first two pictures to compare. All of them are from the sandbox.</p>
+  <div class="two pictures">
+    <figure>
+      <div class="compare">
+        <img src="images/bounce-off.png" width="640" height="640" loading="lazy" alt="A room with a red wall and a green wall, lit by one lamp, with a black shadow behind the pillar">
+        <img src="images/bounce-on.png" width="640" height="640" loading="lazy" alt="The same room, with red and green light spilling from the walls across the floor">
+        <span>Bounce light off</span><span>Bounce light on</span>
+        <input type="range" min="0" max="100" value="50" aria-label="Compare the room without and with bounce light">
+      </div>
+      <figcaption>Bounce light fills shadows and carries the walls' colours across the floor.</figcaption>
+    </figure>
+    <figure>
+      <div class="compare">
+        <img src="images/surfaces-off.png" width="640" height="640" loading="lazy" alt="A storeroom of crates and drums, evenly lit and flat">
+        <img src="images/surfaces-on.png" width="640" height="640" loading="lazy" alt="The same storeroom with bevels, highlights and shade between the crates">
+        <span>Flat sprites</span><span>With surface maps</span>
+        <input type="range" min="0" max="100" value="50" aria-label="Compare the storeroom without and with surface maps">
+      </div>
+      <figcaption>Surface maps give sprites bevels, highlights and shade in the gaps between them.</figcaption>
+    </figure>
+    <figure>
+      <img src="images/fog.png" width="640" height="640" loading="lazy" alt="Sunbeams crossing a room full of haze">
+      <figcaption>Fog glows where light crosses it, so sunlight through windows shows as beams.</figcaption>
+    </figure>
+    <figure>
+      <img src="images/metal.png" width="640" height="640" loading="lazy" alt="Domes and discs of polished and brushed metal with highlights">
+      <figcaption>Metal shines towards its lamps, and brushed metal stretches the highlight across the brushing.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="features">
+  <h2>Features</h2>
+  <div class="three">
+    <div>
+      <h3>Light</h3>
+      <ul>
+        <li>Soft shadows from lights of any shape and number</li>
+        <li>Glass that tints light, and smoke and fog that dim it</li>
+        <li>Bounce light that picks up the colour of the walls</li>
+        <li>Sunlight through windows, sharp at any distance, and light from the sky around</li>
+        <li>A light range, to make big grids cheaper</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Surfaces, from maps drawn as sprites</h3>
+      <ul>
+        <li>Normal and height maps</li>
+        <li>Roughness, metal and brushed metal</li>
+        <li>Wetness and dirt</li>
+        <li>Emissive maps, for screens and signs</li>
+        <li>Ambient occlusion, from height maps and walls</li>
+      </ul>
+    </div>
+    <div>
+      <h3>In Bevy</h3>
+      <ul>
+        <li>Lamps and walls are components: move, turn, recolour or hide them freely</li>
+        <li>Images as light sources and blockers, for simulated smoke or painted maps</li>
+        <li>Grids that follow the camera and change resolution as it zooms</li>
+        <li>Masks for what's lit and what's left as drawn</li>
+        <li>Works with HDR, bloom and tonemapping</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="method">
+  <h2>The method is from a paper</h2>
+  <p>The lighting implements <em>holographic radiance cascades</em> (HRC), from this paper:</p>
+  <p>Rouli Freeman, Alexander Sannikov, Adrian Margel. <a href="https://arxiv.org/abs/2505.02041">Holographic Radiance Cascades for 2D Global Illumination</a>. arXiv:2505.02041, 2025.</p>
+  <p>The idea and the algorithm are theirs. This project has no connection with them, and any mistakes in it are its own. The authors' implementation is <a href="https://github.com/entropylost/amitabha">amitabha</a>. The cost depends on the size of the light grid, not on what's in it, which is why a hundred lamps cost the same as one.</p>
+  <p><a href="https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/docs/design.md">The design doc</a> explains how it works and what's added or changed here.</p>
+</section>
+
+<section id="performance" class="wide">
+  <h2>2.5 ms a frame at 1080p, with bounce light</h2>
+  <p>GPU time at 1920 × 1080, by how many screen pixels each cell of light covers. Fewer pixels a cell means finer light, with sharper shadows and thinner walls. A game at 60 frames a second has 16.7 ms to spend on each.</p>
+  <div class="table" tabindex="0" role="region" aria-label="GPU time by cell size">
+    <table>
+      <thead><tr><th scope="col">Pixels per cell</th><th scope="col">Grid</th><th scope="col">Light</th><th scope="col">Light, with bounce</th><th scope="col">Everything on</th><th scope="col">GPU memory</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">8</th><td>448 × 320</td><td>1.0 ms</td><td>1.0 ms</td><td>2.1 ms</td><td>25 MiB</td></tr>
+        <tr class="default"><th scope="row">4 (default)</th><td>832 × 512</td><td>2.0 ms</td><td>2.5 ms</td><td>3.7 ms</td><td>79 MiB</td></tr>
+        <tr><th scope="row">2</th><td>1536 × 960</td><td>5.8 ms</td><td>7.0 ms</td><td>8.2 ms</td><td>190 MiB</td></tr>
+        <tr><th scope="row">1</th><td>3008 × 1728</td><td>18.7 ms</td><td>20.4 ms</td><td>21.3 ms</td><td>702 MiB</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">“Everything on” is light with bounce, plus applying it to the picture with every surface map and ambient occlusion. Lamps are moving in every frame; when nothing changes, the light isn't worked out again. Measured on an RTX 4060 Laptop GPU at about 38 W, with Vulkan on Windows: medians of five runs, which varied by up to about 30% either way. The sandbox on this page runs in a browser, so its speed will differ.</p>
+</section>
+
+<section id="start-using">
+  <h2>Quick start</h2>
+  <p>For Bevy 0.20. Without Bevy, use the engine on its own: <a href="https://github.com/elexisvenator/bevy-hrc-lighting/tree/main/crates/hrc_lighting">hrc_lighting</a>, on wgpu 30.</p>
+<pre tabindex="0"><code>[dependencies]
+bevy = "0.20"
+bevy_hrc_lighting = "0.1"</code></pre>
+<pre tabindex="0"><code>use bevy::camera::Hdr;
+use bevy::prelude::*;
+use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+
+fn main() {
+    App::new()
+        .add_plugins((DefaultPlugins, LightingPlugin))
+        .add_systems(Startup, setup)
+        .run();
+}
+
+fn setup(mut commands: Commands) {
+    // A camera lit by grids that follow it.
+    let grid = LightGrid::new(UVec2::splat(64), 1.0);
+    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    // Something to light: any sprite will do.
+    commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
+    // A wall and a lamp.
+    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn((
+        LightShape(Shape::disc(Vec2::ZERO, 24.0, Material::lamp(Vec3::new(20.0, 15.0, 10.0)))),
+        Transform::from_xyz(200.0, 0.0, 0.0),
+    ));
+}</code></pre>
+  <p>The <a href="https://github.com/elexisvenator/bevy-hrc-lighting#quick-start">README</a> covers bounce light, surface maps and the examples.</p>
+</section>
+
+<section>
+  <h2>Limits</h2>
+  <ul>
+    <li>Top-down 2D only, and it needs compute shaders, so no WebGL.</li>
+    <li>No mirror reflections: gloss shows on bumps and bevels, not as an image in a puddle.</li>
+    <li>A slight cross shape round lamps, a few percent, which comes with the method.</li>
+    <li>Very small lamps (under about 8 cells) shimmer a little as they move.</li>
+    <li>The first time a grid size or setting is used on a machine, its shaders take a few seconds to compile.</li>
+    <li>Only tested on one NVIDIA GPU, on Windows. It should run wherever wgpu has compute shaders; <a href="https://github.com/elexisvenator/bevy-hrc-lighting/issues">reports are welcome</a>.</li>
+  </ul>
+</section>
+
+<section id="ai" class="wide">
+  <h2>Built with AI</h2>
+  <div class="two">
+    <div>
+      <h3>Claude wrote it</h3>
+      <p>Nearly all of the code, shaders, tests and documentation, this page included, was written by Claude (Opus 5.5 and 5.6), Anthropic's AI model, using <a href="https://claude.com/claude-code">Claude Code</a>.</p>
+    </div>
+    <div>
+      <h3>A person directed it</h3>
+      <p>Ben Edwards chose what to build, judged how it looked, asked for changes and decided what to keep. Don't take that as a line-by-line human review of the code.</p>
+    </div>
+    <div>
+      <h3>Tests check it, more than reading does</h3>
+      <p>A brute-force CPU version sets what the light should be. A CPU transcription of the paper is checked against that, and the GPU engine against the transcription.</p>
+    </div>
+    <div>
+      <h3>What to make of that</h3>
+      <p>It's new and little used so far. Read the parts you depend on, and expect the API to change before 1.0.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+<footer>
+  Licensed under <a href="https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/LICENSE-APACHE">Apache 2.0</a> or <a href="https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/LICENSE-MIT">MIT</a>, at your option.
+</footer>
+<script>
+{
+  for (const compare of document.querySelectorAll(".compare")) {
+    const input = compare.querySelector("input");
+    const show = () => compare.style.setProperty("--at", `${input.value}%`);
+    input.addEventListener("input", show);
+    // Browsers keep the slider where it was over a reload.
+    show();
+  }
+
+  // Loaded when asked for, as it's a big download and keeps the GPU busy.
+  document.getElementById("run").addEventListener("click", () => {
+    const frame = document.createElement("iframe");
+    frame.src = "demo/";
+    frame.title = "Lighting sandbox";
+    frame.allow = "fullscreen";
+    frame.addEventListener("load", () => frame.contentWindow.focus());
+    document.getElementById("stage").replaceChildren(frame);
+  });
+  if (!navigator.gpu) {
+    document.getElementById("needs").textContent =
+      "This browser doesn't have WebGPU, or has it turned off, so the sandbox won't run here.";
+  }
+}
+</script>
+</body>
+</html>

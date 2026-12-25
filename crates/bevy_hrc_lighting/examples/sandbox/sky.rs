@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use hrc_lighting::{EdgeRing, Sun};
 
 use crate::UNITS_PER_METRE;
-use crate::canvas::Canvas;
+use crate::settings::Settings;
 
 /// The light from outside the grid (`O` cycles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,16 +36,6 @@ impl Sky {
         matches!(self, Self::Sun | Self::SunAndPlanet)
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::Dark => Self::Sun,
-            Self::Sun => Self::Planet,
-            Self::Planet => Self::SunAndPlanet,
-            Self::SunAndPlanet => Self::SunInRing,
-            Self::SunInRing => Self::Dark,
-        }
-    }
-
     pub fn parse(name: &str) -> Self {
         match name {
             "sun" => Self::Sun,
@@ -64,19 +54,17 @@ const SUN_BRIGHTNESS: f32 = 3.0 * std::f32::consts::TAU;
 /// The floor's bounce: emission per metre crossed per unit of the sun's
 /// fluence, turned into per cell for each cell size.
 const BOUNCE_PER_METRE: f32 = 0.015;
-/// How fast `J` and `K` turn the sun, in radians a second.
-pub const SUN_TURN: f32 = 0.6;
 /// Towards the sun at the start: the left of the screen, 20° above it
 /// (angles turn clockwise on screen; see the plugin's docs).
 pub const START_SUN_ANGLE: f32 = std::f32::consts::PI + 0.35;
 
 /// The sun a grid of `cell_size` world units gets (1 for a follow's, whose
 /// bounce is per world unit): none unless the sky has one.
-pub fn grid_sun(canvas: &Canvas, cell_size: f32) -> Option<Sun> {
-    canvas.sky.sun().then(|| Sun {
-        angle: canvas.sun_angle,
+pub fn grid_sun(settings: &Settings, cell_size: f32) -> Option<Sun> {
+    settings.sky.sun().then(|| Sun {
+        angle: settings.sun_angle,
         light: SUN_LIGHT * SUN_BRIGHTNESS,
-        bounce: if canvas.bounce {
+        bounce: if settings.sun_bounce {
             BOUNCE_PER_METRE * cell_size / UNITS_PER_METRE
         } else {
             0.0

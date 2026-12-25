@@ -6,31 +6,41 @@
 //! ```
 //!
 //! It starts on the gallery: nine bays, each showing one thing the lighting
-//! does, with a label saying what and which keys go with it. `T` switches to
-//! two rooms and a corridor, and to a U-shaped hull in open space. Paint
-//! over any of them.
+//! does, with a label saying what and which keys go with it. The panel's
+//! Scene menu switches to nine more, to two rooms and a corridor, and to a
+//! U-shaped hull in open space. Paint over any of them.
 //!
 //! - [`canvas`]: the painting and the images made from it.
 //! - [`kinds`]: what a canvas cell can be.
 //! - [`scenes`]: the pictures it starts from.
 //! - [`lamps`]: lamps that move, flicker and follow the power.
 //! - [`sky`]: light from outside the grid.
+//! - [`settings`]: everything that can be changed while it runs, and keys.
+//! - [`panel`]: the panel of controls for them.
 //!
 //! A light range (`L`, `--range`) is in metres, at 16 world units a metre,
-//! and turned into cells for the grid's cell size. Keys are listed on
-//! screen; options are in [`options`].
+//! and turned into cells for the grid's cell size. The panel says what each
+//! setting does and its key while the mouse is over it; how it starts is in
+//! [`options`].
+//!
+//! It also runs in browsers with WebGPU: `scripts/build-site.sh` builds the
+//! project's web page around it.
 
 mod canvas;
 mod kinds;
 mod lamps;
 mod options;
+mod panel;
 mod scenes;
+mod settings;
 mod sky;
 mod swatches;
 
 use bevy::camera::Hdr;
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera_controller::pan_camera::{MousePanSettings, PanCamera, PanCameraPlugin};
+use bevy::camera_controller::pan_camera::{
+    MousePanSettings, PanCamera, PanCameraPlugin, ZoomTarget,
+};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::picking::pointer::PointerButton;
@@ -41,18 +51,17 @@ use bevy::sprite::{Anchor, Text2dShadow};
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use bevy_hrc_lighting::{
     GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightSurfaceCamera,
-    LightView, LightingPlugin, RadianceCascades2d, Upscale,
+    LightingPlugin, RadianceCascades2d,
 };
 use hrc_lighting::Bounce;
-use hrc_lighting::reference::hrc::Quadrant;
-use hrc_lighting::reference::hrc::rays::top_level;
 use hrc_lighting::scene::SIDE_STEP;
 
-use canvas::{Brush, Canvas, canvas_images, canvas_to_world, write_canvas};
-use kinds::{KIND_COUNT, Kind};
+use canvas::{Canvas, canvas_images, canvas_to_world, write_canvas};
 use lamps::{Lamp, animate_lamps, spawn_lamps};
 use options::{CELL_SIZES, Options};
-use sky::{SUN_TURN, grid_sun};
+use panel::{PanelPlugin, PointerOnPanel};
+use settings::{Drag, Settings, cell_units};
+use sky::{Sky, grid_sun};
 use swatches::{SwatchSprite, light_surfaces, spawn_swatches};
 
 /// The canvas's side in world units.
@@ -62,8 +71,6 @@ pub const FINE: u32 = 1024;
 /// World units per metre, for light ranges: the cell sizes are ⅛, ¼, ½ and
 /// 1 m, and the canvas is 128 m across.
 pub const UNITS_PER_METRE: f32 = 16.0;
-/// Light ranges `L` cycles through, in metres.
-const RANGES: [Option<f32>; 4] = [None, Some(10.0), Some(20.0), Some(40.0)];
 /// What only the overlay camera draws: the labels, over the lit image.
 const OVERLAY_LAYER: usize = 1;
 
@@ -80,6 +87,7 @@ fn main() {
         PresentMode::AutoNoVsync
     };
     App::new()
+        .insert_resource(Settings::from(&options))
         .insert_resource(options)
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -88,12 +96,16 @@ fn main() {
                     resolution: (1920, 1080).into(),
                     present_mode,
                     mode,
+                    // In a browser: the page's canvas, as big as its place.
+                    canvas: Some("#sandbox".into()),
+                    fit_canvas_to_parent: true,
                     ..default()
                 }),
                 ..default()
             }),
             LightingPlugin,
             PanCameraPlugin,
+            PanelPlugin,
             FrameTimeDiagnosticsPlugin::default(),
             // GPU time per pass, printed with `--screenshot`.
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
@@ -103,14 +115,15 @@ fn main() {
         .add_systems(
             Update,
             (
-                keys,
+                settings::keys,
+                apply.run_if(resource_changed::<Settings>),
+                mouse_view,
                 autopilot,
                 canvas::paint,
-                rebuild,
+                write_painting,
                 sync_scene,
                 animate_lamps,
                 swatches::drive,
-                hud,
                 capture,
             )
                 .chain(),
@@ -122,17 +135,23 @@ fn main() {
 #[derive(Component)]
 pub struct MainCamera;
 
+/// The camera that draws the labels and the panel.
 #[derive(Component)]
-struct Hud;
+struct OverlayCamera;
 
 /// A scene's label: replaced with the scene.
 #[derive(Component)]
 struct SceneLabel;
 
-fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, options: Res<Options>) {
-    let contents = options.scene.build();
-    let sky = options.sky.unwrap_or(options.scene.sky());
-    let cell_size = options.cell;
+/// Spawns everything. What the settings decide is set by [`apply`] in the
+/// first update.
+fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    options: Res<Options>,
+    settings: Res<Settings>,
+) {
+    let contents = settings.scene.build();
     let images = canvas_images(&contents.kinds, &mut images);
     // The canvas, a layer every grid draws from.
     // Its colours are what walls and floors reflect, for bounce light.
@@ -144,57 +163,26 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, options: Res
         },
         LightLayerSurface(images.albedo.clone()),
     ));
-    let mut grid = LightGrid::new(grid_size(cell_size, options.oblong), CELL_SIZES[cell_size]);
+    let mut grid = LightGrid::new(
+        grid_size(settings.cell_size, options.oblong),
+        cell_units(&settings),
+    );
     // Lamps and glowing gas drawn from the painting, not the coarser grid.
     grid.glow = Some(GlowImage {
         image: images.glow.clone(),
         min: Vec2::splat(-WORLD / 2.0),
         max: Vec2::splat(WORLD / 2.0),
     });
-    grid.settings.blur = options.blur;
-    grid.only_seen = options.only_seen;
     // Where light comes from, for bounce light and surface shading.
     grid.settings.directional = true;
-    grid.settings.near_field = options.near_field;
-    grid.settings.range = range_cells(options.range, CELL_SIZES[cell_size]);
-    grid.edge = sky.ring();
-    let canvas = Canvas {
-        kinds: contents.kinds,
-        images,
-        cell_size,
-        scene: options.scene,
-        sky,
-        sun_angle: options.sun_angle,
-        bounce: options.bounce,
-        gi: options.gi,
-        only_seen: options.only_seen,
-        fog: options.fog,
-        shading: options.shading,
-        lean: options.lean,
-        dirt_cover: options.dirt_cover,
-        grime: options.grime,
-        range: options.range,
-        oblong: options.oblong,
-        animate: options.animate,
-        power: options.power,
-        dirty: None,
-        // Lamps and labels come from `sync_scene`.
-        new_scene: true,
-    };
-    grid.sun = grid_sun(&canvas, grid.cell_size);
-    let (grid, follow) = if options.follow {
-        // The grids' bounce is per world unit, and the range in them.
-        grid.sun = grid_sun(&canvas, 1.0);
-        let mut follow = LightFollow::new(grid);
-        follow.pixels_per_cell = options.pixels_per_cell;
-        follow.range = canvas.range.map(|m| m * UNITS_PER_METRE);
-        (Entity::PLACEHOLDER, Some(follow))
+    let (grid, follow) = if settings.follow {
+        (Entity::PLACEHOLDER, Some(LightFollow::new(grid)))
     } else {
         (commands.spawn(grid).id(), None)
     };
 
     commands.spawn(Sprite {
-        image: canvas.images.albedo.clone(),
+        image: images.albedo.clone(),
         custom_size: Some(Vec2::splat(WORLD)),
         ..default()
     });
@@ -206,75 +194,53 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, options: Res
         // TonyMcMapface and AgX need the `tonemapping_luts` feature.
         Tonemapping::AcesFitted,
         Bloom::NATURAL,
-        RadianceCascades2d {
-            view: options.view,
-            upscale: options.upscale,
-            shading: options
-                .shading
-                .then(|| swatches::shading(options.lean, options.dirt_cover)),
-            ..RadianceCascades2d::new(grid)
-        },
+        RadianceCascades2d::new(grid),
         light_surfaces(),
         PanCamera {
             zoom_factor: options.zoom,
             min_zoom: 0.125,
             max_zoom: 4.0,
-            // The left and right buttons paint.
-            mouse_pan_settings: MousePanSettings {
-                enabled: true,
-                button: PointerButton::Middle,
-            },
+            zoom_target: ZoomTarget::Cursor,
             key_zoom_in: None,
             key_zoom_out: None,
             key_rotate_ccw: None,
             key_rotate_cw: None,
+            // Until `mouse_view` first runs: the default is the left button,
+            // which paints.
+            mouse_pan_settings: MousePanSettings {
+                enabled: true,
+                button: PointerButton::Middle,
+            },
             ..default()
         },
         Transform::from_translation(options.centre.extend(0.0))
             .with_scale(Vec3::splat(options.zoom)),
-        children![overlay_camera(options.labels)],
+        children![overlay_camera()],
     ));
     if let Some(follow) = follow {
         camera.insert(follow);
     }
 
-    commands.spawn((
-        Hud,
-        if options.hud {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        },
-        Text::default(),
-        TextFont::from_font_size(15.0),
-        TextColor(Color::srgb(0.9, 0.9, 0.9)),
-        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(8),
-            top: px(8),
-            padding: UiRect::all(px(8)),
-            ..default()
-        },
-    ));
-
-    commands.insert_resource(canvas);
-    commands.insert_resource(Brush {
-        kind: kinds::WALL,
-        radius: 3.0,
+    commands.insert_resource(Canvas {
+        kinds: contents.kinds,
+        images,
+        scene: settings.scene,
+        dirty: None,
+        // Lamps and labels come from `sync_scene`.
+        new_scene: true,
     });
 }
 
-/// Draws the labels over the main camera's finished image, after its
-/// lighting and tonemapping, so the light never darkens them. A child of the
-/// main camera, so it pans and zooms with it.
-fn overlay_camera(shown: bool) -> impl Bundle {
+/// Draws the labels and the panel over the main camera's finished image,
+/// after its lighting and tonemapping, so the light never darkens them. A
+/// child of the main camera, so labels pan and zoom with it.
+fn overlay_camera() -> impl Bundle {
     (
+        OverlayCamera,
         Camera2d,
         Camera {
             order: 1,
             clear_color: ClearColorConfig::None,
-            is_active: shown,
             ..default()
         },
         // HDR like the main camera, so they share its image; it's tonemapped
@@ -288,6 +254,8 @@ fn overlay_camera(shown: bool) -> impl Bundle {
 /// Swaps the lamps and labels when the scene is switched or reset.
 fn sync_scene(
     mut commands: Commands,
+    options: Res<Options>,
+    settings: Res<Settings>,
     mut canvas: ResMut<Canvas>,
     old: Query<Entity, Or<(With<Lamp>, With<SceneLabel>, With<SwatchSprite>)>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -303,7 +271,12 @@ fn sync_scene(
     }
     let contents = canvas.scene.build();
     spawn_lamps(&mut commands, &contents.lamps, &mut meshes, &mut materials);
-    spawn_swatches(&mut commands, &mut images, &contents.swatches, canvas.grime);
+    spawn_swatches(
+        &mut commands,
+        &mut images,
+        &contents.swatches,
+        options.grime,
+    );
     for label in contents.labels {
         commands.spawn((
             SceneLabel,
@@ -313,8 +286,17 @@ fn sync_scene(
             Text2dShadow::default(),
             Anchor::TOP_LEFT,
             Transform::from_translation(canvas_to_world(label.at).extend(10.0)),
+            shown(settings.labels),
             RenderLayers::layer(OVERLAY_LAYER),
         ));
+    }
+}
+
+fn shown(shown: bool) -> Visibility {
+    if shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
     }
 }
 
@@ -387,333 +369,125 @@ fn grid_size(cell_size: usize, oblong: Option<f32>) -> UVec2 {
     UVec2::new(n, rows)
 }
 
-/// A range in metres as grid cells of `cell_size` world units.
-fn range_cells(metres: Option<f32>, cell_size: f32) -> Option<u32> {
-    metres.map(|m| (m * UNITS_PER_METRE / cell_size).ceil().max(1.0) as u32)
-}
-
-/// The digit keys' brushes; `Tab` cycles through every kind.
-const DIGITS: [(KeyCode, Kind); 9] = [
-    (KeyCode::Digit0, kinds::FLOOR),
-    (KeyCode::Digit1, kinds::WARM_LAMP),
-    (KeyCode::Digit2, kinds::CYAN_LAMP),
-    (KeyCode::Digit3, kinds::PINK_LAMP),
-    (KeyCode::Digit4, kinds::WALL),
-    (KeyCode::Digit5, kinds::GLASS),
-    (KeyCode::Digit6, kinds::SMOKE),
-    (KeyCode::Digit7, kinds::GLOW),
-    (KeyCode::Digit8, kinds::SPACE),
-];
-
-fn keys(
-    input: Res<ButtonInput<KeyCode>>,
-    time: Res<Time>,
-    mut brush: ResMut<Brush>,
+/// Passes the settings on to the grid, the cameras and the canvas.
+fn apply(
+    settings: Res<Settings>,
+    options: Res<Options>,
     mut canvas: ResMut<Canvas>,
     mut grids: Query<&mut LightGrid>,
     mut follows: Query<&mut LightFollow>,
-    mut cameras: Query<&mut RadianceCascades2d>,
-    mut overlays: Query<&mut Camera, (Without<MainCamera>, Without<LightSurfaceCamera>)>,
+    mut lit: Query<&mut RadianceCascades2d>,
+    mut overlays: Query<
+        &mut Camera,
+        (
+            With<OverlayCamera>,
+            Without<MainCamera>,
+            Without<LightSurfaceCamera>,
+        ),
+    >,
+    mut labels: Query<&mut Visibility, With<SceneLabel>>,
+    mut sky: Local<Option<Sky>>,
 ) {
-    for (key, kind) in DIGITS {
-        if input.just_pressed(key) {
-            brush.kind = kind;
-        }
+    if canvas.scene != settings.scene {
+        canvas.load(settings.scene);
     }
-    if input.just_pressed(KeyCode::Tab) {
-        let step = if input.pressed(KeyCode::ShiftLeft) {
-            KIND_COUNT as Kind - 1
-        } else {
-            1
-        };
-        brush.kind = (brush.kind + step) % KIND_COUNT as Kind;
-    }
-    if input.just_pressed(KeyCode::Comma) {
-        brush.radius = (brush.radius / 1.5).max(0.5);
-    }
-    if input.just_pressed(KeyCode::Period) {
-        brush.radius = (brush.radius * 1.5).min(96.0);
-    }
-    // The grid follows the cell size in `rebuild`: nothing to redraw.
-    // Following grids change their pixels a cell instead.
-    let finer = input.just_pressed(KeyCode::BracketLeft);
-    let coarser = input.just_pressed(KeyCode::BracketRight);
-    for mut follow in &mut follows {
-        if finer {
-            follow.pixels_per_cell = (follow.pixels_per_cell / 2.0).max(1.0);
-        }
-        if coarser {
-            follow.pixels_per_cell = (follow.pixels_per_cell * 2.0).min(32.0);
-        }
-    }
-    if follows.is_empty() && finer && canvas.cell_size > 0 {
-        canvas.cell_size -= 1;
-    }
-    if follows.is_empty() && coarser && canvas.cell_size + 1 < CELL_SIZES.len() {
-        canvas.cell_size += 1;
-    }
-    if input.just_pressed(KeyCode::KeyC) {
-        canvas.kinds.fill(kinds::FLOOR);
-        canvas.touch_all();
-    }
-    if input.just_pressed(KeyCode::KeyR) {
-        let scene = canvas.scene;
-        canvas.load(scene);
-    }
-    if input.just_pressed(KeyCode::KeyM) {
-        canvas.animate = !canvas.animate;
-    }
-    if input.just_pressed(KeyCode::KeyP) {
-        canvas.power = !canvas.power;
-    }
-    if input.just_pressed(KeyCode::KeyT) {
-        let scene = canvas.scene.next();
-        canvas.sky = scene.sky();
-        canvas.load(scene);
-    }
-    if input.just_pressed(KeyCode::KeyO) {
-        canvas.sky = canvas.sky.next();
-    }
-    if input.just_pressed(KeyCode::KeyL) {
-        let at = RANGES.iter().position(|&r| r == canvas.range);
-        canvas.range = RANGES[at.map_or(0, |i| (i + 1) % RANGES.len())];
-    }
-    // J turns the sun anticlockwise on screen, K clockwise.
-    let turn = f32::from(u8::from(input.pressed(KeyCode::KeyK)))
-        - f32::from(u8::from(input.pressed(KeyCode::KeyJ)));
-    if turn != 0.0 {
-        canvas.sun_angle = (canvas.sun_angle + turn * SUN_TURN * time.delta_secs())
-            .rem_euclid(std::f32::consts::TAU);
-    }
-    if input.just_pressed(KeyCode::KeyH) {
-        canvas.bounce = !canvas.bounce;
-    }
-    if input.just_pressed(KeyCode::KeyG) {
-        canvas.gi = !canvas.gi;
-    }
-    if input.just_pressed(KeyCode::KeyF) {
-        canvas.only_seen = !canvas.only_seen;
-    }
-    if input.just_pressed(KeyCode::KeyY) {
-        canvas.fog = !canvas.fog;
-    }
-    if input.just_pressed(KeyCode::KeyX) {
-        canvas.shading = !canvas.shading;
-    }
-    if input.just_pressed(KeyCode::KeyE) {
-        canvas.lean = !canvas.lean;
-    }
-    let shading = canvas
-        .shading
-        .then(|| swatches::shading(canvas.lean, canvas.dirt_cover));
-    for mut camera in &mut cameras {
-        if camera.shading != shading {
-            camera.shading = shading;
-        }
-    }
-    if input.just_pressed(KeyCode::KeyI) {
-        for mut overlay in &mut overlays {
-            overlay.is_active = !overlay.is_active;
-        }
-    }
+    let new_sky = *sky != Some(settings.sky);
+    *sky = Some(settings.sky);
 
     // Following grids take theirs from the follow, every frame.
     for mut follow in &mut follows {
-        follow.range = canvas.range.map(|m| m * UNITS_PER_METRE);
-        set_grid(&mut follow.grid, &canvas, &input, 1.0, None);
+        follow.pixels_per_cell = settings.pixels_per_cell;
+        follow.range = settings.range.map(|m| m * UNITS_PER_METRE);
+        set_grid(&mut follow.grid, &settings, 1.0, None, new_sky);
     }
     if follows.is_empty() {
-        let range = range_cells(canvas.range, CELL_SIZES[canvas.cell_size]);
+        let size = grid_size(settings.cell_size, options.oblong);
+        let cell_size = cell_units(&settings);
+        // The range in metres as grid cells.
+        let range = settings
+            .range
+            .map(|m| (m * UNITS_PER_METRE / cell_size).ceil().max(1.0) as u32);
         for mut grid in &mut grids {
-            let cell_size = grid.cell_size;
-            set_grid(&mut grid, &canvas, &input, cell_size, range);
+            // The GPU redraws the grid's inputs from the layer every frame,
+            // so a new size needs nothing else.
+            if grid.size != size || grid.cell_size != cell_size {
+                grid.size = size;
+                grid.cell_size = cell_size;
+            }
+            set_grid(&mut grid, &settings, cell_size, range, new_sky);
         }
     }
-    for mut camera in &mut cameras {
-        if input.just_pressed(KeyCode::KeyV) {
-            camera.view = match camera.view {
-                LightView::Lit => LightView::Light,
-                LightView::Light => LightView::Emission,
-                LightView::Emission => LightView::Absorption,
-                LightView::Absorption => LightView::Unlit,
-                LightView::Unlit => LightView::Lit,
-            };
+
+    let shading = settings
+        .shading
+        .then(|| swatches::shading(settings.lean, options.dirt_cover));
+    for mut lit in &mut lit {
+        lit.view = settings.view;
+        lit.upscale = settings.upscale;
+        lit.exposure = settings.exposure;
+        if lit.shading != shading {
+            lit.shading = shading;
         }
-        if input.just_pressed(KeyCode::KeyU) {
-            camera.upscale = match camera.upscale {
-                Upscale::WallAware => Upscale::Bilinear,
-                Upscale::Bilinear => Upscale::Nearest,
-                Upscale::Nearest => Upscale::WallAware,
-            };
-        }
-        if input.just_pressed(KeyCode::Minus) {
-            camera.exposure /= 1.25;
-        }
-        if input.just_pressed(KeyCode::Equal) {
-            camera.exposure *= 1.25;
-        }
+    }
+    for mut overlay in &mut overlays {
+        overlay.is_active = settings.labels || options.hud;
+    }
+    for mut label in &mut labels {
+        *label = shown(settings.labels);
     }
 }
 
-/// Applies the canvas's sun and light range to a grid of `cell_size` world
-/// units (1 for a follow's, whose bounce is per world unit), and the keys
-/// that change its settings.
+/// Applies the settings to a grid of `cell_size` world units (1 for a
+/// follow's, whose bounce is per world unit).
 fn set_grid(
     grid: &mut LightGrid,
-    canvas: &Canvas,
-    input: &ButtonInput<KeyCode>,
+    settings: &Settings,
     cell_size: f32,
     range: Option<u32>,
+    new_sky: bool,
 ) {
-    let sun = grid_sun(canvas, cell_size);
-    if grid.sun != sun {
-        grid.sun = sun;
-    }
-    let bounce = canvas.gi.then_some(Bounce {
-        scatter: if canvas.fog { 1.0 } else { 0.0 },
+    grid.sun = grid_sun(settings, cell_size);
+    grid.bounce = settings.gi.then_some(Bounce {
+        scatter: if settings.fog { 1.0 } else { 0.0 },
         ..Bounce::default()
     });
-    if grid.bounce != bounce {
-        grid.bounce = bounce;
+    grid.only_seen = settings.only_seen;
+    grid.only_quadrant = settings.quadrant;
+    grid.settings.range = range;
+    grid.settings.blur = settings.blur;
+    grid.settings.near_field = settings.near_field;
+    if new_sky {
+        grid.edge = settings.sky.ring();
     }
-    if grid.only_seen != canvas.only_seen {
-        grid.only_seen = canvas.only_seen;
-    }
-    if grid.settings.range != range {
-        grid.settings.range = range;
-    }
-    if input.any_just_pressed([KeyCode::KeyO, KeyCode::KeyT]) {
-        grid.edge = canvas.sky.ring();
-    }
-    if input.just_pressed(KeyCode::KeyB) {
-        grid.settings.blur = !grid.settings.blur;
-    }
-    if input.just_pressed(KeyCode::KeyN) {
-        grid.settings.near_field = !grid.settings.near_field;
-    }
-    if input.just_pressed(KeyCode::KeyQ) {
-        grid.only_quadrant = match grid.only_quadrant {
-            None => Some(Quadrant::ALL[0]),
-            Some(q) if q.index() < 3 => Some(Quadrant::ALL[q.index() as usize + 1]),
-            Some(_) => None,
+}
+
+/// Lets the mouse move and zoom the view, except from over the panel. The
+/// middle button always moves it; the left one does if it doesn't paint.
+fn mouse_view(
+    settings: Res<Settings>,
+    on_panel: Res<PointerOnPanel>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut cameras: Query<&mut PanCamera>,
+) {
+    let left = settings.drag == Drag::Pan && !mouse.pressed(MouseButton::Middle);
+    for mut camera in &mut cameras {
+        camera.zoom_speed = if on_panel.0 { 0.0 } else { 0.1 };
+        camera.mouse_pan_settings = MousePanSettings {
+            enabled: !on_panel.0,
+            button: if left {
+                PointerButton::Primary
+            } else {
+                PointerButton::Middle
+            },
         };
     }
 }
 
-/// Writes the changed part of the canvas into its images, and sizes the
-/// grid for the cell size. Neither redraws the grid's inputs: the GPU does
-/// that every frame from the layer.
-fn rebuild(
-    mut canvas: ResMut<Canvas>,
-    mut images: ResMut<Assets<Image>>,
-    mut grids: Query<&mut LightGrid>,
-    follows: Query<(), With<LightFollow>>,
-) {
-    let size = grid_size(canvas.cell_size, canvas.oblong);
-    let cell_size = CELL_SIZES[canvas.cell_size];
-    // Following grids are sized by their follow.
-    for mut grid in grids.iter_mut().filter(|_| follows.is_empty()) {
-        if grid.size != size || grid.cell_size != cell_size {
-            grid.size = size;
-            grid.cell_size = cell_size;
-        }
-    }
+/// Writes the changed part of the canvas into its images.
+fn write_painting(mut canvas: ResMut<Canvas>, mut images: ResMut<Assets<Image>>) {
     if let Some((min, max)) = canvas.dirty.take() {
         write_canvas(&canvas.kinds, &canvas.images, &mut images, min, max);
     }
-}
-
-fn hud(
-    diagnostics: Res<DiagnosticsStore>,
-    brush: Res<Brush>,
-    canvas: Res<Canvas>,
-    grids: Query<&LightGrid>,
-    cameras: Query<(&RadianceCascades2d, Option<&LightFollow>)>,
-    mut text: Query<&mut Text, With<Hud>>,
-) {
-    let (Ok((camera, follow)), Ok(mut text)) = (cameras.single(), text.single_mut()) else {
-        return;
-    };
-    let Ok(grid) = grids.get(camera.grid) else {
-        return;
-    };
-    let sizing = match follow {
-        Some(follow) => format!(
-            "following the camera at {} px a cell{}",
-            follow.pixels_per_cell,
-            camera
-                .crossfade
-                .map_or(String::new(), |(_, w)| format!(", crossfading {w:.2}"))
-        ),
-        None => "over the canvas".into(),
-    };
-    let fps = diagnostics
-        .get(&FrameTimeDiagnosticsPlugin::FPS)
-        .and_then(|d| d.smoothed())
-        .unwrap_or(0.0);
-    let ms = diagnostics
-        .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-        .and_then(|d| d.smoothed())
-        .unwrap_or(0.0);
-    let on = |b: bool| if b { "on" } else { "off" };
-    let quadrant = match grid.only_quadrant {
-        Some(q) => format!("{} only", q.index()),
-        None => "all".into(),
-    };
-    // The range rounds up to 2^stop cells; light ends between that and
-    // three times it, depending on where a cell sits between the columns.
-    let range = match canvas.range {
-        Some(m) => {
-            let stop = grid.settings.cut(grid.size.x).stop;
-            let metres = |cells: u32| cells as f32 * grid.cell_size / UNITS_PER_METRE;
-            format!(
-                "{m} m (levels 0-{}, light ends {}-{} m)",
-                stop - 1,
-                metres(1 << stop),
-                metres(3 << stop)
-            )
-        }
-        None => format!("whole grid ({} levels)", top_level(grid.size.max_element())),
-    };
-    text.0 = format!(
-        "{fps:.0} fps, {ms:.1} ms a frame    scene {scene:?}  T\n\
-         grid {w}x{h} cells of {cell} units ({metres} m) {sizing}  [ ]\n\
-         light range {range}  L\n\
-         view {view:?}  V    upscale {upscale:?}  U    exposure {exposure:.2}  - =\n\
-         quadrants {quadrant}  Q    blur {blur}  B    near field {near}  N    sky {sky:?}  O\n\
-         sun at {sun:.0}°  J K    sun bounce {bounce}  H\n\
-         bounce light {gi}  G    glowing smoke {fog}  Y    surface shading {shading}  X    lean {lean}  E\n\
-         lamps move and flicker: {animate}  M    mains power {power}  P    lights {lights}  F\n\
-         brush {brush} radius {radius:.1}  1-8, 0 eraser, Tab all kinds, , .\n\
-         left paints, right erases, C clears, R resets, I labels\n\
-         WASD or middle drag pans, wheel zooms",
-        scene = canvas.scene,
-        w = grid.size.x,
-        h = grid.size.y,
-        cell = grid.cell_size,
-        metres = grid.cell_size / UNITS_PER_METRE,
-        sky = canvas.sky,
-        sun = canvas.sun_angle.to_degrees(),
-        bounce = on(canvas.bounce),
-        gi = on(canvas.gi),
-        lights = if canvas.only_seen {
-            "only what's in view"
-        } else {
-            "the whole grid"
-        },
-        fog = on(canvas.fog),
-        shading = on(canvas.shading),
-        lean = on(canvas.lean),
-        animate = on(canvas.animate),
-        power = on(canvas.power),
-        view = camera.view,
-        upscale = camera.upscale,
-        exposure = camera.exposure,
-        blur = on(grid.settings.blur),
-        near = on(grid.settings.near_field),
-        brush = kinds::info(brush.kind).name,
-        radius = brush.radius,
-    );
 }
 
 /// Pans and zooms the camera for `--pan` and `--sweep`.

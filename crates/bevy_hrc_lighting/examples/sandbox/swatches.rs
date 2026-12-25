@@ -12,8 +12,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_hrc_lighting::{LightSurfaces, LitSprite, Shading};
 
-use crate::canvas::{Canvas, canvas_to_world};
+use crate::canvas::canvas_to_world;
 use crate::kinds::CANVAS_CELL;
+use crate::settings::Settings;
 
 pub const NORMALS_LAYER: usize = 2;
 pub const MATERIAL_LAYER: usize = 3;
@@ -190,10 +191,10 @@ impl Drive {
 /// Drives the swatches that do, unless things are still.
 pub fn drive(
     time: Res<Time>,
-    canvas: Res<Canvas>,
+    settings: Res<Settings>,
     mut driving: Query<(&mut Drive, &mut Transform)>,
 ) {
-    if !canvas.animate {
+    if !settings.animate {
         return;
     }
     for (mut drive, mut transform) in &mut driving {

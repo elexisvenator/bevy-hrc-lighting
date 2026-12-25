@@ -18,8 +18,14 @@ bevy = { workspace = true, features = ["2d"] }
 half = { workspace = true }
 
 [dev-dependencies]
-# The sandbox's on-screen text and pan camera.
-bevy = { workspace = true, features = ["2d", "ui", "pan_camera"] }
+# The sandbox's settings panel and pan camera.
+bevy = { workspace = true, features = ["2d", "ui", "bevy_feathers", "pan_camera"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+# The sandbox in a browser: WebGL has no compute shaders.
+bevy = { workspace = true, features = ["webgpu"] }
+# Its options come from the page's address.
+web-sys = { version = "0.3", features = ["Location", "Window"] }
 
 [lints]
 workspace = true
