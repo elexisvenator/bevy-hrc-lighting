@@ -282,7 +282,7 @@ fn follow_cameras(
         }
         let other = state.grids[1 - state.current];
         lit.grid = state.grids[state.current];
-        lit.crossfade = (state.fading > 0.0).then(|| (other, state.fading / follow.fade));
+        lit.crossfade = (state.fading > 0.0).then_some((other, state.fading / follow.fade));
     }
 }
 
