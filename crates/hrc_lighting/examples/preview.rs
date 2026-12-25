@@ -5,7 +5,7 @@
 //! error against the reference, and how far the GPU is from the CPU.
 //!
 //! ```text
-//! cargo run -p hrc-lighting --example preview -- [OUT_DIR] [RAYS] [SIZE]
+//! cargo run -p hrc_lighting --example preview -- [OUT_DIR] [RAYS] [SIZE]
 //! ```
 //!
 //! `OUT_DIR` defaults to `target/lighting-previews`, `RAYS` to 2048 and

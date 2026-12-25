@@ -2,8 +2,8 @@
 //! printed next to the paper's. Run in release:
 //!
 //! ```text
-//! cargo run --release -p hrc-lighting --example bench -- [--scene NAME] [--range CELLS] [--sun DEGREES] [--directional] [--bounce] [SIZES...]
-//! cargo run --release -p hrc-lighting --example bench -- --screens [--rounds N] [--scene NAME] [--range CELLS]
+//! cargo run --release -p hrc_lighting --example bench -- [--scene NAME] [--range CELLS] [--sun DEGREES] [--directional] [--bounce] [SIZES...]
+//! cargo run --release -p hrc_lighting --example bench -- --screens [--rounds N] [--scene NAME] [--range CELLS]
 //! ```
 //!
 //! `SIZES` are `N` for an `N × N` grid or `WxH` for an oblong one, and

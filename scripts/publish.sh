@@ -11,7 +11,7 @@ published() {
         "https://crates.io/api/v1/crates/$1/$version"
 }
 
-for crate in hrc-lighting bevy-hrc-lighting; do
+for crate in hrc_lighting bevy_hrc_lighting; do
     if published "$crate"; then
         echo "$crate $version is already on crates.io"
     else

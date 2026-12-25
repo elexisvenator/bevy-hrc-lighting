@@ -1,6 +1,6 @@
 //! 2D global illumination with holographic radiance cascades (HRC), after
 //! Freeman, Sannikov and Margel's [paper] (2025). Runs on plain wgpu; the
-//! `bevy-hrc-lighting` crate is a Bevy plugin for it.
+//! `bevy_hrc_lighting` crate is a Bevy plugin for it.
 //!
 //! The crate is layered so each part tests on its own:
 //!

@@ -2,7 +2,7 @@
 //! radiance cascades, through the Bevy plugin.
 //!
 //! ```text
-//! cargo run -p bevy-hrc-lighting --example sandbox
+//! cargo run -p bevy_hrc_lighting --example sandbox
 //! ```
 //!
 //! It starts on the gallery: nine bays, each showing one thing the lighting

@@ -18,7 +18,7 @@ Time and memory grow as N² log N for an N × N grid.
 ## Layout
 
 ```
-crates/hrc-lighting/         the engine: no Bevy
+crates/hrc_lighting/         the engine: no Bevy
   src/scene.rs               Scene, Material; the units and conventions
   src/shapes.rs              shapes and layers in world units, drawn into a grid
   src/edge.rs, sun.rs        light from outside the grid
@@ -27,7 +27,7 @@ crates/hrc-lighting/         the engine: no Bevy
   src/gpu/paint.rs           Painter: draws shapes and layers on the GPU
   src/gpu/runs.rs            which rays and cones a view needs
   src/gpu/shaders/           WESL, compiled to WGSL by build.rs
-crates/bevy-hrc-lighting/    the Bevy plugin
+crates/bevy_hrc_lighting/    the Bevy plugin
   src/lib.rs                 LightingPlugin, LightGrid, RadianceCascades2d
   src/follow.rs              LightFollow: grids that follow a camera
   src/surfaces.rs            LightSurfaces: normal maps and the rest

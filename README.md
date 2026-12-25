@@ -1,4 +1,4 @@
-# bevy-hrc-lighting
+# bevy_hrc_lighting
 
 [![CI](https://github.com/elexisvenator/bevy-hrc-lighting/actions/workflows/ci.yml/badge.svg)](https://github.com/elexisvenator/bevy-hrc-lighting/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
@@ -11,8 +11,8 @@ This repository holds two crates:
 
 | Crate | What it is |
 | --- | --- |
-| [`bevy-hrc-lighting`](crates/bevy-hrc-lighting) | The [Bevy](https://bevy.org) plugin. Start here if you use Bevy. |
-| [`hrc-lighting`](crates/hrc-lighting) | The engine, on plain [wgpu](https://wgpu.rs) with no Bevy, for any other renderer. |
+| [`bevy_hrc_lighting`](crates/bevy_hrc_lighting) | The [Bevy](https://bevy.org) plugin. Start here if you use Bevy. |
+| [`hrc_lighting`](crates/hrc_lighting) | The engine, on plain [wgpu](https://wgpu.rs) with no Bevy, for any other renderer. |
 
 > **This code was written by AI.** Claude, Anthropic's AI model, wrote nearly all of it, directed by a person. See [Built with AI](#built-with-ai) before you rely on it.
 
@@ -73,7 +73,7 @@ All from the sandbox example.
 ```toml
 [dependencies]
 bevy = "0.20"
-bevy-hrc-lighting = "0.1"
+bevy_hrc_lighting = "0.1"
 ```
 
 ```rust
@@ -108,14 +108,14 @@ For bounce light, set `grid.settings.directional = true` and `grid.bounce = Some
 Then look at the examples:
 
 ```
-cargo run -p bevy-hrc-lighting --example minimal
-cargo run -p bevy-hrc-lighting --example sandbox
-cargo run -p bevy-hrc-lighting --example sandbox -- --scene materials --gi
+cargo run -p bevy_hrc_lighting --example minimal
+cargo run -p bevy_hrc_lighting --example sandbox
+cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi
 ```
 
 In the sandbox you can paint walls, lamps, glass and smoke. It lists its keys on screen.
 
-| bevy-hrc-lighting | hrc-lighting | Bevy | wgpu |
+| bevy_hrc_lighting | hrc_lighting | Bevy | wgpu |
 | --- | --- | --- | --- |
 | 0.1 | 0.1 | 0.20 | 30 |
 
@@ -138,11 +138,11 @@ GPU time a frame at 1920 × 1080, by how many screen pixels each cell of light c
 Measured on an RTX 4060 Laptop GPU running flat out at its power limit of about 38 W (Vulkan, Windows), with the sandbox's materials scene: medians of five warmed-up runs, which varied by up to about 30% either way. Before the laptop warms up it's 20 to 35% faster. To measure your own:
 
 ```
-cargo run -p bevy-hrc-lighting --example sandbox -- --scene materials --gi --zoom 1 \
+cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi --zoom 1 \
     --pixels-per-cell 4 --no-vsync --frames 800 --screenshot out.png
 ```
 
-It prints the time of each pass. `cargo run --release -p hrc-lighting --example bench` times the engine alone, pass by pass.
+It prints the time of each pass. `cargo run --release -p hrc_lighting --example bench` times the engine alone, pass by pass.
 
 ## Limits
 
@@ -168,7 +168,7 @@ Contributions are welcome whether or not AI helped. If it did, please say so.
 
 ## Contributing
 
-`cargo test --workspace` runs everything. Tests that need a GPU skip themselves without one. After changing the look on purpose, `LIGHTING_BLESS=1 cargo test -p hrc-lighting --test golden` saves new reference pictures. [RELEASING.md](RELEASING.md) covers releases.
+`cargo test --workspace` runs everything. Tests that need a GPU skip themselves without one. After changing the look on purpose, `LIGHTING_BLESS=1 cargo test -p hrc_lighting --test golden` saves new reference pictures. [RELEASING.md](RELEASING.md) covers releases.
 
 ## License
 

@@ -1,5 +1,5 @@
 [package]
-name = "hrc-lighting"
+name = "hrc_lighting"
 description = "2D global illumination on the GPU with holographic radiance cascades: soft shadows, bounce light, glass and fog, on plain wgpu"
 version.workspace = true
 edition.workspace = true

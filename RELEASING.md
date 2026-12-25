@@ -8,11 +8,13 @@ Both crates are released together, under one version. A release happens only whe
 2. Push to `main` and wait for CI to pass.
 3. On GitHub: **Actions → Release → Run workflow**. Type the version, such as `0.2.0`, and run it. Tick *dry run* to check it without publishing.
 
-The workflow runs CI again, sets the version, publishes `hrc-lighting` then `bevy-hrc-lighting`, tags the commit `v0.2.0` and makes a GitHub release with notes. If it fails partway, run it again with the same version: it skips what's already published.
+The workflow runs CI again, sets the version, publishes `hrc_lighting` then `bevy_hrc_lighting`, tags the commit `v0.2.0` and makes a GitHub release with notes. If it fails partway, run it again with the same version: it skips what's already published.
 
 **Choosing the version.** Before 1.0, raise the middle number for anything that could break someone's code (including a new Bevy or wgpu version) and the last for everything else.
 
-A published version can't be deleted or replaced. If one is broken, *yank* it (`cargo yank --version 0.2.0 hrc-lighting`), which stops new projects picking it up, and release a fixed one.
+A published version can't be replaced, or deleted on its own. If one is broken, *yank* it (`cargo yank --version 0.2.0 hrc_lighting`), which stops new projects picking it up, and release a fixed one.
+
+A whole crate can be deleted, from its *Settings* page on crates.io, only within 72 hours of first being published (or later, while hardly anyone downloads it), and only if no other crate there depends on it. Its name can't be used again for 24 hours, by anyone, and after that anyone can take it.
 
 ## The first release
 

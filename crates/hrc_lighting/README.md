@@ -1,8 +1,8 @@
-# hrc-lighting
+# hrc_lighting
 
 2D global illumination on the GPU with holographic radiance cascades (HRC): soft shadows from any number of lights, bounce light, tinted glass, smoke and glowing fog, with no noise and no ghosting. Runs on plain [wgpu](https://wgpu.rs) compute shaders, so it fits any renderer built on it.
 
-**Using Bevy?** You want [`bevy-hrc-lighting`](https://crates.io/crates/bevy-hrc-lighting), the plugin for this crate.
+**Using Bevy?** You want [`bevy_hrc_lighting`](https://crates.io/crates/bevy_hrc_lighting), the plugin for this crate.
 
 You give it two textures, what each cell emits and what it absorbs, and it writes the light arriving at every cell. It can also draw those textures for you from shapes in world units. Start at `gpu::HrcEngine` and `gpu::Painter`. The `preview` and `bench` examples run it without a window.
 

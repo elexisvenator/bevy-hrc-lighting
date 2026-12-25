@@ -1,7 +1,7 @@
 //! A lamp circling a pillar: the least it takes to light a 2D scene.
 //!
 //! ```text
-//! cargo run -p bevy-hrc-lighting --example minimal
+//! cargo run -p bevy_hrc_lighting --example minimal
 //! ```
 
 use bevy::camera::Hdr;

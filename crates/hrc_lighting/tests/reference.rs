@@ -6,7 +6,7 @@
 //! each), so they're ignored by default:
 //!
 //! ```text
-//! cargo test -p hrc-lighting --test reference -- --include-ignored
+//! cargo test -p hrc_lighting --test reference -- --include-ignored
 //! ```
 
 #[path = "../examples/scenes/mod.rs"]

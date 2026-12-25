@@ -1,5 +1,5 @@
 [package]
-name = "bevy-hrc-lighting"
+name = "bevy_hrc_lighting"
 description = "Bevy plugin for 2D global illumination with holographic radiance cascades: soft shadows, bounce light, fog, normal maps and ambient occlusion"
 version.workspace = true
 edition.workspace = true
@@ -13,7 +13,7 @@ categories = ["game-development", "graphics", "rendering"]
 exclude = ["/tests"]
 
 [dependencies]
-hrc-lighting = { workspace = true }
+hrc_lighting = { workspace = true }
 bevy = { workspace = true, features = ["2d"] }
 half = { workspace = true }
 

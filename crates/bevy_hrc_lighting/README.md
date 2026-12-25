@@ -1,4 +1,4 @@
-# bevy-hrc-lighting
+# bevy_hrc_lighting
 
 2D global illumination for [Bevy](https://bevy.org) with holographic radiance cascades (HRC): soft shadows from any number of lights, bounce light, tinted glass, glowing fog, sunlight, normal maps, metal, wetness and ambient occlusion.
 
@@ -31,11 +31,11 @@ fn setup(mut commands: Commands) {
 }
 ```
 
-The method is from [Holographic Radiance Cascades for 2D Global Illumination](https://arxiv.org/abs/2505.02041) by Rouli Freeman, Alexander Sannikov and Adrian Margel (2025). The engine is a crate of its own, [`hrc-lighting`](https://crates.io/crates/hrc-lighting), with no Bevy in it.
+The method is from [Holographic Radiance Cascades for 2D Global Illumination](https://arxiv.org/abs/2505.02041) by Rouli Freeman, Alexander Sannikov and Adrian Margel (2025). The engine is a crate of its own, [`hrc_lighting`](https://crates.io/crates/hrc_lighting), with no Bevy in it.
 
 **Built with AI:** almost all of this code, its tests and its docs were written by Claude, Anthropic's AI model, under a person's direction. The [project readme](https://github.com/elexisvenator/bevy-hrc-lighting#built-with-ai) says how, and has more pictures, the full feature list, timings and the limits.
 
-| bevy-hrc-lighting | Bevy |
+| bevy_hrc_lighting | Bevy |
 | --- | --- |
 | 0.1 | 0.20 |
 
