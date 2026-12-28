@@ -1,6 +1,6 @@
 //! WGSL compiled from the WESL sources in `shaders/` by `build.rs`: one
-//! shader per HRC pass, each with a `main` entry point, in two storage
-//! variants.
+//! shader per HRC pass, each with a `main` entry point, in variants by how
+//! things are stored and what is.
 
 macro_rules! compiled {
     ($name:literal) => {
@@ -72,6 +72,49 @@ pub const F16_SPREAD: Passes = Passes {
     ..F16
 };
 
+impl Passes {
+    /// The passes for half floats or not (`f16`), with how far light spreads
+    /// or not (`spread`), with light that shines one way or not (`aimed`).
+    pub fn new(f16: bool, spread: bool, aimed: bool) -> Self {
+        let passes = match (f16, spread) {
+            (false, false) => F32,
+            (true, false) => F16,
+            (false, true) => F32_SPREAD,
+            (true, true) => F16_SPREAD,
+        };
+        if !aimed {
+            return passes;
+        }
+        let (trace, extend) = if f16 {
+            (compiled!("trace_f16_aimed"), compiled!("extend_f16_aimed"))
+        } else {
+            (compiled!("trace_aimed"), compiled!("extend_aimed"))
+        };
+        let (merge, accumulate) = match (f16, spread) {
+            (false, false) => (compiled!("merge_aimed"), compiled!("accumulate_aimed")),
+            (true, false) => (
+                compiled!("merge_f16_aimed"),
+                compiled!("accumulate_f16_aimed"),
+            ),
+            (false, true) => (
+                compiled!("merge_spread_aimed"),
+                compiled!("accumulate_spread_aimed"),
+            ),
+            (true, true) => (
+                compiled!("merge_f16_spread_aimed"),
+                compiled!("accumulate_f16_spread_aimed"),
+            ),
+        };
+        Self {
+            trace,
+            extend,
+            merge,
+            accumulate,
+            ..passes
+        }
+    }
+}
+
 /// Applies a grid's light to a rendered view: a full-screen triangle
 /// (`vertex`) and the lit colour (`fragment`). Used by the Bevy plugin.
 pub const COMPOSITE: &str = compiled!("composite");
@@ -133,12 +176,15 @@ mod tests {
     #[test]
     fn every_shader_is_valid_wgsl() {
         use naga::valid::Capabilities;
-        for (name, source) in F32.all().into_iter().chain(F32_SPREAD.all()) {
-            validate(name, source, Capabilities::default());
-        }
-        for (name, source) in F16.all().into_iter().chain(F16_SPREAD.all()) {
-            let caps = Capabilities::default() | Capabilities::SHADER_FLOAT16_IN_FLOAT32;
-            validate(name, source, caps);
+        let both = [false, true];
+        for (spread, aimed) in both.into_iter().flat_map(|s| both.map(|a| (s, a))) {
+            for (name, source) in Passes::new(false, spread, aimed).all() {
+                validate(name, source, Capabilities::default());
+            }
+            for (name, source) in Passes::new(true, spread, aimed).all() {
+                let caps = Capabilities::default() | Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+                validate(name, source, caps);
+            }
         }
         validate("composite", COMPOSITE, Capabilities::default());
         validate("paint", PAINT, Capabilities::default());
@@ -163,6 +209,22 @@ mod tests {
         for passes in [F32, F16] {
             for (name, source) in passes.all() {
                 assert!(!source.contains("mat2x3"), "{name} holds spread");
+            }
+        }
+    }
+
+    /// Without `aimed`, nothing is worked out or bound for it.
+    #[test]
+    fn only_aimed_variants_aim() {
+        for f16 in [false, true] {
+            for spread in [false, true] {
+                let aims = |aimed: bool| {
+                    let passes = Passes::new(f16, spread, aimed).all();
+                    passes.map(|(_, source)| source.contains("tag_map"))
+                };
+                assert_eq!(aims(false), [false; 8]);
+                let [trace, _, merge, accumulate, ..] = aims(true);
+                assert!(trace && merge && accumulate);
             }
         }
     }

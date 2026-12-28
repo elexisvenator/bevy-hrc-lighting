@@ -63,7 +63,7 @@
 
 use glam::{IVec2, UVec2, Vec2, Vec3, Vec4};
 
-use crate::{Material, Scene};
+use crate::{Aim, Material, Scene, Tag};
 
 /// Where a grid sits in the world: its top left corner and its cell size,
 /// in world units. The world's `+y` is up and the grid's is down (row 0 at
@@ -133,6 +133,10 @@ pub struct Shape {
     /// like absorption (and at most it): smoke or fog that glows where light
     /// passes through ([`Bounce::scatter`](crate::Bounce)).
     pub scatter: f32,
+    /// Has its light shine one way (see [`aim`](crate::aim)), with
+    /// `Settings::aimed`. Where two such shapes overlap, the later one has
+    /// the cell's light, and so has either over one that shines all round.
+    pub aim: Option<Aim>,
 }
 
 impl Shape {
@@ -155,6 +159,7 @@ impl Shape {
             min_width: 0.0,
             albedo: None,
             scatter: 0.0,
+            aim: None,
         }
     }
 
@@ -167,6 +172,7 @@ impl Shape {
             min_width: 0.0,
             albedo: None,
             scatter: 0.0,
+            aim: None,
         }
     }
 
@@ -185,6 +191,15 @@ impl Shape {
     #[must_use]
     pub fn with_scatter(self, scatter: f32) -> Self {
         Self { scatter, ..self }
+    }
+
+    /// The shape's light shining one way.
+    #[must_use]
+    pub fn aimed(self, aim: Aim) -> Self {
+        Self {
+            aim: Some(aim),
+            ..self
+        }
     }
 
     /// The shape adding `open` to the openness of the cells it covers.
@@ -229,6 +244,7 @@ impl Shape {
                     open: 0.0,
                     albedo: Vec4::ZERO,
                     scatter: 0.0,
+                    tag: Tag::NONE,
                 };
                 let (min, max) = unscaled.cells();
                 let cells = (max - min + 1).as_uvec2();
@@ -284,6 +300,10 @@ impl Shape {
                 a.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0) * scale * weight
             }),
             scatter: self.scatter * per_cell,
+            // The grid's y is down.
+            tag: self
+                .aim
+                .map_or(Tag::NONE, |aim| Tag::new(aim.lobe, -aim.angle)),
         }
     }
 }
@@ -364,6 +384,8 @@ pub struct GridShape {
     pub albedo: Vec4,
     /// Scattering per cell, for a cell it covers fully.
     pub scatter: f32,
+    /// Which way its light shines, if it's aimed.
+    pub tag: Tag,
 }
 
 impl GridShape {
@@ -481,6 +503,7 @@ pub struct Painting {
     emission: Vec<Vec3>,
     absorption: Vec<Vec3>,
     open: Vec<f32>,
+    tags: Vec<Tag>,
 }
 
 impl Painting {
@@ -492,6 +515,7 @@ impl Painting {
             emission: vec![background.emission; cells],
             absorption: vec![background.absorption; cells],
             open: vec![open; cells],
+            tags: vec![Tag::NONE; cells],
         }
     }
 
@@ -546,6 +570,11 @@ impl Painting {
                 let cover = shape.cover(cell.as_vec2() + 0.5);
                 if cover > 0.0 {
                     self.add(cell, shape.filling(cover), shape.open * cover);
+                    if shape.tag.is_aimed()
+                        && let Some(i) = self.index(cell)
+                    {
+                        self.tags[i] = shape.tag;
+                    }
                 }
             }
         }
@@ -579,6 +608,9 @@ impl Painting {
                 let (material, open) = self.get(cell);
                 scene.set(cell, material);
                 scene.set_open(cell, open > 0.5);
+                if let Some(i) = self.index(cell) {
+                    scene.set_tag(cell, self.tags[i]);
+                }
             }
         }
         scene
@@ -592,6 +624,11 @@ impl Painting {
     /// Absorption per cell, row-major.
     pub fn absorption(&self) -> &[Vec3] {
         &self.absorption
+    }
+
+    /// Which way each cell's light shines, row-major.
+    pub fn tags(&self) -> &[Tag] {
+        &self.tags
     }
 
     /// Openness per cell, row-major.

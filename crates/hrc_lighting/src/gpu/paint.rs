@@ -4,21 +4,22 @@
 //!
 //! One render pass, one cell a pixel, both textures at once: cleared to the
 //! background, then each layer and every shape added with additive
-//! blending. The CPU sends only the shapes (64 bytes each) and a few bytes
+//! blending. The CPU sends only the shapes (80 bytes each) and a few bytes
 //! a layer, so the cost follows what's drawn, not the grid's size, and
 //! moving the grid or changing its cell size costs nothing extra.
 
 use glam::{UVec2, Vec2};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::{
-    BindGroupDescriptor, BindGroupEntry, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    Buffer, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites, CommandEncoder,
-    Device, Extent3d, FragmentState, LoadOp, Operations, Queue, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, StoreOp, Texture,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView, VertexState,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BlendComponent, BlendFactor, BlendOperation,
+    BlendState, Buffer, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites,
+    CommandEncoder, Device, Extent3d, FragmentState, LoadOp, Operations, Queue,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
+    StoreOp, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    TextureView, VertexState,
 };
 
-use super::{Inputs, shaders};
+use super::{Inputs, TAG_FORMAT, shaders};
 use crate::Material;
 use crate::shapes::{GridShape, Placement, footprint};
 
@@ -73,6 +74,8 @@ pub struct Painter {
     absorption: Texture,
     /// Only for bounce light ([`Painter::set_surface`]).
     surface: Option<(Texture, TextureView)>,
+    /// Only for light that shines one way ([`Painter::set_aimed`]).
+    tags: Option<Tags>,
     emission_view: TextureView,
     absorption_view: TextureView,
     /// One texel of zeros: the surface of a layer with none.
@@ -86,6 +89,13 @@ pub struct Painter {
     capacity: u64,
     /// Shapes drawn last time.
     count: u32,
+}
+
+/// The texture of cells' tags, and what draws it.
+struct Tags {
+    texture: Texture,
+    view: TextureView,
+    pipeline: RenderPipeline,
 }
 
 impl Painter {
@@ -114,6 +124,7 @@ impl Painter {
             emission,
             absorption,
             surface: Some(surface),
+            tags: None,
             shape_pipeline,
             layer_pipeline,
             grid,
@@ -133,6 +144,21 @@ impl Painter {
         }
     }
 
+    /// Whether to draw which way each cell's light shines too, for
+    /// `Settings::aimed`: not at first.
+    pub fn set_aimed(&mut self, device: &Device, on: bool) {
+        if on != self.tags.is_some() {
+            self.tags = on.then(|| {
+                let texture = target_texture(device, "painted tags", self.size, TAG_FORMAT);
+                Tags {
+                    view: texture.create_view(&Default::default()),
+                    texture,
+                    pipeline: tag_pipeline(device),
+                }
+            });
+        }
+    }
+
     /// The grid's size in cells.
     pub fn size(&self) -> UVec2 {
         self.size
@@ -144,6 +170,7 @@ impl Painter {
             emission: &self.emission_view,
             absorption: &self.absorption_view,
             surface: self.surface.as_ref().map(|(_, view)| view),
+            tags: self.tags.as_ref().map(|tags| &tags.view),
         }
     }
 
@@ -157,6 +184,12 @@ impl Painter {
     /// `None` if it isn't drawn ([`set_surface`](Self::set_surface)).
     pub fn surface(&self) -> Option<&Texture> {
         self.surface.as_ref().map(|(texture, _)| texture)
+    }
+
+    /// The texture of cells' tags. `None` if it isn't drawn
+    /// ([`set_aimed`](Self::set_aimed)).
+    pub fn tags(&self) -> Option<&Texture> {
+        self.tags.as_ref().map(|tags| &tags.texture)
     }
 
     /// The absorption texture, openness in alpha.
@@ -191,20 +224,7 @@ impl Painter {
             let bytes: Vec<u8> = shapes.iter().flat_map(shape_bytes).collect();
             queue.write_buffer(&self.shapes, 0, &bytes);
         }
-        let shape_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("paint shapes"),
-            layout: &self.shape_pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: self.grid.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: self.shapes.as_entire_binding(),
-                },
-            ],
-        });
+        let shape_group = self.shape_group(device, &self.shape_pipeline);
         let layer_groups: Vec<_> = layers
             .iter()
             .map(|layer| {
@@ -302,11 +322,76 @@ impl Painter {
             pass.set_bind_group(0, &shape_group, &[]);
             pass.draw(0..6, 0..self.count);
         }
+        drop(pass);
+        if let Some(tags) = &self.tags {
+            self.paint_tags(device, encoder, tags, shapes);
+        }
+    }
+
+    /// Draws the tags of the `shapes` that have one.
+    fn paint_tags(
+        &self,
+        device: &Device,
+        encoder: &mut CommandEncoder,
+        tags: &Tags,
+        shapes: &[GridShape],
+    ) {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("paint tags"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &tags.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if !shapes.iter().any(|shape| shape.tag.is_aimed()) {
+            return;
+        }
+        pass.set_pipeline(&tags.pipeline);
+        pass.set_bind_group(0, &self.shape_group(device, &tags.pipeline), &[]);
+        let mut first = 0;
+        for alike in shapes.chunk_by(|a, b| a.tag.is_aimed() == b.tag.is_aimed()) {
+            let next = first + alike.len() as u32;
+            if alike[0].tag.is_aimed() {
+                pass.draw(0..6, first..next);
+            }
+            first = next;
+        }
+    }
+
+    /// The grid and the shapes, for a pipeline that draws them.
+    fn shape_group(&self, device: &Device, pipeline: &RenderPipeline) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("paint shapes"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: self.grid.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: self.shapes.as_entire_binding(),
+                },
+            ],
+        })
     }
 }
 
 /// A texture of `size` cells to draw a grid's inputs into.
 fn input_texture(device: &Device, label: &str, size: UVec2) -> Texture {
+    target_texture(device, label, size, FORMAT)
+}
+
+fn target_texture(device: &Device, label: &str, size: UVec2, format: TextureFormat) -> Texture {
     device.create_texture(&TextureDescriptor {
         label: Some(label),
         size: Extent3d {
@@ -317,7 +402,7 @@ fn input_texture(device: &Device, label: &str, size: UVec2) -> Texture {
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
-        format: FORMAT,
+        format,
         usage: TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::TEXTURE_BINDING
             | TextureUsages::COPY_SRC,
@@ -349,44 +434,64 @@ fn pipelines(device: &Device, surface: bool) -> [RenderPipeline; 2] {
     });
     // Without a target, what the shader has for the surface goes nowhere.
     let targets = vec![target; if surface { 3 } else { 2 }];
-    let pipeline = |label, source: &str, vertex, fragment| {
-        let module = shaders::module(device, label, source);
-        device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(label),
-            layout: None,
-            vertex: VertexState {
-                module: &module,
-                entry_point: Some(vertex),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(FragmentState {
-                module: &module,
-                entry_point: Some(fragment),
-                compilation_options: Default::default(),
-                targets: &targets,
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
     [
         pipeline(
+            device,
             "paint shapes",
             shaders::PAINT,
-            "shape_vertex",
-            "shape_fragment",
+            ["shape_vertex", "shape_fragment"],
+            &targets,
         ),
         pipeline(
+            device,
             "paint layer",
             shaders::LAYER,
-            "layer_vertex",
-            "layer_fragment",
+            ["layer_vertex", "layer_fragment"],
+            &targets,
         ),
     ]
+}
+
+/// The pipeline that draws shapes' tags.
+fn tag_pipeline(device: &Device) -> RenderPipeline {
+    pipeline(
+        device,
+        "paint tags",
+        shaders::PAINT,
+        ["shape_vertex", "tag_fragment"],
+        &[Some(TAG_FORMAT.into())],
+    )
+}
+
+fn pipeline(
+    device: &Device,
+    label: &str,
+    source: &str,
+    [vertex, fragment]: [&str; 2],
+    targets: &[Option<ColorTargetState>],
+) -> RenderPipeline {
+    let module = shaders::module(device, label, source);
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(label),
+        layout: None,
+        vertex: VertexState {
+            module: &module,
+            entry_point: Some(vertex),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(FragmentState {
+            module: &module,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn shape_buffer(device: &Device, capacity: u64) -> Buffer {
@@ -402,7 +507,9 @@ fn shape_buffer(device: &Device, capacity: u64) -> Buffer {
 fn shape_bytes(shape: &GridShape) -> Vec<u8> {
     let [p0, p1, p2] = shape.points;
     let mut bytes = floats(&[p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, shape.radius]);
-    bytes.extend((shape.kind as u32).to_le_bytes());
+    // `KIND_BITS` in `paint.wesl`.
+    let kind = shape.kind as u32 | shape.tag.bits() << 8;
+    bytes.extend(kind.to_le_bytes());
     bytes.extend(floats(&[
         shape.emission.x,
         shape.emission.y,

@@ -52,6 +52,9 @@ pub struct Settings {
     pub shadows: Shadows,
     /// Keep how far light spreads (`hrc::Settings::spread`).
     pub spread: bool,
+    /// Light that shines one way does in the cascade
+    /// (`hrc::Settings::aimed`), torches as beams of their own otherwise.
+    pub aimed: bool,
     /// Index into `CELL_SIZES`.
     pub cell_size: usize,
     /// Whether the grids follow the camera. Only set at the start.
@@ -96,6 +99,7 @@ impl From<&Options> for Settings {
             lean: options.lean,
             shadows: options.shadows,
             spread: options.spread,
+            aimed: options.aimed,
             cell_size: options.cell,
             follow: options.follow,
             pixels_per_cell: options.pixels_per_cell,
@@ -390,6 +394,20 @@ pub const SECTIONS: &[Section] = &[
                     set: |s, on| s.sun_bounce = on,
                 },
                 shown: ALWAYS,
+            },
+            Setting {
+                name: "Torches",
+                about: "How torches and headlights shine one way. In the cascade: worked \
+                        out with all the other light, however many there are, and the \
+                        desks' screens shine one way too. Beams: each a pass of its own, \
+                        with crisper edges, and the screens shine all round.",
+                keys: Keys::Next(KeyCode::Semicolon, ";"),
+                control: Control::Choice {
+                    names: &["Beams", "In the cascade"],
+                    get: |s| usize::from(s.aimed),
+                    set: |s, i| s.aimed = i == 1,
+                },
+                shown: |s| s.scene == SceneChoice::Torches,
             },
             Setting {
                 name: "Light range",

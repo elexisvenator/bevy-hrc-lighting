@@ -10,10 +10,12 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy_hrc_lighting::{LightBeam, LightSurfaces, LitSprite, Shading};
+use bevy_hrc_lighting::{Aim, LightBeam, LightShape, LightSurfaces, LitSprite, Material, Shading};
+use hrc_lighting::shapes::Shape;
 
 use crate::canvas::canvas_to_world;
-use crate::kinds::CANVAS_CELL;
+use crate::kinds::{CANVAS_CELL, per_unit};
+use crate::lamps::{HEADLIGHT_LOBE, TORCH_LOBE};
 use crate::settings::Settings;
 
 pub const NORMALS_LAYER: usize = 2;
@@ -141,20 +143,25 @@ pub struct Carried {
     /// Which way it shines, radians anticlockwise from ahead.
     pub turn: f32,
     pub beam: LightBeam,
+    /// Which of the lobes it is as a lamp in the cascade, if it can be one.
+    pub lobe: Option<u8>,
 }
+
+pub const TORCH_BEAM: LightBeam = LightBeam {
+    radiance: Vec3::new(38.0, 42.0, 50.0),
+    radius: 2.0,
+    half_angle: 0.4,
+    softness: 0.6,
+    reach: 420.0,
+};
 
 /// A torch in the right hand, and a glimmer that shows who holds it.
 pub const TORCH: &[Carried] = &[
     Carried {
         at: Vec2::new(8.0, -4.0),
         turn: 0.0,
-        beam: LightBeam {
-            radiance: Vec3::new(38.0, 42.0, 50.0),
-            radius: 2.0,
-            half_angle: 0.4,
-            softness: 0.6,
-            reach: 420.0,
-        },
+        beam: TORCH_BEAM,
+        lobe: Some(TORCH_LOBE),
     },
     Carried {
         at: Vec2::new(12.0, -4.0),
@@ -166,10 +173,11 @@ pub const TORCH: &[Carried] = &[
             softness: 0.0,
             reach: 60.0,
         },
+        lobe: None,
     },
 ];
 
-const HEADLIGHT: LightBeam = LightBeam {
+pub const HEADLIGHT: LightBeam = LightBeam {
     radiance: Vec3::new(50.0, 45.0, 35.0),
     radius: 3.5,
     half_angle: 0.42,
@@ -183,13 +191,35 @@ pub const HEADLIGHTS: &[Carried] = &[
         at: Vec2::new(54.0, 14.0),
         turn: 0.06,
         beam: HEADLIGHT,
+        lobe: Some(HEADLIGHT_LOBE),
     },
     Carried {
         at: Vec2::new(54.0, -14.0),
         turn: -0.06,
         beam: HEADLIGHT,
+        lobe: Some(HEADLIGHT_LOBE),
     },
 ];
+
+/// A light something carries one way or the other: as a beam of its own, or as
+/// a lamp in the cascade ([`Settings::aimed`]).
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    Beam,
+    Lamp,
+}
+
+/// Has carried lights shine the way the settings say, and only that way.
+pub fn swap_beams(settings: Res<Settings>, mut lights: Query<(&Kept, &mut Visibility)>) {
+    for (kept, mut visibility) in &mut lights {
+        let wanted = if (*kept == Kept::Lamp) == settings.aimed {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        visibility.set_if_neq(wanted);
+    }
+}
 
 /// Walking in a straight line and back.
 #[derive(Component, Clone, Copy, Debug)]
@@ -323,11 +353,19 @@ pub fn spawn_swatches(
         }
         entity.with_children(|carried| {
             for light in swatch.beams {
-                carried.spawn((
-                    light.beam,
-                    Transform::from_translation(light.at.extend(0.0))
-                        .with_rotation(Quat::from_rotation_z(light.turn)),
-                ));
+                let at = Transform::from_translation(light.at.extend(0.0))
+                    .with_rotation(Quat::from_rotation_z(light.turn));
+                let mut beam = carried.spawn((light.beam, at));
+                if let Some(lobe) = light.lobe {
+                    beam.insert(Kept::Beam);
+                    let LightBeam {
+                        radiance, radius, ..
+                    } = light.beam;
+                    let lamp = per_unit(Material::lamp(radiance));
+                    let shape = Shape::disc(Vec2::ZERO, radius, lamp);
+                    let aim = Aim { lobe, angle: 0.0 };
+                    carried.spawn((Kept::Lamp, LightShape(shape.aimed(aim)), at));
+                }
             }
         });
     }

@@ -4,7 +4,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use glam::{IVec2, UVec2};
 
-use crate::{Material, Medium};
+use crate::{Lobe, Material, Medium, Tag};
 
 /// One of the four quadrants HRC splits the light into.
 ///
@@ -81,6 +81,16 @@ impl<M: Medium> Medium for QuadrantView<'_, M> {
     fn open(&self, local: IVec2) -> bool {
         self.medium
             .open(self.quadrant.to_world(local, self.medium.size()))
+    }
+
+    fn tag(&self, local: IVec2) -> Tag {
+        self.medium
+            .tag(self.quadrant.to_world(local, self.medium.size()))
+            .turned(-i32::from(self.quadrant.index()))
+    }
+
+    fn lobes(&self) -> &[Lobe] {
+        self.medium.lobes()
     }
 }
 

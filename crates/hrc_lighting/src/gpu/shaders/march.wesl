@@ -5,6 +5,10 @@
 // once with the CPU's march (`src/march.rs`, Amanatides and Woo) and passes
 // them in `paths`, rather than each thread walking the grid.
 
+@if(aimed)
+import package::aim::{Aimed, both, tag_at, unaimed};
+@if(aimed)
+import package::interval::March;
 import package::interval::{Interval, start, through_cell};
 import package::quadrant::to_world;
 import package::scene::{absorption, emission};
@@ -34,13 +38,29 @@ fn march(probe: vec2<i32>, path: u32, size: vec2<i32>, quadrant: u32) -> Interva
     let first = path * PATH_CELLS;
     let count = u32(paths[first].w);
     var m = start();
+    @if(aimed) var aimed = unaimed();
     for (var i = 0u; i < count; i++) {
         let step = paths[first + i];
         let cell = probe + vec2<i32>(step.xy);
         let inside = all(cell >= vec2(0)) && all(cell < size);
         let world = to_world(clamp(cell, vec2(0), size - 1), size, quadrant);
         let span = select(0.0, step.z, inside);
-        m = through_cell(m, emission(world), absorption(world), span);
+        @if(!aimed) {
+            m = through_cell(m, emission(world), absorption(world), span);
+        }
+        @if(aimed) {
+            let dark = March(vec3(0.0), m.depth, m.transmittance);
+            let next = through_cell(dark, emission(world), absorption(world), span);
+            let tag = tag_at(world, quadrant);
+            if tag == 0u {
+                m.radiance += next.radiance;
+            } else {
+                aimed = both(aimed, Aimed(next.radiance, tag));
+            }
+            m.depth = next.depth;
+            m.transmittance = next.transmittance;
+        }
     }
-    return Interval(vec4(m.radiance, 0.0), vec4(m.transmittance, 1.0));
+    @if(!aimed) return Interval(vec4(m.radiance, 0.0), vec4(m.transmittance, 1.0));
+    @if(aimed) return Interval(vec4(m.radiance, 0.0), vec4(m.transmittance, 1.0), aimed);
 }

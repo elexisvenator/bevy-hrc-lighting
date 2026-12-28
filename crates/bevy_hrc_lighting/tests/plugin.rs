@@ -18,8 +18,9 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use bevy_hrc_lighting::{
-    Background, GlowImage, LightBeam, LightFollow, LightGrid, LightLayer, LightMask, LightShape,
-    LightView, LightingPlugin, RadianceCascades2d, Shading, glow_image, scene_images, write_scene,
+    Aim, Background, GlowImage, LightBeam, LightFollow, LightGrid, LightLayer, LightLobes,
+    LightMask, LightShape, LightView, LightingPlugin, Lobe, RadianceCascades2d, Shading,
+    glow_image, scene_images, write_scene,
 };
 use hrc_lighting::gpu::Headless;
 use hrc_lighting::shapes::Shape;
@@ -851,6 +852,58 @@ fn still_grids_notice_changes() {
         bounced[32][47],
         ringed[32][47]
     );
+}
+
+/// A shape that shines one way turns with its entity, however it's aimed on
+/// it, once the grid goes by that.
+#[test]
+fn aimed_shapes_turn_with_their_entities() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    world.insert_resource(LightLobes(vec![
+        Lobe {
+            half_angle: 3.0,
+            softness: 0.0,
+        },
+        Lobe {
+            half_angle: 0.4,
+            softness: 0.3,
+        },
+    ]));
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let lamp = Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(6.0))).aimed(Aim {
+        lobe: 1,
+        angle: quarter,
+    });
+    let holder = world
+        .spawn((Transform::default(), Visibility::default()))
+        .with_child(LightShape(lamp))
+        .id();
+    let grid = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+    // Which of right of the middle, up, left and down from it are lit.
+    let around = |app: &mut App| {
+        let pixels = capture(app, &target);
+        [(52, 32), (32, 12), (12, 32), (32, 52)]
+            .map(|(x, y): (usize, usize)| pixels[y][x])
+            .map(|v| v > 0.05)
+    };
+    assert_eq!(around(&mut app), [true; 4]);
+    let world = app.world_mut();
+    world.get_mut::<LightGrid>(grid).unwrap().settings.aimed = true;
+    assert_eq!(around(&mut app), [false, true, false, false]);
+    let turned = Transform::from_rotation(Quat::from_rotation_z(quarter));
+    *app.world_mut().get_mut::<Transform>(holder).unwrap() = turned;
+    assert_eq!(around(&mut app), [false, false, true, false]);
+    // A mirror turns it round too.
+    let mirrored = turned.with_scale(Vec3::new(1.0, -1.0, 1.0));
+    *app.world_mut().get_mut::<Transform>(holder).unwrap() = mirrored;
+    assert_eq!(around(&mut app), [true, false, false, false]);
+    // On a grid that's otherwise still.
+    app.world_mut().resource_mut::<LightLobes>().0.clear();
+    assert_eq!(around(&mut app), [true; 4]);
 }
 
 /// A beam shines the way its entity faces, turns with it, and goes out when

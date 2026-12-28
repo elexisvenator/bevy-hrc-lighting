@@ -4,7 +4,9 @@
 // level on every other row also blends in the rays between its own.
 
 import package::cascade::{HALVED_LEVEL, LEVEL, Params, WORKGROUP, grid, inside, quadrant, ray_offset, ray_slot, thread_index};
-import package::interval::{Interval, average, empty, join};
+@if(aimed)
+import package::aim::{Aimed, Sight, both_seen};
+import package::interval::{Interval, all_light, average, empty, join};
 import package::quadrant::to_world;
 import package::rows::clear;
 import package::scene::{absorption, emission};
@@ -30,13 +32,13 @@ fn extended(p: vec2<i32>, k: u32) -> Interval {
     let n = LEVEL - 1u;
     if k % 2u == 0u {
         let half = k / 2u;
-        return join(below(p, half), below(p + ray_offset(n, half), half));
+        return join(below(p, half), below(p + ray_offset(n, half), half), LEVEL, k);
     }
     let low = k / 2u;
     let high = low + 1u;
-    let via_high = join(below(p, high), below(p + ray_offset(n, high), low));
-    let via_low = join(below(p, low), below(p + ray_offset(n, low), high));
-    return average(via_high, via_low);
+    let via_high = join(below(p, high), below(p + ray_offset(n, high), low), LEVEL, k);
+    let via_low = join(below(p, low), below(p + ray_offset(n, low), high), LEVEL, k);
+    return average(via_high, via_low, LEVEL, k);
 }
 
 /// Each thread's ray from the row after its own, which the next thread's ray
@@ -64,16 +66,25 @@ fn halved(p: vec2<i32>, k: u32, low: Interval, high: Interval) -> Interval {
     if ends < 1.0 && inside(end) {
         let world = to_world(end, grid(), quadrant());
         let glow = emission(world) / max(absorption(world), vec3(1e-6));
-        let most = max(own.radiance, max(low.radiance, high.radiance));
+        let most = max(all_light(own), max(all_light(low), all_light(high)));
         // How much of what the rays see is brighter than what this one ends in.
-        let over = max(1.0 - brightest(glow) / max(brightest(most.rgb), 1e-20), 0.0);
+        let over = max(1.0 - brightest(glow) / max(brightest(most), 1e-20), 0.0);
         let blocked = 1.0 - vec2(clear(end - vec2(0, 1)), clear(end + vec2(0, 1)));
         lit += starts * (1.0 - ends) * over * blocked;
     }
-    return Interval(
-        own.radiance * (1.0 - lit.x - lit.y) + low.radiance * lit.x + high.radiance * lit.y,
-        own.transmittance * rest + (low.transmittance + high.transmittance) * share,
-    );
+    let radiance = own.radiance * (1.0 - lit.x - lit.y) + low.radiance * lit.x + high.radiance * lit.y;
+    let transmittance = own.transmittance * rest + (low.transmittance + high.transmittance) * share;
+    @if(!aimed) return Interval(radiance, transmittance);
+    @if(aimed) {
+        let sight = Sight(LEVEL, k);
+        let first = both_seen(
+            Aimed(own.aimed.light * (1.0 - lit.x - lit.y), own.aimed.tag),
+            Aimed(low.aimed.light * lit.x, low.aimed.tag),
+            sight,
+        );
+        let aimed = both_seen(first, Aimed(high.aimed.light * lit.y, high.aimed.tag), sight);
+        return Interval(radiance, transmittance, aimed);
+    }
 }
 
 @compute @workgroup_size(WORKGROUP)

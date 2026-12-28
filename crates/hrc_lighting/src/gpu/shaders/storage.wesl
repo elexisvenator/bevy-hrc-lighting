@@ -7,6 +7,8 @@
 // Half floats reach 65504, enough for every radiance and fluence the scene
 // conventions allow (`src/scene.rs`), with about 3 significant digits.
 
+@if(aimed)
+import package::aim::{AIMED, Aimed};
 import package::interval::Interval;
 import package::light::{Light, LUMINANCE, MOST_SINE, spread_of};
 import package::wedges::power_of_two;
@@ -19,7 +21,14 @@ const MOST_RADIANCE: f32 = 65000.0;
 /// 2¹⁶, as half floats have.
 const LEAST_EXPONENT: i32 = -47;
 
-@if(f16)
+/// With `aimed`, 8 bytes more for the light that shines one way: RGB as the
+/// rest has it, then its tag in 20 bits, without `AIMED`. The 8 above are free.
+@if(f16 && aimed)
+struct StoredInterval {
+    packed: vec4<u32>,
+}
+
+@if(f16 && !aimed)
 struct StoredInterval {
     /// Radiance as three 12-bit floats, and √(1 − transmittance) in 9, 10 and
     /// 9 bits: exact for nothing in the way and for a wall, and fine for thin
@@ -27,10 +36,18 @@ struct StoredInterval {
     packed: vec2<u32>,
 }
 
-@else
+@if(!f16 && !aimed)
 struct StoredInterval {
     radiance: vec4<f32>,
     transmittance: vec4<f32>,
+}
+
+@if(!f16 && aimed)
+struct StoredInterval {
+    radiance: vec4<f32>,
+    transmittance: vec4<f32>,
+    /// The tag is in `.w`, as a number: floats hold all of them exactly.
+    aimed: vec4<f32>,
 }
 
 /// A cone's light, and its tilt (`light.wesl`).
@@ -61,40 +78,69 @@ struct StoredLight {
     ways: vec4<f32>,
 }
 
+/// Radiance in three 12-bit floats, the last 4 bits at the top of `.y`: it's
+/// never negative, so a half float rounded to 7 bits of fraction is 12 bits.
 @if(f16)
-fn store_interval(i: Interval) -> StoredInterval {
-    // Radiance is never negative, so a half float rounded to 7 bits of
-    // fraction is 12 bits.
-    let c = min(i.radiance.rgb, vec3(MOST_RADIANCE));
+fn pack_radiance(light: vec3<f32>) -> vec2<u32> {
+    let c = min(light, vec3(MOST_RADIANCE));
     let rg = pack2x16float(c.rg) + 0x00040004u;
     let b = (pack2x16float(vec2(c.b, 0.0)) + 4u) >> 3u;
+    return vec2(
+        ((rg >> 3u) & 0xfffu) | ((rg >> 7u) & 0xfff000u) | (b << 24u),
+        (b >> 8u) << 28u,
+    );
+}
+
+@if(f16)
+fn unpack_radiance(w: vec2<u32>) -> vec3<f32> {
+    let rg = unpack2x16float(((w.x & 0xfffu) << 3u) | ((w.x & 0xfff000u) << 7u));
+    let b = unpack2x16float(((w.x >> 24u) << 3u) | ((w.y >> 28u) << 11u)).x;
+    return vec3(rg, b);
+}
+
+@if(f16)
+fn store_interval(i: Interval) -> StoredInterval {
     let blocked = vec3<u32>(
         sqrt(saturate(1.0 - i.transmittance.rgb)) * vec3(511.0, 1023.0, 511.0) + 0.5,
     );
-    return StoredInterval(vec2(
-        ((rg >> 3u) & 0xfffu) | ((rg >> 7u) & 0xfff000u) | (b << 24u),
-        blocked.r | (blocked.g << 9u) | (blocked.b << 19u) | ((b >> 8u) << 28u),
+    let packed = pack_radiance(i.radiance.rgb)
+        | vec2(0u, blocked.r | (blocked.g << 9u) | (blocked.b << 19u));
+    @if(!aimed) return StoredInterval(packed);
+    @if(aimed) return StoredInterval(vec4(
+        packed,
+        pack_radiance(i.aimed.light) | vec2(0u, i.aimed.tag & (AIMED - 1u)),
     ));
 }
 
 @else
 fn store_interval(i: Interval) -> StoredInterval {
-    return StoredInterval(i.radiance, i.transmittance);
+    @if(!aimed) return StoredInterval(i.radiance, i.transmittance);
+    @if(aimed) return StoredInterval(
+        i.radiance,
+        i.transmittance,
+        vec4(i.aimed.light, f32(i.aimed.tag)),
+    );
 }
 
 @if(f16)
 fn load_interval(s: StoredInterval) -> Interval {
     let w = s.packed;
-    let rg = unpack2x16float(((w.x & 0xfffu) << 3u) | ((w.x & 0xfff000u) << 7u));
-    let b = unpack2x16float(((w.x >> 24u) << 3u) | ((w.y >> 28u) << 11u)).x;
     let blocked = vec3<f32>(vec3(w.y & 511u, (w.y >> 9u) & 1023u, (w.y >> 19u) & 511u))
         * vec3(1.0 / 511.0, 1.0 / 1023.0, 1.0 / 511.0);
-    return Interval(vec4(rg, b, 0.0), vec4(1.0 - blocked * blocked, 1.0));
+    let radiance = vec4(unpack_radiance(w.xy), 0.0);
+    let transmittance = vec4(1.0 - blocked * blocked, 1.0);
+    @if(!aimed) return Interval(radiance, transmittance);
+    @if(aimed) return Interval(
+        radiance,
+        transmittance,
+        Aimed(unpack_radiance(w.zw), AIMED | (w.w & (AIMED - 1u))),
+    );
 }
 
 @else
 fn load_interval(s: StoredInterval) -> Interval {
-    return Interval(s.radiance, s.transmittance);
+    @if(!aimed) return Interval(s.radiance, s.transmittance);
+    @if(aimed) return Interval(s.radiance, s.transmittance, Aimed(s.aimed.rgb, u32(s.aimed.w)));
 }
 
 @if(f16 && !spread)

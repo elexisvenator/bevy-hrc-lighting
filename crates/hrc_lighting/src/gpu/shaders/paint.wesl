@@ -12,7 +12,8 @@ struct Shape {
     p2: vec2<f32>,
     /// A capsule's radius as drawn, in cells.
     radius: f32,
-    /// `CAPSULE` or `TRIANGLE`.
+    /// `CAPSULE` or `TRIANGLE` in the first `KIND_BITS`, then its tag
+    /// (`aim.wesl`).
     kind: u32,
     /// Per cell when fully covered; `.w` is scattering.
     emission: vec4<f32>,
@@ -22,6 +23,7 @@ struct Shape {
     albedo: vec4<f32>,
 }
 
+const KIND_BITS: u32 = 8u;
 const CAPSULE: u32 = 0u;
 const TRIANGLE: u32 = 1u;
 /// Points per side counted in each cell for triangles.
@@ -39,6 +41,10 @@ const THIN: f32 = 1e-3;
 struct ShapeVaryings {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) index: u32,
+}
+
+fn kind_of(s: Shape) -> u32 {
+    return s.kind & ((1u << KIND_BITS) - 1u);
 }
 
 /// A position in cells as clip space: x right, y down from the top row.
@@ -66,7 +72,7 @@ fn shape_vertex(
         vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
     );
     let c = corners[corner];
-    if s.kind == CAPSULE {
+    if kind_of(s) == CAPSULE {
         let along = s.p1 - s.p0;
         let length = length(along);
         var axis = vec2(1.0, 0.0);
@@ -124,7 +130,7 @@ fn in_triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> bool {
 
 /// How much of the cell centred on `centre` the shape covers.
 fn cover(s: Shape, centre: vec2<f32>) -> f32 {
-    if s.kind == CAPSULE {
+    if kind_of(s) == CAPSULE {
         let d = distance_to_segment(centre, s.p0, s.p1) - s.radius;
         return clamp(0.5 - d, 0.0, 1.0);
     }
@@ -168,3 +174,14 @@ fn shape_fragment(in: ShapeVaryings) -> Targets {
     return Targets(emission, absorption, s.albedo * c);
 }
 
+
+/// Draws shapes that shine one way over the tag texture: the last one that
+/// covers any of a cell has it.
+@fragment
+fn tag_fragment(in: ShapeVaryings) -> @location(0) u32 {
+    let s = shapes[in.index];
+    if cover(s, in.position.xy) <= 0.0 {
+        discard;
+    }
+    return s.kind >> KIND_BITS;
+}

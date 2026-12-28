@@ -2,7 +2,8 @@
 
 use glam::Vec3;
 
-use crate::Material;
+use crate::aim::{Aimed, Sight};
+use crate::{Lobe, Material, Tag};
 
 /// What a straight segment does to light travelling along it towards its
 /// near end: the radiance it adds, and the fraction of light from beyond its
@@ -17,6 +18,9 @@ pub struct Interval {
     /// Fraction of light entering at the far end that leaves at the near
     /// end, RGB.
     pub transmittance: Vec3,
+    /// Radiance added at the near end that shines one way, and which: it
+    /// isn't in `radiance`, and counts only as far as it's seen from there.
+    pub aimed: Aimed,
 }
 
 impl Interval {
@@ -24,6 +28,7 @@ impl Interval {
     pub const EMPTY: Self = Self {
         radiance: Vec3::ZERO,
         transmittance: Vec3::ONE,
+        aimed: Aimed::NONE,
     };
 
     /// A segment of `length` through a uniform cell of `material`,
@@ -42,16 +47,46 @@ impl Interval {
         Self {
             radiance,
             transmittance: Vec3::ONE - absorbed,
+            aimed: Aimed::NONE,
+        }
+    }
+
+    /// The segment with all its light shining as `tag` says, if it's aimed.
+    #[must_use]
+    pub fn aimed(self, tag: Tag) -> Self {
+        if !tag.is_aimed() {
+            return self;
+        }
+        Self {
+            radiance: Vec3::ZERO,
+            aimed: Aimed {
+                light: self.radiance,
+                tag,
+            },
+            ..self
         }
     }
 
     /// This segment followed by `far`, which lies beyond it.
     #[must_use]
     pub fn then(self, far: Self) -> Self {
+        self.then_in(far, None)
+    }
+
+    /// [`then`](Self::then) in a ray that `sight` says the way of.
+    #[must_use]
+    pub fn then_in(self, far: Self, sight: Option<&Sight>) -> Self {
+        let behind = far.aimed.times(self.transmittance);
         Self {
             radiance: self.radiance + self.transmittance * far.radiance,
             transmittance: self.transmittance * far.transmittance,
+            aimed: self.aimed.and(behind, sight),
         }
+    }
+
+    /// The radiance it adds looking from angle `low` to `high`, on average.
+    pub fn seen(&self, lobes: &[Lobe], low: f32, high: f32) -> Vec3 {
+        self.radiance + self.aimed.seen(lobes, low, high)
     }
 
     /// The radiance at the near end when `background` radiance enters the
@@ -140,6 +175,7 @@ mod tests {
         let block = Interval {
             radiance: Vec3::splat(2.0),
             transmittance: Vec3::splat(0.5),
+            aimed: Aimed::NONE,
         };
         let both = block.then(block);
         assert_eq!(both.radiance, Vec3::splat(3.0));

@@ -17,7 +17,7 @@ use hrc_lighting::reference::hrc::cones::Cones;
 use hrc_lighting::reference::hrc::rays::{ray_angle, ray_levels};
 use hrc_lighting::reference::hrc::{self, Quadrant, QuadrantView, Settings};
 use hrc_lighting::reference::sun;
-use hrc_lighting::{Beam, EdgeRing, Fluence, Material, Scene, Sun};
+use hrc_lighting::{Beam, EdgeRing, Fluence, Lobe, Material, Scene, Sun, Tag};
 
 const SIZE: u32 = 64;
 
@@ -1032,6 +1032,192 @@ fn f16_storage_stays_close_to_cpu() {
     println!("f16: display RMSE up to {worst_display:.2e}");
     assert!(worst_display < 1e-3, "display RMSE {worst_display}");
     worst.assert_below(3e-2, "f16 whole engine");
+}
+
+/// Lamps that shine one way, big and small, near each other, in each other's
+/// light, in haze, behind walls and at the grid's edges, among ordinary ones.
+/// None as bright as another, so which is the brighter isn't up to rounding.
+fn aimed_scenes() -> Vec<(String, Scene, EdgeRing)> {
+    let mut all = examples();
+    for (i, (name, scene, _)) in all.iter_mut().enumerate() {
+        let size = scene.size().as_vec2();
+        scene.set_lobes(vec![
+            Lobe {
+                half_angle: 0.3,
+                softness: 0.4,
+            },
+            Lobe {
+                half_angle: 1.5,
+                softness: 1.0,
+            },
+            Lobe {
+                half_angle: 3.0,
+                softness: 0.2,
+            },
+        ]);
+        let turn = i as f32;
+        for (j, (x, y, radius, lobe, angle)) in [
+            (0.3, 0.3, 1.6, 0, 0.2 + turn),
+            (0.36, 0.33, 1.2, 0, 0.5 + turn),
+            (0.7, 0.35, 2.2, 1, 2.0 + turn),
+            (0.62, 0.6, 1.0, 1, 4.0),
+            (0.5, 0.8, 0.8, 2, 5.0 - turn),
+            (0.0, 0.5, 1.5, 0, 0.0),
+            // One that isn't set, so it shines all round.
+            (0.9, 0.9, 1.0, 9, 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = size * Vec2::new(x, y);
+            let light = Vec3::new(1.0, 0.7, 0.4) * (1.0 + 0.37 * j as f32);
+            let tag = Tag::new(lobe, angle);
+            scene.fill_circle(at, radius, Material::lamp(light));
+            for y in 0..scene.size().y as i32 {
+                for x in 0..scene.size().x as i32 {
+                    let cell = IVec2::new(x, y);
+                    if (cell.as_vec2() + 0.5).distance(at) <= radius {
+                        scene.set_tag(cell, tag);
+                    }
+                }
+            }
+        }
+        name.push_str(", aimed");
+    }
+    all
+}
+
+/// Lights `scene` with `engine`.
+fn lit_with(gpu: &Headless, engine: &HrcEngine, scene: &Scene, ring: &EdgeRing) -> Fluence {
+    let format = engine.storage().scene_format();
+    let textures = SceneTextures::new(&gpu.device, &gpu.queue, scene, format);
+    let output = output_texture(&gpu.device, scene.size(), engine.storage());
+    engine.set_edge(&gpu.queue, ring);
+    engine.set_lobes(&gpu.queue, scene.lobes());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let view = output.create_view(&Default::default());
+    engine.encode(&mut encoder, &textures.inputs(), &view);
+    gpu.queue.submit([encoder.finish()]);
+    fluence_from_rgba(scene.size(), &gpu.read_texture(&output))
+}
+
+const AIMED: Settings = Settings {
+    blur: true,
+    near_field: true,
+    range: None,
+    directional: false,
+    spread: false,
+    aimed: true,
+};
+
+/// An engine with `settings`, and the [`aimed_scenes`] of its size.
+fn aimed_scenes_with(
+    gpu: &Headless,
+    size: UVec2,
+    settings: Settings,
+    storage: Storage,
+) -> (HrcEngine, Vec<(String, Scene, EdgeRing)>) {
+    let mut scenes = aimed_scenes();
+    scenes.retain(|(_, scene, _)| scene.size() == size);
+    assert!(!scenes.is_empty());
+    (HrcEngine::new(&gpu.device, size, settings, storage), scenes)
+}
+
+/// Light that shines one way does as on the CPU.
+fn aimed_light_matches_cpu(size: UVec2, settings: Settings) {
+    let Some(gpu) = gpu() else { return };
+    let mut worst = Worst::new();
+    let (engine, scenes) = aimed_scenes_with(&gpu, size, settings, Storage::F32);
+    for (name, scene, ring) in scenes {
+        let cpu = hrc::fluence_with(&scene, &ring, settings);
+        compare(
+            &mut worst,
+            &cpu,
+            &lit_with(&gpu, &engine, &scene, &ring),
+            &name,
+        );
+    }
+    worst.assert_below(1e-4, "aimed light");
+}
+
+#[test]
+fn aimed_light_matches_cpu_square() {
+    aimed_light_matches_cpu(UVec2::splat(SIZE), AIMED);
+}
+
+#[test]
+fn aimed_light_matches_cpu_with_a_range() {
+    let range = Some(12);
+    aimed_light_matches_cpu(UVec2::new(64, 192), Settings { range, ..AIMED });
+}
+
+/// The other variant of the passes.
+#[test]
+fn aimed_light_matches_cpu_with_spread() {
+    let settings = Settings {
+        directional: true,
+        spread: true,
+        ..AIMED
+    };
+    aimed_light_matches_cpu(UVec2::new(128, 32), settings);
+}
+
+/// Without [`Settings::aimed`], lamps that shine one way shine all round.
+#[test]
+fn aimed_light_can_be_off() {
+    let Some(gpu) = gpu() else { return };
+    let settings = Settings {
+        aimed: false,
+        ..AIMED
+    };
+    let mut worst = Worst::new();
+    let (engine, scenes) = aimed_scenes_with(&gpu, UVec2::splat(SIZE), settings, Storage::F32);
+    for (name, scene, ring) in scenes {
+        let mut round = scene.clone();
+        round.set_lobes(Vec::new());
+        let [cpu, one_way] = [&round, &scene].map(|s| hrc::fluence_with(s, &ring, settings));
+        let sum = |light: &Fluence| light.values().iter().map(|v| v.x).sum::<f32>();
+        assert!(sum(&one_way) < 0.97 * sum(&cpu), "{name}: nothing aimed");
+        compare(
+            &mut worst,
+            &cpu,
+            &lit_with(&gpu, &engine, &scene, &ring),
+            &name,
+        );
+    }
+    worst.assert_below(1e-4, "aimed light, off");
+}
+
+/// Half floats, 4096 ways to shine and one tag to a ray lose next to nothing.
+fn aimed_light_fits_in_half_floats(size: UVec2, settings: Settings) {
+    let Some(gpu) = gpu() else { return };
+    if gpu.storage != Storage::F16 {
+        println!("{} can't pack half floats; skipping", gpu.name);
+        return;
+    }
+    let (engine, scenes) = aimed_scenes_with(&gpu, size, settings, Storage::F16);
+    for (name, scene, ring) in scenes {
+        let cpu = hrc::fluence_with(&scene, &ring, settings);
+        let lit = lit_with(&gpu, &engine, &scene, &ring);
+        let error = hrc_lighting::debug::display_rmse(&cpu, &lit, 1.0);
+        println!("{name}: display RMSE {error:.2e}");
+        assert!(error < 1e-3, "{name}: display RMSE {error}");
+    }
+}
+
+#[test]
+fn aimed_light_fits_in_half_floats_square() {
+    aimed_light_fits_in_half_floats(UVec2::splat(SIZE), AIMED);
+}
+
+#[test]
+fn aimed_light_fits_in_half_floats_with_spread() {
+    let settings = Settings {
+        directional: true,
+        spread: true,
+        ..AIMED
+    };
+    aimed_light_fits_in_half_floats(UVec2::new(192, 64), settings);
 }
 
 fn compare(worst: &mut Worst, cpu: &Fluence, gpu: &Fluence, what: &str) {

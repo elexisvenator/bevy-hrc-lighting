@@ -50,6 +50,8 @@ pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 ///                             not from where its lamps are (`E`)
 /// --no-spread                 don't keep how far light spreads (`/`), so
 ///                             all lamps' shadows are as soft
+/// --no-aimed                  torches are beams of their own, not in the
+///                             cascade (`;`)
 /// --no-shadows                people and furniture cast none (`9`)
 /// --shadow-length F           lamps' shadows' length over what casts them's
 ///                             height (1)
@@ -99,6 +101,7 @@ pub struct Options {
     pub lean: bool,
     pub shadows: Shadows,
     pub spread: bool,
+    pub aimed: bool,
     pub grime: bool,
     pub dirt_cover: f32,
     pub range: Option<f32>,
@@ -147,6 +150,7 @@ impl Options {
             lean: true,
             shadows: Shadows::default(),
             spread: true,
+            aimed: true,
             grime: false,
             dirt_cover: 1.0,
             range: None,
@@ -225,6 +229,7 @@ impl Options {
                 "--no-shading" => options.shading = false,
                 "--no-lean" => options.lean = false,
                 "--no-spread" => options.spread = false,
+                "--no-aimed" => options.aimed = false,
                 "--no-shadows" => options.shadows.on = false,
                 "--shadow-length" => {
                     options.shadows.length = value().parse().expect("--shadow-length F");

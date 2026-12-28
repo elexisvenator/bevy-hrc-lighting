@@ -51,7 +51,7 @@ pub use hrc_lighting::gpu::Background;
 pub use hrc_lighting::reference::hrc::{Quadrant, Settings};
 pub use hrc_lighting::shapes::Shape;
 use hrc_lighting::shapes::{Painting, Placement};
-pub use hrc_lighting::{Bounce, EdgeRing, Material, Scene, Sun};
+pub use hrc_lighting::{Aim, Bounce, EdgeRing, Lobe, Material, Scene, Sun};
 pub use lit_sprite::{LitSprite, LitSpriteMap, TurnedMap};
 pub use mask::{LightMask, LightMaskCamera, LightMaskImage};
 pub use surfaces::{LightSurfaceCamera, LightSurfaceImages, LightSurfaces, SurfaceMap};
@@ -62,7 +62,8 @@ pub struct LightingPlugin;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ExtractComponentPlugin::<RadianceCascades2d>::default());
+        app.add_plugins(ExtractComponentPlugin::<RadianceCascades2d>::default())
+            .init_resource::<LightLobes>();
         follow::build(app);
         mask::build(app);
         surfaces::build(app);
@@ -171,9 +172,21 @@ pub struct GlowImage {
 /// capsule's radius scales by the mean of x and y). Hidden entities aren't
 /// drawn. Change it every frame if you like: shapes are sent to the GPU
 /// every frame anyway.
+///
+/// With [`Shape::aim`] its light shines one way, which turns with the entity
+/// too: for screens, spotlights and torches, as many as you like (see
+/// [`LightLobes`]).
 #[derive(Component, Clone, Copy, Debug)]
 #[require(Transform, Visibility)]
 pub struct LightShape(pub Shape);
+
+/// The sorts of light that shine one way, at most [`Lobe::MOST`]: how wide
+/// each spreads, for [`Aim::lobe`] to pick from. Grids need
+/// [`Settings::aimed`] to go by them; without it, or with a lobe that isn't
+/// here, light shines all round. See [`aim`](hrc_lighting::aim) for how it
+/// works and what it can't do.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct LightLobes(pub Vec<Lobe>);
 
 /// A lamp that shines one way, along its entity's `+x`: a torch, a headlight,
 /// a spotlight. It moves, turns and scales with the entity's
@@ -182,7 +195,9 @@ pub struct LightShape(pub Shape);
 /// Walls stop it, smoke and glass thin it, low things cast shadows in it and
 /// it bounces, as any light does. The lamp itself isn't drawn. Unlike
 /// [`LightShape`]s, each one costs GPU time, for the cells it reaches: fine
-/// for what people and vehicles carry, but make a room's lamps shapes.
+/// for what people and vehicles carry, but make a room's lamps shapes, with
+/// an [`Aim`] if they shine one way. Its edges are crisper than theirs, and
+/// it's as smooth however small its lamp.
 #[derive(Component, Clone, Copy, Debug)]
 #[require(Transform, Visibility)]
 pub struct LightBeam {

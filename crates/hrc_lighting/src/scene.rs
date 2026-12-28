@@ -43,6 +43,8 @@
 
 use glam::{IVec2, UVec2, Vec2, Vec3};
 
+use crate::{Lobe, Tag};
+
 /// What one cell is made of.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Material {
@@ -133,6 +135,16 @@ pub trait Medium {
         false
     }
 
+    /// Which way the light `cell` emits shines (see [`Scene::set_tag`]).
+    fn tag(&self, _cell: IVec2) -> Tag {
+        Tag::NONE
+    }
+
+    /// The lobes tags refer to.
+    fn lobes(&self) -> &[Lobe] {
+        &[]
+    }
+
     /// Whether `cell` is inside the grid.
     fn contains(&self, cell: IVec2) -> bool {
         inside(cell, self.size())
@@ -156,6 +168,14 @@ impl Medium for Scene {
     fn open(&self, cell: IVec2) -> bool {
         Scene::open(self, cell)
     }
+
+    fn tag(&self, cell: IVec2) -> Tag {
+        Scene::tag(self, cell)
+    }
+
+    fn lobes(&self) -> &[Lobe] {
+        &self.lobes
+    }
 }
 
 /// The scene: emission and absorption per cell, on a grid whose sides are
@@ -166,6 +186,8 @@ pub struct Scene {
     emission: Vec<Vec3>,
     absorption: Vec<Vec3>,
     open: Vec<bool>,
+    tags: Vec<Tag>,
+    lobes: Vec<Lobe>,
 }
 
 impl Scene {
@@ -195,6 +217,8 @@ impl Scene {
             emission: vec![Vec3::ZERO; cells],
             absorption: vec![Vec3::ZERO; cells],
             open: vec![false; cells],
+            tags: vec![Tag::NONE; cells],
+            lobes: Vec::new(),
         }
     }
 
@@ -251,6 +275,41 @@ impl Scene {
         }
     }
 
+    /// Which way the light `cell` emits shines: all round, if it isn't
+    /// aimed.
+    pub fn tag(&self, cell: IVec2) -> Tag {
+        if self.contains(cell) {
+            self.tags[self.index(cell)]
+        } else {
+            Tag::NONE
+        }
+    }
+
+    /// Has the light `cell` emits shine as `tag` says, with one of the
+    /// [`set_lobes`](Self::set_lobes). Cells outside the grid are ignored.
+    /// The GPU engine needs `Settings::aimed` for it.
+    pub fn set_tag(&mut self, cell: IVec2, tag: Tag) {
+        if self.contains(cell) {
+            let i = self.index(cell);
+            self.tags[i] = tag;
+        }
+    }
+
+    /// Sets the lobes tags refer to.
+    pub fn set_lobes(&mut self, lobes: Vec<Lobe>) {
+        self.lobes = lobes;
+    }
+
+    /// The lobes tags refer to.
+    pub fn lobes(&self) -> &[Lobe] {
+        &self.lobes
+    }
+
+    /// The tag per cell, row-major.
+    pub fn tags(&self) -> &[Tag] {
+        &self.tags
+    }
+
     /// The scene turned a quarter turn, so angles grow by 90°: the cell at
     /// `(x, y)` moves to `(height − 1 − y, x)`, and a `width` × `height`
     /// scene becomes `height` × `width`.
@@ -263,8 +322,10 @@ impl Scene {
                 let (from, to) = (IVec2::new(x, y), IVec2::new(last - y, x));
                 out.set(to, self.get(from));
                 out.set_open(to, self.open(from));
+                out.set_tag(to, self.tag(from).turned(1));
             }
         }
+        out.set_lobes(self.lobes.clone());
         out
     }
 

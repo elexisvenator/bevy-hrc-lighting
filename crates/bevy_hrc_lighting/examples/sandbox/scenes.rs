@@ -1,11 +1,15 @@
 //! The pictures the sandbox starts from (`T` cycles them): what each canvas
 //! cell is, the lamps, and labels saying what each part shows.
 
+use std::f32::consts::FRAC_PI_2;
+
 use bevy::prelude::*;
 
 use crate::FINE;
 use crate::kinds::*;
-use crate::lamps::{BLUE, COOL, CYAN, GREEN, LampSpec, Motion, PINK, Power, RED, WARM};
+use crate::lamps::{
+    BLUE, COOL, CYAN, GREEN, LampSpec, Motion, PINK, Power, RED, SCREEN_LOBE, WARM,
+};
 use crate::options::{CELL_SIZES, START_CELL, START_CENTRE, START_ZOOM};
 use crate::sky::Sky;
 use crate::swatches::{Carried, Drive, Finish, HEADLIGHTS, Swatch, TORCH, Walk};
@@ -831,7 +835,17 @@ fn torches() -> SceneContents {
     }
 
     // One lamp still works, at the corridor's end.
-    let lamps = vec![LampSpec::new((690.0, 626.0), WARM, 5.0).strip(14.0, 6.0)];
+    let mut lamps = vec![LampSpec::new((690.0, 626.0), WARM, 5.0).strip(14.0, 6.0)];
+    // Screens on the desks along the bay's left wall, facing whoever is at
+    // them, one of them turned.
+    let desks = [(460, 0.0, CYAN), (500, 0.35, COOL), (540, 0.0, GREEN)];
+    for (y, turn, colour) in desks {
+        lamps.push(
+            LampSpec::new((353.0, y as f32), colour, 5.0)
+                .strip(12.0, 3.0)
+                .facing(SCREEN_LOBE, FRAC_PI_2 + turn),
+        );
+    }
 
     let mut swatches = Vec::new();
     let mut put = |x: i32, y: i32, finish, walk, beams: &'static [Carried]| {
@@ -869,7 +883,12 @@ fn torches() -> SceneContents {
     put(530, 527, Finish::Barrel, None, &[]);
     put(500, 415, Finish::Table, None, &[]);
     put(440, 412, Finish::Stack, None, &[]);
-    put(345, 500, Finish::Table, None, &[]);
+    for (i, (y, ..)) in desks.into_iter().enumerate() {
+        put(350, y, Finish::Table, None, &[]);
+        if i != 2 {
+            put(338, y, Finish::Person(i + 1), None, &[]);
+        }
+    }
     put(441, 580, Finish::Stack, None, &[]);
     put(526, 440, Finish::Person(2), None, &[]);
     // The store.
@@ -918,7 +937,12 @@ fn torches() -> SceneContents {
         kinds: c.0,
         lamps,
         labels: vec![
-            label(330.0, 378.0, "Headlights", "M stops them"),
+            label(
+                330.0,
+                378.0,
+                "Headlights, screens",
+                "M stops them   ; as beams",
+            ),
             label(566.0, 378.0, "Torch", "9 shadows   G bounce light"),
             label(
                 330.0,

@@ -34,7 +34,7 @@ The idea and the algorithm are theirs. This project has no connection with them,
 - Bounce light that picks up the colour of the walls
 - Fog that glows where light crosses it
 - Sunlight through windows, sharp at any distance, and light from the sky around
-- Torches, headlights and spotlights that shine one way (a prototype)
+- Torches, headlights, screens and spotlights that shine one way (a prototype)
 - A light range, to make big grids cheaper
 
 **Surfaces**, from maps you draw as ordinary sprites
@@ -47,7 +47,8 @@ The idea and the algorithm are theirs. This project has no connection with them,
 
 **In Bevy**
 - Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
-- So are torches and headlights (`LightBeam`), which shine the way their entity faces
+- Give a shape an `Aim` and it shines one way, turning with its entity: any number of screens, spotlights and torches (with `Settings::aimed`)
+- Or make it a `LightBeam`, for a few with crisp edges
 - Images as light sources and blockers, for simulated smoke or painted maps (`LightLayer`)
 - Grids that follow the camera and change resolution as it zooms (`LightFollow`)
 - Masks for what's lit and what's left as drawn (`LightMask`)

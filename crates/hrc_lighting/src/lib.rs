@@ -16,6 +16,7 @@
 //!
 //! [paper]: https://arxiv.org/abs/2505.02041
 
+pub mod aim;
 pub mod beam;
 pub mod debug;
 mod edge;
@@ -28,6 +29,7 @@ pub mod scene;
 pub mod shapes;
 pub mod sun;
 
+pub use aim::{Aim, Lobe, Tag};
 pub use beam::Beam;
 pub use edge::EdgeRing;
 pub use fluence::Fluence;

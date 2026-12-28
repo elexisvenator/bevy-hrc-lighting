@@ -100,6 +100,17 @@ impl Headless {
         }
     }
 
+    /// A texture of tags ([`Tag::bits`](crate::Tag::bits)), row by row.
+    pub fn read_tags(&self, texture: &Texture) -> Vec<u32> {
+        assert_eq!(texture.format(), super::TAG_FORMAT);
+        self.read_texels(texture, 4)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| u32::from_le_bytes(b))
+            .collect()
+    }
+
     /// A direction texture ([`HrcEngine::direction_texture`]) as each
     /// cell's light from each quadrant, row by row.
     ///

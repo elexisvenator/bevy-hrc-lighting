@@ -12,7 +12,7 @@
 import package::cascade::{HALVED_LEVEL, LEVEL, Params, STOP, STOP_RAYS, cone_slot, grid, inside, quadrant, ray_offset, ray_slot, table_slot};
 import package::light::{Light, from_cone, from_ray, through};
 import package::march::{march, path};
-import package::interval::{Interval, empty};
+import package::interval::{Interval, empty, seen};
 import package::quadrant::to_world;
 import package::rows::{Beside, beside};
 import package::scene::open;
@@ -55,8 +55,8 @@ fn halved_above(p: vec2<i32>) -> bool {
 /// What the edge rays of cone `c` of the stop level see, from `q`.
 fn stop_edges(q: vec2<i32>, c: u32) -> Light {
     let n = LEVEL + 1u;
-    return from_ray(ray(n, q, c).radiance.rgb, n, c)
-        + from_ray(ray(n, q, c + 1u).radiance.rgb, n, c + 1u);
+    return from_ray(seen(ray(n, q, c), n, c), n, c)
+        + from_ray(seen(ray(n, q, c + 1u), n, c), n, c + 1u);
 }
 
 /// `Rₙ₊₁(q, c)` anywhere: the light from outside beyond the grid; at the
@@ -108,7 +108,7 @@ fn edge(p: vec2<i32>, along: u32, odd: bool) -> Interval {
 fn half_with(p: vec2<i32>, half: u32, along: u32, odd: bool, t: Interval) -> Light {
     let n = LEVEL;
     let arc = table[table_slot(quadrant(), n + 1u, half)].w;
-    let near = from_ray(arc * t.radiance.rgb, n, along);
+    let near = from_ray(arc * seen(t, n + 1u, half), n, along);
     if odd {
         // Equation 14: no level n + 1 probe here. Trace the cone's edge to
         // the next column and continue with the cone there.

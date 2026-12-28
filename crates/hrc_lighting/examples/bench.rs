@@ -2,7 +2,7 @@
 //! printed next to the paper's. Run in release:
 //!
 //! ```text
-//! cargo run --release -p hrc_lighting --example bench -- [--scene NAME] [--range CELLS] [--sun DEGREES] [--directional [--spread]] [--bounce] [SIZES...]
+//! cargo run --release -p hrc_lighting --example bench -- [--scene NAME] [--range CELLS] [--sun DEGREES] [--directional [--spread]] [--aimed] [--bounce] [SIZES...]
 //! cargo run --release -p hrc_lighting --example bench -- --screens [--rounds N] [--scene NAME] [--range CELLS]
 //! ```
 //!
@@ -16,7 +16,9 @@
 //! grids crop it from the square one. `--directional` keeps each
 //! quadrant's light apart and writes the direction texture
 //! (`Settings::directional`), and `--spread` how far it spreads too
-//! (`Settings::spread`). `--bounce` adds the bounce pass (`Bounce`).
+//! (`Settings::spread`). `--aimed` keeps light that shines one way
+//! (`Settings::aimed`), which costs nearly the same whether a scene has any.
+//! `--bounce` adds the bounce pass (`Bounce`).
 //! `--view WxH` lights only that many cells in the middle
 //! (`HrcEngine::set_view`), and `--turns` the rest from one quadrant a
 //! frame.
@@ -289,6 +291,8 @@ fn main() {
             });
         } else if arg == "--directional" {
             settings.directional = true;
+        } else if arg == "--aimed" {
+            settings.aimed = true;
         } else if arg == "--spread" {
             settings.directional = true;
             settings.spread = true;

@@ -5,6 +5,7 @@
 // storing them.
 
 import package::cascade::{DIRECTIONAL, HEIGHT, NEAR_FIELD, OVERWRITE, QUADRANT, WIDTH, grid, inside, quadrant, side, span_count, span_first, table_slot, thread_index, wrapped, WORKGROUP};
+import package::interval::seen;
 import package::light::{Light, from_all_over, through};
 import package::march::{NEAR_PATH, march};
 import package::merging::{merged, params, table};
@@ -49,7 +50,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     if (params.flags & NEAR_FIELD) != 0u {
         // Straight ahead, so with no tilt of its own.
         let t = march(local, NEAR_PATH, grid(), quadrant());
-        value = from_all_over(QUARTER_TURN * t.radiance.rgb) + through(t.transmittance.rgb, value);
+        value = from_all_over(QUARTER_TURN * seen(t, 0u, 0u)) + through(t.transmittance.rgb, value);
     }
     // Each group of threads runs down a local column. In quadrants 1 and 3
     // that's along a world row, in 0 and 2 down a world column, so those

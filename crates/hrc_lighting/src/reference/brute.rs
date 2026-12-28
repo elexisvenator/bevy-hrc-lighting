@@ -8,10 +8,10 @@ use std::f32::consts::TAU;
 use std::sync::Mutex;
 use std::thread;
 
-use glam::{Vec2, Vec3};
+use glam::{IVec2, UVec2, Vec2, Vec3};
 
 use crate::march::{distance_to_exit, march};
-use crate::{EdgeRing, Fluence, Scene};
+use crate::{EdgeRing, Fluence, Material, Medium, Scene};
 
 /// Rays per cell that give a smooth answer on grids up to 128².
 pub const DEFAULT_RAYS: u32 = 4096;
@@ -24,7 +24,30 @@ pub fn radiance(scene: &Scene, ring: &EdgeRing, point: Vec2, angle: f32) -> Vec3
 
 fn radiance_along(scene: &Scene, ring: &EdgeRing, point: Vec2, dir: Vec2, angle: f32) -> Vec3 {
     let exit = point + dir * distance_to_exit(point, dir, scene.size().as_vec2());
-    march(scene, point, exit).over(ring.radiance(angle))
+    let seen = Seen { scene, angle };
+    march(&seen, point, exit).over(ring.radiance(angle))
+}
+
+/// A scene as it looks towards `angle`, where light that shines one way is
+/// as bright as it is that way.
+struct Seen<'a> {
+    scene: &'a Scene,
+    angle: f32,
+}
+
+impl Medium for Seen<'_> {
+    fn size(&self) -> UVec2 {
+        self.scene.size()
+    }
+
+    fn get(&self, cell: IVec2) -> Material {
+        let mut material = self.scene.get(cell);
+        let tag = self.scene.tag(cell);
+        if tag.is_aimed() {
+            material.emission *= tag.seen_at(self.scene.lobes(), self.angle);
+        }
+        material
+    }
 }
 
 /// The fluence at `point`, from `rays` evenly spaced rays.
@@ -92,8 +115,6 @@ pub fn fluence(scene: &Scene, ring: &EdgeRing, rays: u32) -> Fluence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Material;
-    use glam::{IVec2, UVec2};
 
     const RAYS: u32 = 1024;
 

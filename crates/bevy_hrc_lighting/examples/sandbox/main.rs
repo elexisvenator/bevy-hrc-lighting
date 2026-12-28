@@ -50,16 +50,17 @@ use bevy::render::view::screenshot::{Capturing, Screenshot, save_to_disk};
 use bevy::sprite::{Anchor, Text2dShadow};
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use bevy_hrc_lighting::{
-    GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightSurfaceCamera,
-    LightingPlugin, RadianceCascades2d,
+    GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightLobes,
+    LightSurfaceCamera, LightingPlugin, RadianceCascades2d,
 };
 use hrc_lighting::Bounce;
 use hrc_lighting::scene::SIDE_STEP;
 
 use canvas::{Canvas, canvas_images, canvas_to_world, write_canvas};
-use lamps::{Lamp, animate_lamps, spawn_lamps};
+use lamps::{LOBES, Lamp, animate_lamps, spawn_lamps};
 use options::{CELL_SIZES, Options, START_ZOOM};
 use panel::{PanelPlugin, PointerOnPanel};
+use scenes::SceneChoice;
 use settings::{Drag, Settings, cell_units};
 use sky::{Sky, grid_sun};
 use swatches::{SwatchSprite, light_surfaces, spawn_swatches};
@@ -111,6 +112,7 @@ fn main() {
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
         ))
         .insert_resource(ClearColor(Color::BLACK))
+        .insert_resource(LightLobes(LOBES.to_vec()))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -124,6 +126,7 @@ fn main() {
                 sync_scene,
                 animate_lamps,
                 swatches::drive,
+                swatches::swap_beams,
                 capture,
             )
                 .chain(),
@@ -467,6 +470,8 @@ fn set_grid(
     grid.settings.blur = settings.blur;
     grid.settings.near_field = settings.near_field;
     grid.settings.spread = settings.spread;
+    // Only where there's light for it: rays take twice the memory.
+    grid.settings.aimed = settings.aimed && settings.scene == SceneChoice::Torches;
     if new_sky {
         grid.edge = settings.sky.ring();
     }

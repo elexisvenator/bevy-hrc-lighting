@@ -21,20 +21,21 @@ use hrc_lighting::gpu::wgpu::{
 };
 
 use super::{
-    Background, LightBeam, LightGrid, LightLayer, LightLayerSurface, LightMaskImage, LightShape,
-    LightSurfaceImages, LightView, RadianceCascades2d, Upscale,
+    Background, LightBeam, LightGrid, LightLayer, LightLayerSurface, LightLobes, LightMaskImage,
+    LightShape, LightSurfaceImages, LightView, RadianceCascades2d, Upscale,
 };
 use hrc_lighting::gpu::textures::output_texture;
 use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, shaders};
 use hrc_lighting::reference::hrc::{Quadrant, Settings};
 use hrc_lighting::scene::{SIDE_STEP, valid_side};
 use hrc_lighting::shapes::{GridShape, Outline, Placement, Shape};
-use hrc_lighting::{Beam, Bounce, EdgeRing, Sun};
+use hrc_lighting::{Aim, Beam, Bounce, EdgeRing, Lobe, Sun};
 
 pub(super) fn build(render_app: &mut SubApp) {
     render_app
         .init_resource::<ExtractedGrids>()
         .init_resource::<ExtractedShapes>()
+        .init_resource::<ExtractedLobes>()
         .init_resource::<ExtractedBeams>()
         .init_resource::<ExtractedLayers>()
         .init_resource::<ImageChanges>()
@@ -45,6 +46,7 @@ pub(super) fn build(render_app: &mut SubApp) {
             (
                 extract_grids,
                 extract_shapes,
+                extract_lobes,
                 extract_beams,
                 extract_layers,
                 extract_changes,
@@ -131,6 +133,19 @@ fn extract_shapes(
     );
 }
 
+#[derive(Resource, Default)]
+struct ExtractedLobes(Vec<Lobe>);
+
+fn extract_lobes(mut extracted: ResMut<ExtractedLobes>, lobes: Extract<Res<LightLobes>>) {
+    if extracted.0 != lobes.0 {
+        if lobes.0.len() > Lobe::MOST {
+            warn_once!("LightLobes has room for {} lobes", Lobe::MOST);
+        }
+        extracted.0.clone_from(&lobes.0);
+        extracted.0.truncate(Lobe::MOST);
+    }
+}
+
 /// Every visible beam, in world units, its angle anticlockwise.
 #[derive(Resource, Default)]
 struct ExtractedBeams(Vec<Beam>);
@@ -186,7 +201,18 @@ fn in_world(shape: &Shape, transform: &GlobalTransform) -> Shape {
         }
         Outline::Triangle(points) => Outline::Triangle(points.map(point)),
     };
-    Shape { outline, ..*shape }
+    let aim = shape.aim.map(|aim| Aim {
+        angle: affine
+            .transform_vector3(Vec2::from_angle(aim.angle).extend(0.0))
+            .truncate()
+            .to_angle(),
+        ..aim
+    });
+    Shape {
+        outline,
+        aim,
+        ..*shape
+    }
 }
 
 /// A visible layer: its images and world rectangle.
@@ -292,6 +318,8 @@ struct GridGpu {
     size: UVec2,
     settings: Settings,
     edge: EdgeRing,
+    /// The lobes the engine has, with [`Settings::aimed`].
+    lobes: Vec<Lobe>,
     output: wgpu::TextureView,
     /// Whether `output` holds light yet.
     lit: bool,
@@ -346,6 +374,7 @@ impl GridEngines {
 /// changes.
 fn prepare_engines(
     grids: Res<ExtractedGrids>,
+    lobes: Res<ExtractedLobes>,
     mut engines: ResMut<GridEngines>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -401,6 +430,7 @@ fn prepare_engines(
                     size: grid.size,
                     settings: grid.settings,
                     edge: grid.edge.clone(),
+                    lobes: Vec::new(),
                     output,
                     lit: false,
                     lit_at: None,
@@ -415,6 +445,11 @@ fn prepare_engines(
             gpu.edge = grid.edge.clone();
             gpu.lit_from = None;
         }
+        if grid.settings.aimed && gpu.lobes != lobes.0 {
+            gpu.engine.set_lobes(&queue, &lobes.0);
+            gpu.lobes.clone_from(&lobes.0);
+            gpu.lit_from = None;
+        }
         if gpu.engine.sun() != grid.sun {
             gpu.engine.set_sun(&queue, grid.sun);
         }
@@ -423,6 +458,8 @@ fn prepare_engines(
         }
         gpu.painter
             .set_surface(device.wgpu_device(), grid.bounce.is_some());
+        gpu.painter
+            .set_aimed(device.wgpu_device(), grid.settings.aimed);
     }
 }
 
