@@ -85,6 +85,8 @@ const HELD_BYTES: u64 = 96;
 pub const DIRECTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The tilt texture's format (see [`HrcEngine::tilt_texture`]).
 const TILT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The spread texture's format (see [`HrcEngine::spread_texture`]).
+const SPREAD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Fluence values per cell: one per quadrant when directional, else two
 /// halves that pairs of quadrants add into.
@@ -173,7 +175,7 @@ impl Storage {
         }
     }
 
-    /// Bytes per cone's light, RGB.
+    /// Bytes per cone's light, RGB, and its tilt.
     pub fn light_bytes(self) -> u64 {
         match self {
             Self::F32 => 16,
@@ -181,10 +183,21 @@ impl Storage {
         }
     }
 
-    fn passes(self) -> shaders::Passes {
+    /// [`light_bytes`](Self::light_bytes), with how far the light spreads if
+    /// `settings` keep that: half floats have room for it.
+    fn light_bytes_with(self, settings: Settings) -> u64 {
         match self {
-            Self::F32 => shaders::F32,
-            Self::F16 => shaders::F16,
+            Self::F32 if settings.spreads() => 32,
+            _ => self.light_bytes(),
+        }
+    }
+
+    fn passes(self, settings: Settings) -> shaders::Passes {
+        match (self, settings.spreads()) {
+            (Self::F32, false) => shaders::F32,
+            (Self::F16, false) => shaders::F16,
+            (Self::F32, true) => shaders::F32_SPREAD,
+            (Self::F16, true) => shaders::F16_SPREAD,
         }
     }
 }
@@ -633,6 +646,9 @@ pub struct HrcEngine {
     /// (see [`tilt_texture`](Self::tilt_texture)).
     tilt: Texture,
     tilt_view: TextureView,
+    /// How far each quadrant's light spreads, with [`Settings::spreads`]
+    /// (see [`spread_texture`](Self::spread_texture)).
+    spread: Option<(Texture, TextureView)>,
     /// The emission with the sun's bounce, visibility in alpha. Made when a
     /// sun first shines. The composite reads it after the frame, so it isn't
     /// shared.
@@ -768,6 +784,8 @@ impl Pipelines {
                         ("9", f64::from(u8::from(paired(size)))),
                     ],
                     Constant::StopRays => vec![("7", f64::from(u8::from(shape.cut.stop_rays)))],
+                    // Always kept with the spread, so those shaders don't ask.
+                    Constant::Tilts if settings.spreads() => vec![],
                     Constant::Tilts => vec![("8", f64::from(u8::from(settings.directional)))],
                 })
                 .collect()
@@ -828,7 +846,7 @@ impl Pipelines {
         };
         use Binding::{Read, Texture, Uniform, Write};
         use Constant::{Level, Size, Stop};
-        let shaders = storage.passes();
+        let shaders = storage.passes(settings);
         let trace_levels = |q: usize| -> Vec<u32> {
             shapes[q]
                 .stored_rays()
@@ -953,7 +971,8 @@ impl Working {
         let values: Vec<u32> = (0..=top)
             .map(|n| shapes.iter().filter_map(|s| s.cones(n)).max().unwrap_or(1))
             .collect();
-        let cone_buffer = |values: u32| buffer("hrc cones", values as u64 * storage.light_bytes());
+        let light_bytes = storage.light_bytes_with(settings);
+        let cone_buffer = |values: u32| buffer("hrc cones", values as u64 * light_bytes);
         let cones: Vec<Buffer> = match keep {
             Keep::All => values.iter().map(|&v| cone_buffer(v)).collect(),
             Keep::Used => {
@@ -965,10 +984,7 @@ impl Working {
             }
         };
         let cells = (size.x * size.y) as u64;
-        let fluence = buffer(
-            "hrc fluence",
-            fluence_parts(settings) * cells * storage.light_bytes(),
-        );
+        let fluence = buffer("hrc fluence", fluence_parts(settings) * cells * light_bytes);
         Self {
             cones,
             rays,
@@ -1208,6 +1224,11 @@ impl HrcEngine {
         let direction_view = direction.create_view(&Default::default());
         let tilt = cell_texture(device, "hrc tilt", directions, TILT_FORMAT);
         let tilt_view = tilt.create_view(&Default::default());
+        let spread = settings.spreads().then(|| {
+            let spread = cell_texture(device, "hrc spread", size, SPREAD_FORMAT);
+            let view = spread.create_view(&Default::default());
+            (spread, view)
+        });
         let mut engine = Self {
             device: device.clone(),
             size,
@@ -1229,6 +1250,7 @@ impl HrcEngine {
             direction_view,
             tilt,
             tilt_view,
+            spread,
             sunlit: OnceLock::new(),
             bounce_params,
             bounce: None,
@@ -1473,12 +1495,31 @@ impl HrcEngine {
         &self.tilt_view
     }
 
+    /// After a frame with [`Settings::spread`], how far each quadrant's light
+    /// spreads round where it comes from, in the order of
+    /// [`direction_texture`](Self::direction_texture): the standard deviation
+    /// of the sine that [`tilt_texture`](Self::tilt_texture) has the average
+    /// of, over √½, the most it can be. The sun's light is left out: it hardly
+    /// spreads. A lamp of radius `r` at a distance `d` comes to about
+    /// `0.58 r / d`, and light from all over a quadrant to 0.43 (0.6 as
+    /// stored).
+    pub fn spread_texture(&self) -> Option<&Texture> {
+        self.spread.as_ref().map(|(texture, _)| texture)
+    }
+
+    /// A view of [`spread_texture`](Self::spread_texture).
+    pub fn spread_view(&self) -> Option<&TextureView> {
+        self.spread.as_ref().map(|(_, view)| view)
+    }
+
     /// The grid's size in cells: across (`x`) and down (`y`).
     pub fn size(&self) -> UVec2 {
         self.size
     }
 
-    /// The largest buffer a grid of `size` needs, in bytes. It must fit the
+    /// The largest buffer a grid of `size` needs, in bytes, with any
+    /// settings but [`Settings::spread`] in [`Storage::F32`], which can need
+    /// twice as much. It must fit the
     /// device's `max_buffer_size` and `max_storage_buffer_binding_size`.
     pub fn largest_buffer(size: UVec2, storage: Storage) -> u64 {
         let rays = Shape::all(size, Settings::default())
@@ -1496,7 +1537,8 @@ impl HrcEngine {
     /// they're first on. A light range ([`Settings::range`]) leaves out the
     /// levels past it. An engine [`sharing`](Self::sharing) another's needs
     /// only its direction and tilt textures more: 24 bytes a cell if
-    /// directional, else nothing to speak of (and the sun's, if it has one).
+    /// directional, 28 with [`Settings::spread`], else nothing to speak of
+    /// (and the sun's, if it has one).
     pub fn memory(size: UVec2, settings: Settings, storage: Storage) -> u64 {
         let shapes = Shape::all(size, settings);
         let top = top_level(size.max_element());
@@ -1510,14 +1552,18 @@ impl HrcEngine {
             .collect();
         let cones: u64 = taking_turns(&cones).map(u64::from).iter().sum();
         // Directional, the engine's own direction and tilt textures: 16 and
-        // 8 bytes a texel.
-        let direction = if settings.directional { 24 } else { 0 };
+        // 8 bytes a texel, and 4 for the spread.
+        let direction = match (settings.directional, settings.spreads()) {
+            (false, _) => 0,
+            (true, false) => 24,
+            (true, true) => 28,
+        };
+        let light_bytes = storage.light_bytes_with(settings);
         let runs = RunTable::bytes(shapes[0]) + RunTable::bytes(shapes[1]);
         rays * storage.interval_bytes()
-            + cones * storage.light_bytes()
+            + cones * light_bytes
             + runs
-            + (size.x * size.y) as u64
-                * (fluence_parts(settings) * storage.light_bytes() + direction)
+            + (size.x * size.y) as u64 * (fluence_parts(settings) * light_bytes + direction)
     }
 
     /// Lights the grid with direct sunlight too, or not (`None`, the
@@ -1679,35 +1725,40 @@ impl HrcEngine {
         let lit = self.run_sun(&mut pass, inputs, &mut timer);
         let inputs = &self.run_bounce(&mut pass, inputs, lit, outputs, &mut timer);
         let scene = self.scene_groups(inputs);
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(inputs.emission),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(inputs.absorption),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::TextureView(output),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(direction),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::TextureView(&self.tilt_view),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: BindingResource::TextureView(painted),
+            },
+        ];
+        entries.extend(self.spread_view().map(|view| BindGroupEntry {
+            binding: 6,
+            resource: BindingResource::TextureView(view),
+        }));
         let resolve_inputs = self.device.create_bind_group(&BindGroupDescriptor {
             label: Some("hrc resolve inputs"),
             layout: &self.pipelines.resolve.get_bind_group_layout(1),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(inputs.emission),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(inputs.absorption),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(output),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(direction),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::TextureView(&self.tilt_view),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: BindingResource::TextureView(painted),
-                },
-            ],
+            entries: &entries,
         });
         for steps in &self.pairs {
             self.run(&mut pass, steps, &scene, only, &mut timer);

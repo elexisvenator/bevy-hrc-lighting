@@ -1069,6 +1069,36 @@ fn each_lamp_casts_its_own_shadow() {
     assert!(right.z < 0.1 * right.x, "blue's shadow: {right}");
 }
 
+/// With `Settings::spread`, a long lamp's shadows are softer than a small
+/// one's as far away, whatever `shadow_softness` says; without, they're alike.
+#[test]
+fn shadows_are_as_soft_as_lamps_are_wide() {
+    // How many rows the shadow's edge fades over, away from what casts it.
+    let edge = |half: i32, spread: bool| {
+        let mut scene = open();
+        let (min, max) = (IVec2::new(58, 32 - half), IVec2::new(62, 32 + half));
+        scene.fill_rect(min, max, Material::lamp(Vec3::splat(8.0)));
+        let block = |world: &mut World| {
+            let mut grids = world.query::<&mut LightGrid>();
+            grids.single_mut(world).unwrap().settings.spread = spread;
+            world.spawn(thing(26..30, 22..42, 1.0));
+        };
+        let left = left_by_shadows(&scene, None, block, |_| {})?;
+        let column: Vec<f32> = left.iter().map(|row| row[19]).collect();
+        println!("lamp {half}, spread {spread}: {:.2?}", &column[10..54]);
+        assert!(column[32] < 0.2, "in the middle: {}", column[32]);
+        Some(column.iter().filter(|l| (0.1..0.9).contains(*l)).count())
+    };
+    let Some(small) = edge(2, true) else {
+        return;
+    };
+    let long = edge(14, true).unwrap();
+    let (small_guess, long_guess) = (edge(2, false).unwrap(), edge(14, false).unwrap());
+    println!("{small} and {long} rows, guessed {small_guess} and {long_guess}");
+    assert!(long >= small + 4, "{small} and {long}");
+    assert!(small_guess.abs_diff(long_guess) <= 2);
+}
+
 /// The sun's shadows have their own length and are crisp, whatever the
 /// lamps are doing, and turn with the camera.
 #[test]

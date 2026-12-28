@@ -466,6 +466,7 @@ fn set_grid(
     grid.settings.range = range;
     grid.settings.blur = settings.blur;
     grid.settings.near_field = settings.near_field;
+    grid.settings.spread = settings.spread;
     if new_sky {
         grid.edge = settings.sky.ring();
     }

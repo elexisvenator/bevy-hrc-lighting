@@ -20,7 +20,9 @@ struct Shader {
 
 /// The HRC passes, in the order they run (bar the sun pass, which runs
 /// first). The passes that store rays, cones or the fluence, and the sun
-/// pass, come in two variants: f32 storage, and half floats (`f16`).
+/// pass, come in two variants: f32 storage, and half floats (`f16`). Those
+/// that store cones or the fluence also come with how far light spreads
+/// (`spread`).
 const SHADERS: &[Shader] = &[
     Shader {
         name: "trace",
@@ -53,6 +55,16 @@ const SHADERS: &[Shader] = &[
         features: &["f16"],
     },
     Shader {
+        name: "merge_spread",
+        main: "merge",
+        features: &["spread"],
+    },
+    Shader {
+        name: "merge_f16_spread",
+        main: "merge",
+        features: &["f16", "spread"],
+    },
+    Shader {
         name: "accumulate",
         main: "accumulate",
         features: &[],
@@ -63,6 +75,16 @@ const SHADERS: &[Shader] = &[
         features: &["f16"],
     },
     Shader {
+        name: "accumulate_spread",
+        main: "accumulate",
+        features: &["spread"],
+    },
+    Shader {
+        name: "accumulate_f16_spread",
+        main: "accumulate",
+        features: &["f16", "spread"],
+    },
+    Shader {
         name: "resolve",
         main: "resolve",
         features: &[],
@@ -71,6 +93,16 @@ const SHADERS: &[Shader] = &[
         name: "resolve_f16",
         main: "resolve",
         features: &["f16"],
+    },
+    Shader {
+        name: "resolve_spread",
+        main: "resolve",
+        features: &["spread"],
+    },
+    Shader {
+        name: "resolve_f16_spread",
+        main: "resolve",
+        features: &["f16", "spread"],
     },
     // Direct sunlight, before the quadrants. Its output texture is a
     // scene texture, in the storage's format.

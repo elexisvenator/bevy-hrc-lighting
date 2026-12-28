@@ -784,7 +784,7 @@ fn shadows() -> SceneContents {
                 330.0,
                 636.0,
                 "One long lamp",
-                "ought to be softer than the next",
+                "soft shadows   / turns that off",
             ),
             label(
                 530.0,

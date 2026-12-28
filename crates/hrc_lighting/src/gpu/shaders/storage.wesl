@@ -8,10 +8,16 @@
 // conventions allow (`src/scene.rs`), with about 3 significant digits.
 
 import package::interval::Interval;
+import package::light::{Light, LUMINANCE, MOST_SINE, spread_of};
+import package::wedges::power_of_two;
 
 /// The most radiance an interval holds with `f16`: what rounding leaves
 /// finite.
 const MOST_RADIANCE: f32 = 65000.0;
+
+/// The least exponent light is stored with, `spread`: the most is 63 more,
+/// 2¹⁶, as half floats have.
+const LEAST_EXPONENT: i32 = -47;
 
 @if(f16)
 struct StoredInterval {
@@ -27,17 +33,32 @@ struct StoredInterval {
     transmittance: vec4<f32>,
 }
 
-/// A cone's light, and its tilt (`merging.wesl`).
+/// A cone's light, and its tilt (`light.wesl`).
 /// One vector rather than two numbers, so it's aligned to be read and
 /// written in one go.
-@if(f16)
+@if(f16 && !spread)
 struct StoredLight {
     packed: vec2<u32>,
 }
 
-@else
+/// With `spread`, still 8 bytes: RGB in 12 bits a channel with a shared 6-bit
+/// exponent, which keeps the brightest channel better than half floats do and
+/// the others as well next to it, then the average sine and how far the light
+/// spreads round it, in 11 bits each: about 0.04° and 0.02°.
+@if(f16 && spread)
+struct StoredLight {
+    packed: vec2<u32>,
+}
+
+@if(!f16 && !spread)
 struct StoredLight {
     light: vec4<f32>,
+}
+
+@if(!f16 && spread)
+struct StoredLight {
+    light: vec4<f32>,
+    ways: vec4<f32>,
 }
 
 @if(f16)
@@ -76,22 +97,63 @@ fn load_interval(s: StoredInterval) -> Interval {
     return Interval(s.radiance, s.transmittance);
 }
 
-@if(f16)
-fn store_light(light: vec4<f32>) -> StoredLight {
+@if(f16 && !spread)
+fn store_light(light: Light) -> StoredLight {
     return StoredLight(vec2(pack2x16float(light.rg), pack2x16float(light.ba)));
 }
 
-@else
-fn store_light(light: vec4<f32>) -> StoredLight {
+@if(f16 && spread)
+fn store_light(light: Light) -> StoredLight {
+    let c = min(light[0], vec3(MOST_RADIANCE));
+    let most = max(c.r, max(c.g, c.b));
+    // The exponent that puts the brightest channel in 2048 to 4096.
+    var e = max(i32(bitcast<u32>(most) >> 23u) - 126, LEAST_EXPONENT);
+    if u32(round(most * power_of_two(12 - e))) > 4095u {
+        e += 1;
+    }
+    let m = vec3<u32>(round(c * power_of_two(12 - e)));
+    let sine = light[1].x / max(dot(light[0], LUMINANCE), 1e-20);
+    // 0 is a whole number, so light from all round keeps no tilt.
+    let tilt = u32(round(clamp(sine / MOST_SINE, -1.0, 1.0) * 1023.0) + 1024.0);
+    let spread = u32(round(saturate(spread_of(light) / MOST_SINE) * 2047.0));
+    return StoredLight(vec2(
+        m.r | (m.g << 12u) | (m.b << 24u),
+        (m.b >> 8u) | (u32(e - LEAST_EXPONENT) << 4u) | (tilt << 10u) | (spread << 21u),
+    ));
+}
+
+@if(!f16 && !spread)
+fn store_light(light: Light) -> StoredLight {
     return StoredLight(light);
 }
 
-@if(f16)
-fn load_light(s: StoredLight) -> vec4<f32> {
+@if(!f16 && spread)
+fn store_light(light: Light) -> StoredLight {
+    return StoredLight(vec4(light[0], 0.0), vec4(light[1], 0.0));
+}
+
+@if(f16 && !spread)
+fn load_light(s: StoredLight) -> Light {
     return vec4(unpack2x16float(s.packed.x), unpack2x16float(s.packed.y));
 }
 
-@else
-fn load_light(s: StoredLight) -> vec4<f32> {
+@if(f16 && spread)
+fn load_light(s: StoredLight) -> Light {
+    let w = s.packed;
+    let m = vec3(w.x & 0xfffu, (w.x >> 12u) & 0xfffu, (w.x >> 24u) | ((w.y & 15u) << 8u));
+    let light = vec3<f32>(m) * power_of_two(i32((w.y >> 4u) & 63u) + LEAST_EXPONENT - 12);
+    let sine = (f32((w.y >> 10u) & 2047u) - 1024.0) * (MOST_SINE / 1023.0);
+    let spread = f32(w.y >> 21u) * (MOST_SINE / 2047.0);
+    let bright = dot(light, LUMINANCE);
+    return Light(light, bright * vec3(sine, sine * sine + spread * spread, 0.0));
+}
+
+@if(!f16 && !spread)
+fn load_light(s: StoredLight) -> Light {
     return s.light;
+}
+
+@if(!f16 && spread)
+fn load_light(s: StoredLight) -> Light {
+    return Light(s.light.rgb, s.ways.rgb);
 }

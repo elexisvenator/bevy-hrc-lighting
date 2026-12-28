@@ -50,6 +50,22 @@ pub const F16: Passes = Passes {
     bounce: compiled!("bounce_f16"),
 };
 
+/// [`F32`], with how far each quadrant's light spreads (`@if(spread)`).
+pub const F32_SPREAD: Passes = Passes {
+    merge: compiled!("merge_spread"),
+    accumulate: compiled!("accumulate_spread"),
+    resolve: compiled!("resolve_spread"),
+    ..F32
+};
+
+/// [`F16`], with how far each quadrant's light spreads.
+pub const F16_SPREAD: Passes = Passes {
+    merge: compiled!("merge_f16_spread"),
+    accumulate: compiled!("accumulate_f16_spread"),
+    resolve: compiled!("resolve_f16_spread"),
+    ..F16
+};
+
 /// Applies a grid's light to a rendered view: a full-screen triangle
 /// (`vertex`) and the lit colour (`fragment`). Used by the Bevy plugin.
 pub const COMPOSITE: &str = compiled!("composite");
@@ -110,10 +126,10 @@ mod tests {
     #[test]
     fn every_shader_is_valid_wgsl() {
         use naga::valid::Capabilities;
-        for (name, source) in F32.all() {
+        for (name, source) in F32.all().into_iter().chain(F32_SPREAD.all()) {
             validate(name, source, Capabilities::default());
         }
-        for (name, source) in F16.all() {
+        for (name, source) in F16.all().into_iter().chain(F16_SPREAD.all()) {
             let caps = Capabilities::default() | Capabilities::SHADER_FLOAT16_IN_FLOAT32;
             validate(name, source, caps);
         }
@@ -130,6 +146,18 @@ mod tests {
             assert!(source.contains("fn main"), "{name} has no entry point");
         }
         assert!(F32.trace.contains("through_cell"), "{}", F32.trace);
+    }
+
+    /// Without `spread`, nothing is worked out or bound for it.
+    #[test]
+    fn only_spread_variants_spread() {
+        let writes = |passes: Passes| passes.resolve.contains("rgba8unorm");
+        assert!(!writes(F32) && !writes(F16) && writes(F32_SPREAD) && writes(F16_SPREAD));
+        for passes in [F32, F16] {
+            for (name, source) in passes.all() {
+                assert!(!source.contains("mat2x3"), "{name} holds spread");
+            }
+        }
     }
 
     /// `@if(f16)` picks the packed storage.

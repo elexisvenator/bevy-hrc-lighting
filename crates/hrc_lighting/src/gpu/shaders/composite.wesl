@@ -111,6 +111,8 @@ const BOUNCED: u32 = 128u;
 const SHADOWED: u32 = 256u;
 /// `sunlit_map` holds how much of the sun each cell sees.
 const SUNLIT: u32 = 512u;
+/// The grid keeps how far its light spreads (`Settings::spread`).
+const SPREAD: u32 = 1024u;
 
 const LIT: u32 = 0u;
 const LIGHT: u32 = 1u;
@@ -176,6 +178,10 @@ const WALL: f32 = 1000.0;
 /// output in `soften_shadows`, and `soften_shadows`' in `fragment`, there any
 /// texture without `SHADOWED`.
 @group(0) @binding(16) var shadow_map: texture_2d<f32>;
+/// How far each quadrant's light spreads round where it comes from, but for
+/// the sun's: the standard deviation of its sine, over `MOST_SINE`. Only
+/// `cast_shadows` reads it, with `SPREAD`.
+@group(0) @binding(17) var spread_map: texture_2d<f32>;
 
 /// Each quadrant's share of the light at the pixel, a column each, by
 /// channel, as `upscaled` last blended them.
@@ -194,6 +200,9 @@ var<private> upscaled_blocks: vec4<f32>;
 var<private> upscaled_wedges: mat4x3<f32>;
 var<private> upscaled_tilts: vec4<f32>;
 var<private> upscaled_sun: f32;
+/// How much each of the four cells round the pixel counted for them, or
+/// nothing where only its own did.
+var<private> upscaled_weights: vec4<f32>;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -340,6 +349,7 @@ fn upscaled(g: vec2<f32>, shares: bool) -> vec3<f32> {
     if shares {
         if total > 1e-6 {
             let w = weights / total;
+            upscaled_weights = w;
             set_upscaled(
                 w.x * wedges_at(base) + w.y * wedges_at(base + vec2(1, 0))
                     + w.z * wedges_at(base + vec2(0, 1)) + w.w * wedges_at(base + vec2(1, 1)),
@@ -569,6 +579,8 @@ fn curve_blur(uv: vec2<f32>, n: vec3<f32>) -> f32 {
 }
 
 const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
+/// The most a quadrant's sines get to, at its edges (`light.wesl`).
+const MOST_SINE: f32 = 0.70710678;
 
 fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, LUMINANCE);
@@ -780,6 +792,27 @@ fn pixel_way(way: vec2<f32>) -> vec2<f32> {
     return normalize(across * sign(right.x * down.y - right.y * down.x));
 }
 
+/// How far to either side of its middle each quadrant's light comes from at
+/// `g`, in radians, if it's even across that: √3 standard deviations. After
+/// `upscaled`.
+fn light_widths(g: vec2<f32>, sines: vec4<f32>) -> vec4<f32> {
+    let base = round_from(g);
+    let w = upscaled_weights;
+    var spread: vec4<f32>;
+    if any(w > vec4(0.0)) {
+        spread = w.x * spread_at(base) + w.y * spread_at(base + vec2(1, 0))
+            + w.z * spread_at(base + vec2(0, 1)) + w.w * spread_at(base + vec2(1, 1));
+    } else {
+        spread = spread_at(cell_of(g));
+    }
+    // From sines to angles.
+    return 1.7320508 * MOST_SINE * spread / sqrt(1.0 - sines * sines);
+}
+
+fn spread_at(cell: vec2<i32>) -> vec4<f32> {
+    return textureLoad(spread_map, clamp_cell(cell), 0);
+}
+
 /// How much `there`, a height in pixels, is in the way of a ray at `ray`.
 fn blocks_ray(there: f32, ray: f32) -> f32 {
     let bias = SHADOW_BIAS * params.shade.z;
@@ -790,8 +823,9 @@ fn blocks_ray(there: f32, ray: f32) -> f32 {
 /// what stands in the height map. A few rays a quadrant, towards where its
 /// light comes from, climbing as steeply as makes shadows `params.shadow.y`
 /// times as long as what casts them is high. Each ray of each pixel of a 2×2
-/// block turns and tilts by a different amount, up to how wide the light is
-/// taken to be, so shadows are soft where they're far from what casts them.
+/// block turns and tilts by a different amount, up to how wide the light is, or
+/// without `SPREAD` is taken to be, so shadows are soft where they're far from
+/// what casts them.
 /// The sun's light is left out.
 @fragment
 fn cast_shadows(in: Varyings) -> @location(0) vec4<f32> {
@@ -811,13 +845,17 @@ fn cast_shadows(in: Varyings) -> @location(0) vec4<f32> {
     let light = max(LUMINANCE * upscaled_wedges - sun, vec4(0.0));
     let sines = clamp(
         (upscaled_tilts - sun * sun_sines) / max(light, vec4(1e-7)),
-        vec4(-0.7071),
-        vec4(0.7071),
+        vec4(-MOST_SINE),
+        vec4(MOST_SINE),
     );
     let all = light.x + light.y + light.z + light.w + luminance(sun_here());
     let brightest = max(max(light.x, light.y), max(light.z, light.w));
     let size = vec2<i32>(textureDimensions(height_map));
     let block = pixel & vec2(1);
+    var widths = vec4(params.shadow.w);
+    if has(SPREAD) {
+        widths = light_widths(g, sines);
+    }
     var passes = vec4(1.0);
     for (var q = 0; q < 4; q++) {
         let share = light[q] / max(all, 1e-7);
@@ -826,22 +864,29 @@ fn cast_shadows(in: Varyings) -> @location(0) vec4<f32> {
         }
         // Light bounced off walls comes from all over, as for highlights
         // (`set_upscaled`).
-        var softness = params.shadow.w;
-        if has(BOUNCED) {
+        var softness = widths[q];
+        if has(BOUNCED) && !has(SPREAD) {
             let round = (1.0 - smoothstep(0.05, 0.2, light[q] / max(brightest, 1e-7)))
                 * (1.0 - smoothstep(0.2, 0.5, abs(sines[q])));
             softness = mix(softness, max(softness, ROUND_SOFTNESS), round);
         }
         let middle = asin(sines[q]);
+        var lowest = middle - softness;
+        var highest = middle + softness;
+        if has(SPREAD) {
+            // None of it comes from outside the quadrant.
+            lowest = max(lowest, -TAU / 8.0);
+            highest = min(highest, TAU / 8.0);
+        }
         let length = params.shadow.y;
         var hidden = 0.0;
         for (var r = 0; r < SHADOW_RAYS; r++) {
             // How far this ray is across the light, up it, and into its steps.
             let k = block.x + 2 * block.y + 4 * r;
-            let across = (f32(k) + 0.5) / 8.0 - 1.0;
+            let across = (f32(k) + 0.5) / 16.0;
             let up = (f32((k * 5) & 15) + 0.5) / 8.0 - 1.0;
             let start = (f32((k * 11) & 15) + 0.5) / 16.0;
-            let angle = middle + across * softness;
+            let angle = mix(lowest, highest, across);
             // From the quadrant's middle towards the next one's.
             var way = vec2(cos(angle), sin(angle));
             if (q & 1) == 1 {
@@ -886,6 +931,10 @@ fn shadow_at(pixel: vec2<i32>) -> vec4<f32> {
     return textureLoad(shadow_map, clamp(pixel, vec2(0), last), 0);
 }
 
+/// How far apart shadows are when `soften_shadows` takes them for different
+/// ones: more than one ray in a pixel's four.
+const ALIKE: f32 = 0.35;
+
 /// How much a shadow found at height `there` counts at height `here`, never
 /// quite nothing.
 fn same_shadow(there: f32, here: f32) -> f32 {
@@ -910,7 +959,29 @@ fn soften_shadows(in: Varyings) -> @location(0) vec4<f32> {
             weights += weight;
         }
     }
-    return passes / weights;
+    let near = passes / weights;
+    if !has(SPREAD) {
+        return near;
+    }
+    // A wide light's few rays leave grain, so the 12 pixels round those count
+    // too, for each quadrant, as far as they're like them: all of them within
+    // a soft shadow, and none across a sharp edge.
+    var sum = 4.0 * near;
+    var total = vec4(4.0);
+    for (var i = 0; i < 16; i++) {
+        let by = vec2(i & 3, i >> 2u) - 1;
+        if all(by >= vec2(0)) && all(by < vec2(2)) {
+            continue;
+        }
+        let at = pixel + by;
+        let there = raised_at((vec2<f32>(at) * 2.0 + 0.5) / params.viewport.zw);
+        let passed = shadow_at(at);
+        let unlike = (passed - near) / ALIKE;
+        let weight = same_shadow(there, here) * exp(-unlike * unlike);
+        sum += passed * weight;
+        total += weight;
+    }
+    return sum / total;
 }
 
 /// How much of the sun gets to the pixel at `uv`, `raised` pixels high, past

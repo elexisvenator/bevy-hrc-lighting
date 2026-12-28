@@ -315,9 +315,11 @@ pub struct Shading {
     /// above 0. The same however far the lamp is.
     pub shadow_length: f32,
     /// How soft lamps' shadows get away from what casts them: about half the
-    /// angle a lamp is taken to fill, in radians. The light doesn't say how
-    /// wide its lamps are, so it's the same for all, but softer for a
-    /// quadrant that looks lit by walls (with [`LightGrid::bounce`]).
+    /// angle a lamp is taken to fill, in radians. Only without
+    /// [`Settings::spread`], with which each shadow is as soft as its light is
+    /// wide. Then the light doesn't say how wide its lamps are, so it's the
+    /// same for all, but softer for a quadrant that looks lit by walls (with
+    /// [`LightGrid::bounce`]).
     pub shadow_softness: f32,
     /// As [`shadow_length`](Self::shadow_length), for the sun's shadows,
     /// which are crisp: longer for a lower sun.

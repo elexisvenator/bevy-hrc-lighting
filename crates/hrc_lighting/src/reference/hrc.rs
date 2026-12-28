@@ -59,6 +59,13 @@ pub struct Settings {
     /// [`HrcEngine`](crate::gpu::HrcEngine)). The total is the same either
     /// way; the CPU reference ignores this.
     pub directional: bool,
+    /// GPU only, and only with [`directional`](Self::directional): also keep
+    /// how far each quadrant's light spreads round where it comes from, in the
+    /// engine's spread texture, for shadows as soft as their lamps are wide.
+    /// The light and its directions are the same either way, but for
+    /// rounding. Without it, the engine runs other shaders, which do nothing
+    /// for it.
+    pub spread: bool,
 }
 
 impl Settings {
@@ -69,6 +76,12 @@ impl Settings {
             Some(range) => Cut::for_range(width, range),
             None => Cut::none(width),
         }
+    }
+
+    /// Whether the engine keeps how far light spreads: [`spread`](Self::spread)
+    /// counts only with [`directional`](Self::directional).
+    pub fn spreads(self) -> bool {
+        self.directional && self.spread
     }
 
     /// With a range, how close a lamp must be to light every cell it would
@@ -101,6 +114,7 @@ impl Default for Settings {
             near_field: true,
             range: None,
             directional: false,
+            spread: false,
         }
     }
 }
@@ -311,6 +325,7 @@ mod tests {
         near_field: false,
         range: None,
         directional: false,
+        spread: false,
     };
     const UNBLURRED_NEAR: Settings = Settings {
         near_field: true,

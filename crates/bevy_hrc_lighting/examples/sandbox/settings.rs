@@ -50,6 +50,8 @@ pub struct Settings {
     pub lean: bool,
     /// What people and furniture cast, with `shading`.
     pub shadows: Shadows,
+    /// Keep how far light spreads (`hrc::Settings::spread`).
+    pub spread: bool,
     /// Index into `CELL_SIZES`.
     pub cell_size: usize,
     /// Whether the grids follow the camera. Only set at the start.
@@ -93,6 +95,7 @@ impl From<&Options> for Settings {
             shading: options.shading,
             lean: options.lean,
             shadows: options.shadows,
+            spread: options.spread,
             cell_size: options.cell,
             follow: options.follow,
             pixels_per_cell: options.pixels_per_cell,
@@ -453,6 +456,18 @@ pub const SECTIONS: &[Section] = &[
                 shown: ALWAYS,
             },
             Setting {
+                name: "Light spread",
+                about: "Works out how wide lamps look from each spot, so low shadows are \
+                        soft from long lamps and sharp from small ones. Off, they're all \
+                        as soft, and the light is quicker to work out.",
+                keys: Keys::Next(KeyCode::Slash, "/"),
+                control: Control::Switch {
+                    get: |s| s.spread,
+                    set: |s, on| s.spread = on,
+                },
+                shown: ALWAYS,
+            },
+            Setting {
                 name: "Shadow length",
                 about: "How long lamps' low shadows are, for each unit of height of \
                         what casts them.",
@@ -482,7 +497,7 @@ pub const SECTIONS: &[Section] = &[
                     get: |s| s.shadows.softness,
                     set: |s, v| s.shadows.softness = v,
                 },
-                shown: |s| s.shadows.on,
+                shown: |s| s.shadows.on && !s.spread,
             },
             Setting {
                 name: "Sun shadow length",

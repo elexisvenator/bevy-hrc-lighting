@@ -73,8 +73,8 @@ impl Headless {
         self.map(&staging)
     }
 
-    /// A 2D `Rgba32Float` or `Rgba16Float` texture as `f32`s, row by row,
-    /// four per texel. The texture needs `COPY_SRC`.
+    /// A 2D `Rgba32Float`, `Rgba16Float` or `Rgba8Unorm` texture as `f32`s,
+    /// row by row, four per texel. The texture needs `COPY_SRC`.
     pub fn read_texture(&self, texture: &Texture) -> Vec<f32> {
         match texture.format() {
             wgpu::TextureFormat::Rgba32Float => self
@@ -90,6 +90,11 @@ impl Headless {
                 .0
                 .iter()
                 .map(|&b| half::f16::from_le_bytes(b).to_f32())
+                .collect(),
+            wgpu::TextureFormat::Rgba8Unorm => self
+                .read_texels(texture, 4)
+                .iter()
+                .map(|&b| f32::from(b) / 255.0)
                 .collect(),
             format => panic!("can't read back {format:?}"),
         }

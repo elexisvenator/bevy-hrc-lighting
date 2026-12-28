@@ -47,11 +47,14 @@ pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 ///                             no normal maps, shine or the rest (`X`)
 /// --no-lean                   shade with light from four fixed directions,
 ///                             not from where its lamps are (`E`)
+/// --no-spread                 don't keep how far light spreads (`/`), so
+///                             all lamps' shadows are as soft
 /// --no-shadows                people and furniture cast none (`9`)
 /// --shadow-length F           lamps' shadows' length over what casts them's
 ///                             height (1)
 /// --sun-shadow-length F       the same for the sun's (2)
-/// --shadow-softness F         how soft lamps' shadows are, 0 to 1 (0.2)
+/// --shadow-softness F         how soft lamps' shadows are, 0 to 1 (0.2),
+///                             with --no-spread
 /// --grime                     dirty the control desk
 /// --dirt-cover N              how much of a screen's glow dirt hides, 0 to 1
 /// --range METRES              how far light travels (16 units a metre)
@@ -94,6 +97,7 @@ pub struct Options {
     pub shading: bool,
     pub lean: bool,
     pub shadows: Shadows,
+    pub spread: bool,
     pub grime: bool,
     pub dirt_cover: f32,
     pub range: Option<f32>,
@@ -141,6 +145,7 @@ impl Options {
             shading: true,
             lean: true,
             shadows: Shadows::default(),
+            spread: true,
             grime: false,
             dirt_cover: 1.0,
             range: None,
@@ -217,6 +222,7 @@ impl Options {
                 "--no-fog" => options.fog = false,
                 "--no-shading" => options.shading = false,
                 "--no-lean" => options.lean = false,
+                "--no-spread" => options.spread = false,
                 "--no-shadows" => options.shadows.on = false,
                 "--shadow-length" => {
                     options.shadows.length = value().parse().expect("--shadow-length F");

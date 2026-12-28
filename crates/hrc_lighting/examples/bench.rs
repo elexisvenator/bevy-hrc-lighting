@@ -2,7 +2,7 @@
 //! printed next to the paper's. Run in release:
 //!
 //! ```text
-//! cargo run --release -p hrc_lighting --example bench -- [--scene NAME] [--range CELLS] [--sun DEGREES] [--directional] [--bounce] [SIZES...]
+//! cargo run --release -p hrc_lighting --example bench -- [--scene NAME] [--range CELLS] [--sun DEGREES] [--directional [--spread]] [--bounce] [SIZES...]
 //! cargo run --release -p hrc_lighting --example bench -- --screens [--rounds N] [--scene NAME] [--range CELLS]
 //! ```
 //!
@@ -15,7 +15,8 @@
 //! (`examples/scenes`) other than the occluder, such as `stress`; oblong
 //! grids crop it from the square one. `--directional` keeps each
 //! quadrant's light apart and writes the direction texture
-//! (`Settings::directional`). `--bounce` adds the bounce pass (`Bounce`).
+//! (`Settings::directional`), and `--spread` how far it spreads too
+//! (`Settings::spread`). `--bounce` adds the bounce pass (`Bounce`).
 //! `--view WxH` lights only that many cells in the middle
 //! (`HrcEngine::set_view`), and `--turns` the rest from one quadrant a
 //! frame.
@@ -288,6 +289,9 @@ fn main() {
             });
         } else if arg == "--directional" {
             settings.directional = true;
+        } else if arg == "--spread" {
+            settings.directional = true;
+            settings.spread = true;
         } else if arg == "--bounce" {
             bounce = Some(hrc_lighting::Bounce::default());
         } else if arg == "--view" {

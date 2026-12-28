@@ -64,6 +64,8 @@ Tests that need a GPU skip themselves without one.
 
 With `Settings::directional` the four quadrants are kept apart: the light from each 90° wedge in its own colour, and where in the wedge it comes from on average (its *tilt*). A lone lamp's direction is good to about 3°. Bounce light and surface shading both read it.
 
+`Settings::spread` also keeps how far round that direction each quadrant's light spreads: the average of the sine squared, merged through the cascade like the tilt. From it, a lamp of radius 6 cells looks 7 wide at any distance and one of 16 looks 17; the cascade blurs small ones, so one of 2 looks 4. In half floats a cone still takes 8 bytes: its light shares an exponent, which leaves room. It's a build of the shaders of its own, so without it nothing is worked out or stored for it.
+
 ### Bounce light
 
 A pass before the cascade turns last frame's light into this frame's emission, so each frame adds a bounce and the light settles over a few frames. Walls send back the light of the open cell beside each face, tinted by their albedo. Media such as smoke scatter part of what they absorb, so fog glows where light crosses it.
@@ -86,7 +88,7 @@ A prototype, off by default (`Shading::shadows`). Tables, crates and people don'
 
 - **Length** is a set multiple of how far what casts the shadow stands above what it falls on, however far the lamp is. So bigger things have bigger shadows, lower things catch part of one, and nothing falls on anything as high. Walls never take one: they stop the rays, and light in the grid is as it was.
 - **Many lamps:** each quadrant's light casts a shadow of its own and loses only its own light, so the cost doesn't grow with the lamps. Lamps on opposite sides make two faint shadows, and coloured lamps tinted ones. Lamps in the same quadrant make one, between them.
-- **Softness:** 16 rays a quadrant (4 a pixel at half resolution, averaged over 2×2) fan out over `shadow_softness`, so shadows are sharp where a thing stands and soft at the tip. The light doesn't record how wide its lamps are, so a strip light's are as sharp as a small lamp's. Carrying that spread through the cascade is the next step to try.
+- **Softness:** 16 rays a quadrant (4 a pixel at half resolution, averaged over 2×2) fan out over the light's width, so shadows are sharp where a thing stands and soft at the tip. With `Settings::spread` that's how wide the light looks from there: a strip light's shadows are soft, a small lamp's sharp, and those of light off walls next to nothing. Without, it's `shadow_softness` for every lamp.
 - **The sun** is taken out of the quadrants' light again and casts its own shadows, at full resolution, with their own length. They're crisp, and only looked for where the sun gets to.
 
 ### Wall-aware upscaling
@@ -109,7 +111,7 @@ HRC keeps nothing from frame to frame, so it has no ghosting, but whatever chang
 - **Lamps smaller than about 8 cells** alias a little as they move.
 - **Lamps in the same quadrant share a highlight,** in their mixed colour, seen from any one surface.
 - **Ambient occlusion only knows what's on screen,** apart from walls.
-- **Low things only cast shadows while they're on screen,** and lamps in the same quadrant share one.
+- **Low things only cast shadows while they're on screen,** and lamps in the same quadrant share one. With `Settings::spread` that's a wide, faint one, as if from one lamp as wide as they're apart, so in a corridor lined with lamps shadows are fainter than they should be.
 - **The edge of a sunbeam is as coarse as the grid's cells,** so a low thing's shadow can be crisper than the beam it's in.
 - **Where cells are wider than the walls,** the shade beside them can be out by part of a cell.
 - **Changing a grid's size or settings compiles shaders,** which can take seconds the first time on a machine. The driver's cache makes it about 30 ms after that.

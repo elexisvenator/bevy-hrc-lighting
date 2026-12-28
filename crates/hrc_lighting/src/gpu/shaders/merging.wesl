@@ -1,18 +1,16 @@
 // Merging one cone from the level above (equations 14 to 17): shared by the
 // merge pass and by the accumulate pass, which merges level 0 itself.
 //
-// Light is RGB, with its tilt in `.w` (when `TILTS`): its luminance times
-// the sine of the angle it comes from, above local +x. Tilts add up as
-// light does, so whatever a cone gathers, its tilt over its luminance is
-// the average sine: where in the cone its light comes from. It's an average
-// over the light itself, so it's as steady as the light is; working it out
-// from how the light changes from cell to cell is not, as far from a lamp
-// that is less than the noise.
+// Light is RGB with where it comes from (`light.wesl`), an average over the
+// light itself, so it's as steady as the light is; working it out from how
+// the light changes from cell to cell is not, as far from a lamp that is less
+// than the noise.
 //
 // Bindings: the pass's parameters, ray levels n and n + 1, cone level n + 1
 // and the cone table. Binding 1 is the pass's output.
 
-import package::cascade::{HALVED_LEVEL, LEVEL, Params, STOP, STOP_RAYS, TILTS, cone_slot, grid, inside, quadrant, ray_offset, ray_slot, table_slot};
+import package::cascade::{HALVED_LEVEL, LEVEL, Params, STOP, STOP_RAYS, cone_slot, grid, inside, quadrant, ray_offset, ray_slot, table_slot};
+import package::light::{Light, from_cone, from_ray, through};
 import package::march::{march, path};
 import package::interval::{Interval, empty};
 import package::quadrant::to_world;
@@ -48,39 +46,6 @@ fn ray(rays_level: u32, probe: vec2<i32>, k: u32) -> Interval {
     return load_interval(rays_up[slot]);
 }
 
-const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
-
-/// `light` from the direction `rise` cells along local +y for every 2ⁿ along
-/// +x.
-fn from_way(light: vec3<f32>, n: u32, rise: i32) -> vec4<f32> {
-    if !TILTS {
-        return vec4(light, 0.0);
-    }
-    let way = vec2(f32(1u << n), f32(rise));
-    return vec4(light, dot(light, LUMINANCE) * way.y / length(way));
-}
-
-/// `light` from the way ray `k` of level `n` points.
-fn from_ray(light: vec3<f32>, n: u32, k: u32) -> vec4<f32> {
-    return from_way(light, n, 2 * i32(k) - i32(1u << n));
-}
-
-/// `light` from the middle of cone `c` of level `n`.
-fn from_cone(light: vec3<f32>, n: u32, c: u32) -> vec4<f32> {
-    return from_way(light, n, 2 * i32(c) + 1 - i32(1u << n));
-}
-
-/// What `transmittance` lets through of `light`: its tilt is by luminance,
-/// so it dims as that does.
-fn through(transmittance: vec3<f32>, light: vec4<f32>) -> vec4<f32> {
-    let rgb = transmittance * light.rgb;
-    if !TILTS {
-        return vec4(rgb, 0.0);
-    }
-    let kept = dot(rgb, LUMINANCE) / max(dot(light.rgb, LUMINANCE), 1e-20);
-    return vec4(rgb, light.w * kept);
-}
-
 /// Whether level n + 1 is on every other row and level n isn't, so an odd row
 /// has to blend the rows beside it.
 fn halved_above(p: vec2<i32>) -> bool {
@@ -88,7 +53,7 @@ fn halved_above(p: vec2<i32>) -> bool {
 }
 
 /// What the edge rays of cone `c` of the stop level see, from `q`.
-fn stop_edges(q: vec2<i32>, c: u32) -> vec4<f32> {
+fn stop_edges(q: vec2<i32>, c: u32) -> Light {
     let n = LEVEL + 1u;
     return from_ray(ray(n, q, c).radiance.rgb, n, c)
         + from_ray(ray(n, q, c + 1u).radiance.rgb, n, c + 1u);
@@ -100,7 +65,7 @@ fn stop_edges(q: vec2<i32>, c: u32) -> vec4<f32> {
 /// reaches the output), plus, with a range, what the stop level's rays see;
 /// else the merged value. On a row level n + 1 leaves out, the rays and
 /// merged values are those beside it, blended.
-fn up(q: vec2<i32>, c: u32) -> vec4<f32> {
+fn up(q: vec2<i32>, c: u32) -> Light {
     let n = LEVEL + 1u;
     if !inside(q) {
         return from_cone(table[table_slot(quadrant(), n, c)].rgb, n, c);
@@ -112,7 +77,7 @@ fn up(q: vec2<i32>, c: u32) -> vec4<f32> {
             return from_cone(sky, n, c);
         }
         // The cone's arc times what its edge rays at the stop level see.
-        var edges: vec4<f32>;
+        var edges: Light;
         if halved_above(q) {
             let rows = beside(q);
             edges = rows.low_share * stop_edges(rows.low, c)
@@ -140,7 +105,7 @@ fn edge(p: vec2<i32>, along: u32, odd: bool) -> Interval {
 }
 
 /// A half-cone along ray `along`, whose edge `t` is `edge(p, along, odd)`.
-fn half_with(p: vec2<i32>, half: u32, along: u32, odd: bool, t: Interval) -> vec4<f32> {
+fn half_with(p: vec2<i32>, half: u32, along: u32, odd: bool, t: Interval) -> Light {
     let n = LEVEL;
     let arc = table[table_slot(quadrant(), n + 1u, half)].w;
     let near = from_ray(arc * t.radiance.rgb, n, along);
@@ -158,22 +123,22 @@ fn half_with(p: vec2<i32>, half: u32, along: u32, odd: bool, t: Interval) -> vec
     return (own + far) * 0.5;
 }
 
-fn half_cone(p: vec2<i32>, half: u32, along: u32, odd: bool) -> vec4<f32> {
+fn half_cone(p: vec2<i32>, half: u32, along: u32, odd: bool) -> Light {
     return half_with(p, half, along, odd, edge(p, along, odd));
 }
 
 /// `Rₙ(p, c)` for a probe inside the grid and not in column 0. Upper half
 /// (towards +y): cone 2c + 1 along ray c + 1. Lower: cone 2c along ray c.
 /// Only for levels whose next one up is on the same rows.
-fn merged(p: vec2<i32>, c: u32) -> vec4<f32> {
+fn merged(p: vec2<i32>, c: u32) -> Light {
     let odd = ((p.x >> LEVEL) & 1) == 1;
     return half_cone(p, 2u * c + 1u, c + 1u, odd) + half_cone(p, 2u * c, c, odd);
 }
 
 /// Cones 2j and 2j + 1 of probe `p`, which share the edge along ray 2j + 1.
 struct Pair {
-    low: vec4<f32>,
-    high: vec4<f32>,
+    low: Light,
+    high: Light,
 }
 
 /// Whether what `p` needs is all at its own place one level up, where only the

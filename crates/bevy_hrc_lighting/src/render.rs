@@ -840,6 +840,7 @@ fn composite(
                     weight,
                     Surfaces {
                         shares: gpu.settings.directional,
+                        spreads: gpu.settings.spreads(),
                         maps: maps.map(|map| map.is_some()),
                         occluded: occlusion.is_some(),
                         shadowed: shadows.is_some(),
@@ -1052,6 +1053,8 @@ fn encode_from_heights(
             (7, gpu.engine.direction_view()),
             (12, gpu.engine.tilt_view()),
             (15, sunlit_view(grid, gpu)),
+            // Ignored without it.
+            (17, gpu.engine.spread_view().unwrap_or(&gpu.output)),
         ];
         run(cast_shadows, &from, cast);
         run(soften, &[normals, (16, &*cast.default_view)], softened);
@@ -1074,10 +1077,12 @@ fn map_entry<'a>(
 }
 
 /// What a composite can shade pixels with: whether the grid's direction
-/// and tilt textures hold light's direction, which surface maps are there,
-/// and whether ambient occlusion and shadows are.
+/// and tilt textures hold light's direction, whether the spread texture holds
+/// how far it spreads, which surface maps are there, and whether ambient
+/// occlusion and shadows are.
 struct Surfaces {
     shares: bool,
+    spreads: bool,
     maps: [bool; 4],
     occluded: bool,
     shadowed: bool,
@@ -1175,6 +1180,9 @@ fn composite_uniform(
             flags |= 256;
             if grid.sun.is_some() {
                 flags |= 512;
+            }
+            if surfaces.spreads {
+                flags |= 1024;
             }
         }
     }

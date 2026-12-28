@@ -372,6 +372,7 @@ fn a_view_is_lit_the_same() {
     let settings = settings.map(|(range, directional)| Settings {
         range,
         directional,
+        spread: range.is_some(),
         ..Settings::default()
     });
     let mut views = 0;
@@ -395,7 +396,8 @@ fn a_view_is_lit_the_same() {
             let read = |engine: &HrcEngine| {
                 let parts = s.directional.then(|| {
                     let parts = gpu.read_directions(engine.direction_texture());
-                    (parts, gpu.read_texture(engine.tilt_texture()))
+                    let spreads = engine.spread_texture().map(|s| gpu.read_texture(s));
+                    (parts, gpu.read_texture(engine.tilt_texture()), spreads)
                 });
                 (gpu.read_texture(&output), parts)
             };
@@ -422,7 +424,10 @@ fn a_view_is_lit_the_same() {
                         assert_eq!(all[texel.clone()], some[texel.clone()], "{}", at());
                         if let (Some(a), Some(b)) = (&all_parts, &some_parts) {
                             assert_eq!(a.0[i], b.0[i], "parts of {}", at());
-                            assert_eq!(a.1[texel.clone()], b.1[texel], "tilts of {}", at());
+                            assert_eq!(a.1[texel.clone()], b.1[texel.clone()], "tilts of {}", at());
+                            if let (Some(a), Some(b)) = (&a.2, &b.2) {
+                                assert_eq!(a[texel.clone()], b[texel], "spread of {}", at());
+                            }
                         }
                     }
                 }
@@ -721,6 +726,158 @@ fn tilts_of_the_sky_and_sun() {
         let (_, way) = run(EdgeRing::dark(), Some(sun));
         let off = Vec2::from_angle(angle).angle_to(way).abs();
         assert!(off < 5e-3, "sun at {angle}: its light comes from {way}");
+    }
+}
+
+/// One lamp's light on a grid that keeps how far light spreads: its engine,
+/// after a frame.
+fn spread_from(gpu: &Headless, storage: Storage, scene: &Scene) -> HrcEngine {
+    let settings = Settings {
+        directional: true,
+        spread: true,
+        ..Settings::default()
+    };
+    let engine = HrcEngine::new(&gpu.device, scene.size(), settings, storage);
+    engine.set_edge(&gpu.queue, &EdgeRing::dark());
+    let output = output_texture(&gpu.device, scene.size(), storage);
+    let view = output.create_view(&Default::default());
+    let textures = SceneTextures::new(&gpu.device, &gpu.queue, scene, storage.scene_format());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    engine.encode(&mut encoder, &textures.inputs(), &view);
+    gpu.queue.submit([encoder.finish()]);
+    engine
+}
+
+/// The spread from the quadrant that a cell takes most of its light from, as a
+/// standard deviation in radians.
+fn spreads(gpu: &Headless, engine: &HrcEngine) -> Vec<f32> {
+    let wedges = gpu.read_directions(engine.direction_texture());
+    let tilts = gpu.read_texture(engine.tilt_texture());
+    let texture = engine.spread_texture().expect("spreads");
+    let spreads = gpu.read_texture(texture);
+    let luminance = |light: Vec3| light.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    (0..wedges.len())
+        .map(|i| {
+            let light = |q: usize| luminance(wedges[i][q]);
+            let q = (0..4)
+                .max_by(|&a, &b| light(a).total_cmp(&light(b)))
+                .expect("four quadrants");
+            let sine = tilts[i * 4 + q] / light(q).max(1e-9);
+            spreads[i * 4 + q] * std::f32::consts::FRAC_1_SQRT_2 / (1.0 - sine * sine).sqrt()
+        })
+        .collect()
+}
+
+/// Light spreads as wide as its lamp looks: from a disc of radius `r` at a
+/// distance `d`, evenly over ±asin(r / d). The cascade blurs that by a cell or
+/// two at the lamp, however far it is.
+#[test]
+fn light_spreads_as_wide_as_its_lamp() {
+    let Some(gpu) = gpu() else { return };
+    for (storage, radii) in [
+        (Storage::F32, &[6.0][..]),
+        (gpu.storage, &[2.0, 6.0, 16.0f32][..]),
+    ] {
+        for &radius in radii {
+            let lamp = Vec2::new(100.0, 120.0);
+            let mut scene = Scene::with_size(UVec2::splat(256));
+            scene.fill_circle(lamp, radius, Material::lamp(Vec3::new(4.0, 3.0, 2.0)));
+            let engine = spread_from(&gpu, storage, &scene);
+            let found = spreads(&gpu, &engine);
+            let mut rows = std::collections::BTreeMap::<i32, Vec<f32>>::new();
+            for y in (4..252).step_by(5) {
+                for x in (4..252).step_by(5) {
+                    let to_lamp = lamp - Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let distance = to_lamp.length();
+                    let half = (radius / distance.max(radius)).asin();
+                    // Wholly in one quadrant.
+                    let off = to_lamp
+                        .abs()
+                        .min_element()
+                        .atan2(to_lamp.abs().max_element());
+                    if distance < 3.0 * radius || off + half > 0.7 {
+                        continue;
+                    }
+                    // In cells at the lamp: the radius it seems to have.
+                    let seems = found[y * 256 + x] * 3.0f32.sqrt() * distance;
+                    rows.entry(distance as i32 / 30 * 30)
+                        .or_default()
+                        .push(seems);
+                }
+            }
+            for (distance, mut seen) in rows {
+                seen.sort_by(f32::total_cmp);
+                let at = |share: f32| seen[((seen.len() - 1) as f32 * share) as usize];
+                let (low, middle, high) = (at(0.05), at(0.5), at(0.95));
+                println!(
+                    "{storage:?} radius {radius} from {distance}: {low:.1} {middle:.1} {high:.1}"
+                );
+                assert!(
+                    low > radius && high < radius + 2.6,
+                    "{storage:?}: a lamp {radius} in radius seems {low} to {high}, {distance} off"
+                );
+            }
+        }
+    }
+}
+
+/// Keeping how far light spreads changes neither the light nor its directions:
+/// but for rounding in full floats, and packed, it's as close to those as half floats
+/// are without it.
+#[test]
+fn spread_leaves_the_light_alone() {
+    let Some(gpu) = gpu() else { return };
+    // Smoke, a building with an edge ring, and an oblong grid: every way light
+    // is merged, in a third of the time all the scenes take.
+    for (name, scene, ring) in examples().into_iter().skip(3).step_by(3).take(3) {
+        let lights = [
+            (Storage::F32, false),
+            (Storage::F32, true),
+            (gpu.storage, false),
+            (gpu.storage, true),
+        ];
+        let lights = lights.map(|(storage, spread)| {
+            let settings = Settings {
+                directional: true,
+                spread,
+                ..Settings::default()
+            };
+            let engine = HrcEngine::new(&gpu.device, scene.size(), settings, storage);
+            engine.set_edge(&gpu.queue, &ring);
+            let format = storage.scene_format();
+            let textures = SceneTextures::new(&gpu.device, &gpu.queue, &scene, format);
+            let output = output_texture(&gpu.device, scene.size(), storage);
+            let view = output.create_view(&Default::default());
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            engine.encode(&mut encoder, &textures.inputs(), &view);
+            gpu.queue.submit([encoder.finish()]);
+            assert_eq!(engine.spread_texture().is_some(), spread);
+            (
+                gpu.read_texture(&output),
+                gpu.read_texture(engine.tilt_texture()),
+            )
+        });
+        let [plain, spread, half, packed] = &lights;
+        // The furthest apart any cell is, over its brightest channel.
+        let apart = |a: &[f32], b: &[f32], values: usize| {
+            let cells = a.chunks(4).zip(b.chunks(4)).zip(plain.0.chunks(4));
+            cells
+                .map(|((a, b), light)| {
+                    let most = light[0].max(light[1]).max(light[2]).max(1e-3);
+                    let off = (0..values).map(|i| (a[i] - b[i]).abs() / most);
+                    off.fold(0.0, f32::max)
+                })
+                .fold(0.0, f32::max)
+        };
+        let [full, half, packed] =
+            [spread, half, packed].map(|l| [apart(&plain.0, &l.0, 3), apart(&plain.1, &l.1, 4)]);
+        println!("{name}: full floats {full:?}, half {half:?}, packed {packed:?}");
+        assert!(full[0] < 1e-5, "{name}: {full:?}");
+        // Tilts from opposite ways cancel, which leaves more of the rounding.
+        assert!(full[1] < 2e-4, "{name}: {full:?}");
+        for (half, packed) in half.into_iter().zip(packed) {
+            assert!(packed < half + 1e-3, "{name}: {packed}, not {half}");
+        }
     }
 }
 
