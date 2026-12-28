@@ -80,6 +80,15 @@ The plugin's composite pass can shade each pixel by maps that the scene draws as
 
 Horizon-based and screen-space, at half resolution. Heights come from the normal maps and from the grid's walls, so crates and walls shade the floor beside them. A wall's edge is where its cells are half covered, so the shade starts where the wall is drawn rather than at the edge of its cell.
 
+### Shadows of low things
+
+A prototype, off by default (`Shading::shadows`). Tables, crates and people don't reach the ceiling, so they stay out of the grid and block none of its light. Their shadows are found in the composite instead, from the same height map as ambient occlusion: from each pixel a line climbs towards the light, and whatever stands above it is in the way.
+
+- **Length** is a set multiple of how far what casts the shadow stands above what it falls on, however far the lamp is. So bigger things have bigger shadows, lower things catch part of one, and nothing falls on anything as high. Walls never take one: they stop the rays, and light in the grid is as it was.
+- **Many lamps:** each quadrant's light casts a shadow of its own and loses only its own light, so the cost doesn't grow with the lamps. Lamps on opposite sides make two faint shadows, and coloured lamps tinted ones. Lamps in the same quadrant make one, between them.
+- **Softness:** 16 rays a quadrant (4 a pixel at half resolution, averaged over 2×2) fan out over `shadow_softness`, so shadows are sharp where a thing stands and soft at the tip. The light doesn't record how wide its lamps are, so a strip light's are as sharp as a small lamp's. Carrying that spread through the cascade is the next step to try.
+- **The sun** is taken out of the quadrants' light again and casts its own shadows, at full resolution, with their own length. They're crisp, and only looked for where the sun gets to.
+
 ### Wall-aware upscaling
 
 The grid is coarser than the screen. A pixel blends the four nearest cells, less those behind a wall, so light doesn't leak through thin walls. Pixels in a wall take the light of the open cells beside it, fading to dark deeper in.
@@ -100,6 +109,8 @@ HRC keeps nothing from frame to frame, so it has no ghosting, but whatever chang
 - **Lamps smaller than about 8 cells** alias a little as they move.
 - **Lamps in the same quadrant share a highlight,** in their mixed colour, seen from any one surface.
 - **Ambient occlusion only knows what's on screen,** apart from walls.
+- **Low things only cast shadows while they're on screen,** and lamps in the same quadrant share one.
+- **The edge of a sunbeam is as coarse as the grid's cells,** so a low thing's shadow can be crisper than the beam it's in.
 - **Where cells are wider than the walls,** the shade beside them can be out by part of a cell.
 - **Changing a grid's size or settings compiles shaders,** which can take seconds the first time on a machine. The driver's cache makes it about 30 ms after that.
 - **No WebGL,** which has no compute shaders.

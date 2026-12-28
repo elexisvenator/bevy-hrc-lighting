@@ -20,10 +20,20 @@
 // `occlude` gathers it, each pixel of a 4×4 block looking in different
 // directions, and `soften` averages the blocks, which `fragment` smooths up
 // to full resolution.
+//
+// Things that don't reach the ceiling (tables, crates, people) aren't in the
+// grid, so they block none of its light. They cast short shadows here
+// instead: from each pixel, a line climbs towards the light, and whatever in
+// the height map stands above it is in the way. A shadow is so as long as
+// what casts it is high above what it falls on, and nothing falls on
+// anything as high. Each quadrant's light casts one of its own, taking only
+// that quadrant's light, in two passes like ambient occlusion's
+// (`cast_shadows`, `soften_shadows`). The sun's is crisp, so `fragment` casts
+// it, at full resolution.
 
 import package::wedges::unpack_light;
 
-/// The pass's constants. 208 bytes; the CPU side writes the same layout.
+/// The pass's constants. 256 bytes; the CPU side writes the same layout.
 struct Composite {
     /// Clip space to grid cells: x right, y down, cell (0, 0) at the top
     /// left, one unit per cell.
@@ -71,6 +81,14 @@ struct Composite {
     /// Shading: dirt's colour, and how much of a surface's own glow it
     /// hides.
     dirt: vec4<f32>,
+    /// Shadows of what stands in the height map: how much of the light they
+    /// take, their length per unit of height by lamps and by the sun, and how
+    /// soft lamps' are (`Shading::shadow_softness`).
+    shadow: vec4<f32>,
+    /// The sun's fluence in full sun, `.rgb`.
+    sun_light: vec4<f32>,
+    /// Towards the sun, in the grid's frame: `.xy`.
+    sun_toward: vec4<f32>,
 }
 
 /// Shade each pixel by what it's made of.
@@ -89,6 +107,10 @@ const EMISSIVE: u32 = 32u;
 const OCCLUDED: u32 = 64u;
 /// Some of the light has bounced off walls.
 const BOUNCED: u32 = 128u;
+/// `shadow_map` holds shadows of what stands in the height map.
+const SHADOWED: u32 = 256u;
+/// `sunlit_map` holds how much of the sun each cell sees.
+const SUNLIT: u32 = 512u;
 
 const LIT: u32 = 0u;
 const LIGHT: u32 = 1u;
@@ -143,8 +165,17 @@ const WALL: f32 = 1000.0;
 /// `soften`'s in `fragment`, there any texture without `OCCLUDED`.
 @group(0) @binding(13) var occlusion_map: texture_2d<f32>;
 /// How high what might hide some sky stands, in pixels, on average over each
-/// 2×2 of the viewport's pixels: `heights`' output, for `occlude`.
+/// 2×2 of the viewport's pixels (`.r`), and the same leaving out walls, or
+/// `IN_WALL` in them (`.g`): `heights`' output, for `occlude` and
+/// `cast_shadows`.
 @group(0) @binding(14) var height_map: texture_2d<f32>;
+/// Each cell's visibility of the sun in `.a`, with `SUNLIT`.
+@group(0) @binding(15) var sunlit_map: texture_2d<f32>;
+/// How much of each quadrant's light, the sun's aside, gets past what stands
+/// in the height map, at half the viewport's resolution: `cast_shadows`'
+/// output in `soften_shadows`, and `soften_shadows`' in `fragment`, there any
+/// texture without `SHADOWED`.
+@group(0) @binding(16) var shadow_map: texture_2d<f32>;
 
 /// Each quadrant's share of the light at the pixel, a column each, by
 /// channel, as `upscaled` last blended them.
@@ -158,6 +189,11 @@ var<private> upscaled_blurs: vec4<f32>;
 /// How much each of the four cells round the pixel blocks: `blocks_round`,
 /// as `upscaled` read them.
 var<private> upscaled_blocks: vec4<f32>;
+/// The light from each quadrant and its tilts, the sun's too, and how much of
+/// the sun is seen, blended as `upscaled_shares` are.
+var<private> upscaled_wedges: mat4x3<f32>;
+var<private> upscaled_tilts: vec4<f32>;
+var<private> upscaled_sun: f32;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -205,7 +241,7 @@ fn bilinear(f: vec2<f32>) -> vec4<f32> {
 }
 
 fn tilts_at(cell: vec2<i32>) -> vec4<f32> {
-    if params.lean <= 0.0 {
+    if params.lean <= 0.0 && !has(SHADOWED) {
         return vec4(0.0);
     }
     return textureLoad(tilt_map, clamp_cell(cell), 0);
@@ -217,9 +253,19 @@ fn wedges_at(cell: vec2<i32>) -> mat4x3<f32> {
     return mat4x3(unpack_light(w.x), unpack_light(w.y), unpack_light(w.z), unpack_light(w.w));
 }
 
+/// How much of the sun a cell sees, 0 to 1.
+fn sunlit_at(cell: vec2<i32>) -> f32 {
+    if !has(SUNLIT) {
+        return 0.0;
+    }
+    return textureLoad(sunlit_map, clamp_cell(cell), 0).a;
+}
+
 /// Sets `upscaled_shares` and `upscaled_sines` from the light from each
 /// quadrant and its tilts: an even split of a channel with no light.
 fn set_upscaled(wedges: mat4x3<f32>, tilts: vec4<f32>) {
+    upscaled_wedges = wedges;
+    upscaled_tilts = tilts;
     let all = wedges[0] + wedges[1] + wedges[2] + wedges[3];
     let lit = all > vec3(1e-7);
     let scale = select(vec3(0.0), 1.0 / max(all, vec3(1e-7)), lit);
@@ -269,6 +315,7 @@ fn upscaled(g: vec2<f32>, shares: bool) -> vec3<f32> {
     if params.upscale == NEAREST {
         if shares {
             set_upscaled(wedges_at(own), tilts_at(own));
+            upscaled_sun = sunlit_at(own);
         }
         upscaled_blocks = blocks_round(base);
         return light_at(own).rgb;
@@ -299,8 +346,11 @@ fn upscaled(g: vec2<f32>, shares: bool) -> vec3<f32> {
                 w.x * tilts_at(base) + w.y * tilts_at(base + vec2(1, 0))
                     + w.z * tilts_at(base + vec2(0, 1)) + w.w * tilts_at(base + vec2(1, 1)),
             );
+            upscaled_sun = w.x * sunlit_at(base) + w.y * sunlit_at(base + vec2(1, 0))
+                + w.z * sunlit_at(base + vec2(0, 1)) + w.w * sunlit_at(base + vec2(1, 1));
         } else {
             set_upscaled(wedges_at(own), tilts_at(own));
+            upscaled_sun = sunlit_at(own);
         }
     }
     // Fading out where the four samples are all walls or blocked: floor
@@ -452,6 +502,33 @@ const AO_RINGS: i32 = 4;
 /// before one hardly counts in smoothing the other: so a crate's top and
 /// the floor beside it keep to themselves.
 const AO_SAME_HEIGHT: f32 = 0.1;
+/// `height_map`'s height without walls where there is one.
+const IN_WALL: f32 = -1.0;
+/// Shadow rays a pixel casts towards each quadrant's light, which
+/// `soften_shadows` makes 16 of, and samples along each. Fewer rays averaged
+/// over more pixels blurred shadows where they meet what casts them, and all
+/// but lost those of low things.
+const SHADOW_RAYS: i32 = 4;
+const SHADOW_STEPS: i32 = 8;
+/// How far something must stand above a shadow ray to be in the way, as a
+/// share of a normal map's height of 1: maps hold heights to 1/255, and
+/// surfaces aren't to shade themselves by rounding.
+const SHADOW_BIAS: f32 = 0.02;
+/// As `AO_SAME_HEIGHT` for shadows, as a share of a normal map's height of 1.
+const SHADOW_SAME_HEIGHT: f32 = 0.08;
+/// Shadows of light evenly from all across a quadrant: as `shadow_softness`,
+/// about how far its light is from the quadrant's middle, in radians.
+const ROUND_SOFTNESS: f32 = 0.6;
+/// How much of the light a quadrant needs to cast a shadow worth looking for,
+/// fading in from the first to the second.
+const FAINT_SHADOW: vec2<f32> = vec2(0.02, 0.05);
+/// The sun's shadows: rays across its disc, most samples along each, pixels
+/// between samples if that's enough of them, and the disc's half width, as a
+/// slope.
+const SUN_RAYS: i32 = 3;
+const SUN_STEPS: i32 = 32;
+const SUN_STRIDE: f32 = 1.5;
+const SUN_WIDTH: f32 = 0.02;
 
 fn has(flag: u32) -> bool {
     return (params.surfaces & flag) != 0u;
@@ -491,8 +568,10 @@ fn curve_blur(uv: vec2<f32>, n: vec3<f32>) -> f32 {
     return min(CURVE_BLUR * 0.5 * turn, MOST_CURVE_BLUR);
 }
 
+const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
+
 fn luminance(c: vec3<f32>) -> f32 {
-    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return dot(c, LUMINANCE);
 }
 
 /// How much of the cells that block `blocks` is wall: what a wall covers, or
@@ -554,12 +633,17 @@ fn heights(in: Varyings) -> @location(0) vec4<f32> {
     let g = grid_at(uv);
     // Walls once, in the middle: they're as soft as the four would make them.
     let middle = g + 0.5 * cells;
-    let wall = wall_at(middle, blocks_round(round_from(middle)));
-    let sum = max(raised_at(uv), wall)
-        + max(raised_at(uv + vec2(pixel.x, 0.0)), wall)
-        + max(raised_at(uv + vec2(0.0, pixel.y)), wall)
-        + max(raised_at(uv + pixel), wall);
-    return vec4(sum / 4.0, 0.0, 0.0, 1.0);
+    let blocks = blocks_round(round_from(middle));
+    let wall = wall_at(middle, blocks);
+    let raised = vec4(
+        raised_at(uv),
+        raised_at(uv + vec2(pixel.x, 0.0)),
+        raised_at(uv + vec2(0.0, pixel.y)),
+        raised_at(uv + pixel),
+    );
+    let with_walls = dot(max(raised, vec4(wall)), vec4(0.25));
+    let alone = select(dot(raised, vec4(0.25)), IN_WALL, solid_at(middle, blocks) > 0.5);
+    return vec4(with_walls, alone, 0.0, 1.0);
 }
 
 /// Ambient occlusion for every other pixel each way: how much of the sky
@@ -673,6 +757,236 @@ fn ambient(uv: vec2<f32>, g: vec2<f32>, raised: f32) -> f32 {
     return 1.0 - params.shade2.x * dot(hidden, weights) / dot(weights, vec4(1.0));
 }
 
+/// Each quadrant's share of the sun's direct light: how squarely it faces the
+/// sun (`resolve.wesl`).
+fn sun_shares() -> vec4<f32> {
+    let toward = params.sun_toward.xy;
+    let facing = max(vec4(toward, -toward), vec4(0.0));
+    return facing / max(facing.x + facing.y + facing.z + facing.w, 1e-6);
+}
+
+/// The sun's direct light at the pixel, as `upscaled` last blended it.
+fn sun_here() -> vec3<f32> {
+    return params.sun_light.rgb * upscaled_sun;
+}
+
+/// The unit vector across the viewport's pixels that points along `way` across
+/// the grid: the same, unless the camera is turned.
+fn pixel_way(way: vec2<f32>) -> vec2<f32> {
+    let right = params.grid_from_clip[0].xy / params.viewport.z;
+    let down = -params.grid_from_clip[1].xy / params.viewport.w;
+    // The inverse of (right, down), but for its scale.
+    let across = vec2(down.y * way.x - down.x * way.y, right.x * way.y - right.y * way.x);
+    return normalize(across * sign(right.x * down.y - right.y * down.x));
+}
+
+/// How much `there`, a height in pixels, is in the way of a ray at `ray`.
+fn blocks_ray(there: f32, ray: f32) -> f32 {
+    let bias = SHADOW_BIAS * params.shade.z;
+    return saturate((there - ray) / bias - 1.0);
+}
+
+/// How much of each quadrant's light gets to every other pixel each way past
+/// what stands in the height map. A few rays a quadrant, towards where its
+/// light comes from, climbing as steeply as makes shadows `params.shadow.y`
+/// times as long as what casts them is high. Each ray of each pixel of a 2×2
+/// block turns and tilts by a different amount, up to how wide the light is
+/// taken to be, so shadows are soft where they're far from what casts them.
+/// The sun's light is left out.
+@fragment
+fn cast_shadows(in: Varyings) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(in.position.xy);
+    let uv = (vec2<f32>(pixel) * 2.0 + 0.5) / params.viewport.zw;
+    let g = grid_at(uv);
+    let here = raised_at(uv);
+    let most = params.shade.z;
+    if here >= most || textureLoad(height_map, pixel, 0).g < 0.0
+        || any(g < vec2(0.0)) || any(g >= vec2<f32>(params.size)) {
+        return vec4(1.0);
+    }
+    upscaled(g, true);
+    let sun = luminance(sun_here()) * sun_shares();
+    let toward = params.sun_toward.xy;
+    let sun_sines = vec4(toward.y, -toward.x, -toward.y, toward.x);
+    let light = max(LUMINANCE * upscaled_wedges - sun, vec4(0.0));
+    let sines = clamp(
+        (upscaled_tilts - sun * sun_sines) / max(light, vec4(1e-7)),
+        vec4(-0.7071),
+        vec4(0.7071),
+    );
+    let all = light.x + light.y + light.z + light.w + luminance(sun_here());
+    let brightest = max(max(light.x, light.y), max(light.z, light.w));
+    let size = vec2<i32>(textureDimensions(height_map));
+    let block = pixel & vec2(1);
+    var passes = vec4(1.0);
+    for (var q = 0; q < 4; q++) {
+        let share = light[q] / max(all, 1e-7);
+        if share <= FAINT_SHADOW.x {
+            continue;
+        }
+        // Light bounced off walls comes from all over, as for highlights
+        // (`set_upscaled`).
+        var softness = params.shadow.w;
+        if has(BOUNCED) {
+            let round = (1.0 - smoothstep(0.05, 0.2, light[q] / max(brightest, 1e-7)))
+                * (1.0 - smoothstep(0.2, 0.5, abs(sines[q])));
+            softness = mix(softness, max(softness, ROUND_SOFTNESS), round);
+        }
+        let middle = asin(sines[q]);
+        let length = params.shadow.y;
+        var hidden = 0.0;
+        for (var r = 0; r < SHADOW_RAYS; r++) {
+            // How far this ray is across the light, up it, and into its steps.
+            let k = block.x + 2 * block.y + 4 * r;
+            let across = (f32(k) + 0.5) / 8.0 - 1.0;
+            let up = (f32((k * 5) & 15) + 0.5) / 8.0 - 1.0;
+            let start = (f32((k * 11) & 15) + 0.5) / 16.0;
+            let angle = middle + across * softness;
+            // From the quadrant's middle towards the next one's.
+            var way = vec2(cos(angle), sin(angle));
+            if (q & 1) == 1 {
+                way = vec2(-way.y, way.x);
+            }
+            if q >= 2 {
+                way = -way;
+            }
+            way = pixel_way(way);
+            // Turning a ray up by an angle makes its shadow shorter by this,
+            // for small angles, as a share.
+            let steeper = clamp(up * softness * (length + 1.0 / length), -0.6, 0.6);
+            let along = length * (1.0 + steeper);
+            let reach = (most - here) * along;
+            var ray = 0.0;
+            for (var i = 0; i < SHADOW_STEPS; i++) {
+                let far = reach * (f32(i) + start) / f32(SHADOW_STEPS);
+                let at = pixel + vec2<i32>(floor(way * far * 0.5 + 0.25));
+                if any(at < vec2(0)) || any(at >= size) {
+                    break;
+                }
+                let there = textureLoad(height_map, at, 0).g;
+                if there < 0.0 {
+                    // Past a wall is another room.
+                    break;
+                }
+                ray = max(ray, blocks_ray(there, here + far / along));
+                if ray >= 1.0 {
+                    break;
+                }
+            }
+            hidden += ray / f32(SHADOW_RAYS);
+        }
+        passes[q] = 1.0 - hidden * smoothstep(FAINT_SHADOW.x, FAINT_SHADOW.y, share);
+    }
+    return passes;
+}
+
+/// `shadow_map` at `pixel`, or the nearest it has.
+fn shadow_at(pixel: vec2<i32>) -> vec4<f32> {
+    let last = vec2<i32>(textureDimensions(shadow_map)) - 1;
+    return textureLoad(shadow_map, clamp(pixel, vec2(0), last), 0);
+}
+
+/// How much a shadow found at height `there` counts at height `here`, never
+/// quite nothing.
+fn same_shadow(there: f32, here: f32) -> f32 {
+    let apart = (there - here) / (SHADOW_SAME_HEIGHT * params.shade.z);
+    return exp(-apart * apart) + 1e-4;
+}
+
+/// Averages `cast_shadows`' 2×2 pixels round each, whatever their place in its
+/// blocks, so its pattern goes.
+@fragment
+fn soften_shadows(in: Varyings) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(in.position.xy);
+    let here = raised_at((vec2<f32>(pixel) * 2.0 + 1.5) / params.viewport.zw);
+    var passes = vec4(0.0);
+    var weights = 0.0;
+    for (var y = 0; y < 2; y++) {
+        for (var x = 0; x < 2; x++) {
+            let at = pixel + vec2(x, y);
+            let there = raised_at((vec2<f32>(at) * 2.0 + 0.5) / params.viewport.zw);
+            let weight = same_shadow(there, here);
+            passes += shadow_at(at) * weight;
+            weights += weight;
+        }
+    }
+    return passes / weights;
+}
+
+/// How much of the sun gets to the pixel at `uv`, `raised` pixels high, past
+/// what stands in the normal map: a few rays across its disc, spreading out
+/// from a pixel's width.
+fn sun_passes(uv: vec2<f32>, raised: f32) -> f32 {
+    let along = params.shadow.z;
+    let reach = (params.shade.z - raised) * along;
+    if reach <= 0.0 {
+        return 1.0;
+    }
+    let way = pixel_way(params.sun_toward.xy);
+    let side = vec2(-way.y, way.x);
+    let steps = clamp(i32(ceil(reach / SUN_STRIDE)), 1, SUN_STEPS);
+    let stride = reach / f32(steps);
+    var hidden = 0.0;
+    for (var r = 0; r < SUN_RAYS; r++) {
+        let across = (f32(r) + 0.5) * 2.0 / f32(SUN_RAYS) - 1.0;
+        var ray = 0.0;
+        for (var i = 1; i <= steps; i++) {
+            let far = stride * f32(i);
+            let offset = way * far + side * across * (0.5 + SUN_WIDTH * far);
+            let at = uv + offset / params.viewport.zw;
+            if any(at < vec2(0.0)) || any(at >= vec2(1.0)) {
+                break;
+            }
+            ray = max(ray, blocks_ray(raised_at(at), raised + far / along));
+            if ray >= 1.0 {
+                break;
+            }
+        }
+        hidden += ray;
+    }
+    return 1.0 - hidden / f32(SUN_RAYS);
+}
+
+/// Takes from `upscaled_shares` what's in the shadow, at the pixel, of what
+/// stands in the height map: of each quadrant's light its own part, and of the
+/// sun's its own.
+fn take_shadows(uv: vec2<f32>, g: vec2<f32>, raised: f32) {
+    // Walls stand higher than anything that casts these.
+    let wide = min(2.0 * params.shade2.z, 1.0);
+    let wall = saturate((solid_at(g, upscaled_blocks) - 0.5) / wide + 0.5);
+    let strength = params.shadow.x * (1.0 - wall);
+    if strength <= 0.0 {
+        return;
+    }
+    // Bilinear between `soften_shadows`' pixels at this height: pixel `p` is
+    // for the view's `2p + 1`.
+    let at = (floor(uv * params.viewport.zw) - 1.0) / 2.0;
+    let base = vec2<i32>(floor(at));
+    let first = (vec2<f32>(base) * 2.0 + 1.5) / params.viewport.zw;
+    let next = 2.0 / params.viewport.zw;
+    let weights = bilinear(at - vec2<f32>(base)) * vec4(
+        same_shadow(raised_at(first), raised),
+        same_shadow(raised_at(first + vec2(next.x, 0.0)), raised),
+        same_shadow(raised_at(first + vec2(0.0, next.y)), raised),
+        same_shadow(raised_at(first + next), raised),
+    );
+    let passes = (weights.x * shadow_at(base) + weights.y * shadow_at(base + vec2(1, 0))
+        + weights.z * shadow_at(base + vec2(0, 1)) + weights.w * shadow_at(base + vec2(1, 1)))
+        / dot(weights, vec4(1.0));
+    var sun_hidden = vec3(0.0);
+    if upscaled_sun > 0.0 {
+        sun_hidden = sun_here() * (1.0 - sun_passes(uv, raised));
+    }
+    let sun = sun_here();
+    let shares = sun_shares();
+    for (var q = 0; q < 4; q++) {
+        let all = upscaled_wedges[q];
+        let lamps = max(all - sun * shares[q], vec3(0.0));
+        let hidden = lamps * (1.0 - passes[q]) + sun_hidden * shares[q];
+        upscaled_shares[q] *= 1.0 - strength * saturate(hidden / max(all, vec3(1e-7)));
+    }
+}
+
 /// What a pixel's surface is made of, from its colour and the maps.
 struct Surface {
     albedo: vec3<f32>,
@@ -758,7 +1072,12 @@ fn shade(s: Surface, light: vec3<f32>) -> vec3<f32> {
         let a = sqrt(a2);
         let k = (1.0 - hz * hz) / a2 + hz * hz;
         let vis = 0.5 / (lz + lz * (1.0 - a) + a);
-        return light * (matte + shine * vis / (a2 * k * k));
+        var left = vec3(1.0);
+        if has(SHADOWED) {
+            left = upscaled_shares[0] + upscaled_shares[1] + upscaled_shares[2]
+                + upscaled_shares[3];
+        }
+        return light * left * (matte + shine * vis / (a2 * k * k));
     }
     let n = s.n;
     let nv = max(n.z, 1e-4);
@@ -855,7 +1174,10 @@ fn lit(colour: vec3<f32>, uv: vec2<f32>, g: vec2<f32>, inside: bool) -> vec3<f32
             let even = vec3(0.25);
             upscaled_shares = mat4x3(even, even, even, even);
             if inside {
-                light = upscaled(g, has(SHARES) && !even_handed(s));
+                light = upscaled(g, has(SHARES) && (has(SHADOWED) || !even_handed(s)));
+                if has(SHADOWED) {
+                    take_shadows(uv, g, s.raised);
+                }
             } else {
                 upscaled_blocks = blocks_round(round_from(g));
             }

@@ -14,6 +14,7 @@ use crate::kinds::{self, Kind};
 use crate::options::{CELL_SIZES, Options};
 use crate::scenes::SceneChoice;
 use crate::sky::Sky;
+use crate::swatches::Shadows;
 
 /// Everything that can be changed while it runs.
 #[derive(Resource, Clone, PartialEq)]
@@ -47,6 +48,8 @@ pub struct Settings {
     /// Whether light is shaded as coming from where its lamps are, rather
     /// than from its wedge's middle.
     pub lean: bool,
+    /// What people and furniture cast, with `shading`.
+    pub shadows: Shadows,
     /// Index into `CELL_SIZES`.
     pub cell_size: usize,
     /// Whether the grids follow the camera. Only set at the start.
@@ -89,6 +92,7 @@ impl From<&Options> for Settings {
             exposure: 1.0,
             shading: options.shading,
             lean: options.lean,
+            shadows: options.shadows,
             cell_size: options.cell,
             follow: options.follow,
             pixels_per_cell: options.pixels_per_cell,
@@ -171,9 +175,10 @@ pub fn setting(section: usize, index: usize) -> &'static Setting {
     &SECTIONS[section].settings[index]
 }
 
-const SCENES: [SceneChoice; 4] = [
+const SCENES: [SceneChoice; 5] = [
     SceneChoice::Gallery,
     SceneChoice::Materials,
+    SceneChoice::Shadows,
     SceneChoice::Demo,
     SceneChoice::U,
 ];
@@ -214,15 +219,26 @@ pub const SECTIONS: &[Section] = &[
                 name: "Scene",
                 about: "Feature gallery: nine rooms, each showing one thing the light \
                         does. Materials: bounce light, fog, normal maps, metal \
-                        and more. Two rooms: a plain floor to paint on. Open space: a \
+                        and more. People and furniture: rooms where they cast shadows. \
+                        Two rooms: a plain floor to paint on. Open space: a \
                         hull with windows. Changing scene clears what you've painted.",
                 keys: Keys::Next(KeyCode::KeyT, "T"),
                 control: Control::Choice {
-                    names: &["Feature gallery", "Materials", "Two rooms", "Open space"],
+                    names: &[
+                        "Feature gallery",
+                        "Materials",
+                        "People and furniture",
+                        "Two rooms",
+                        "Open space",
+                    ],
                     get: |s| place(&SCENES, &s.scene),
                     set: |s, i| {
+                        let before = s.scene.view();
                         s.scene = SCENES[i];
                         s.sky = s.scene.sky();
+                        if s.scene.view() != before {
+                            s.cell_size = s.scene.view().cell;
+                        }
                     },
                 },
                 shown: ALWAYS,
@@ -423,6 +439,65 @@ pub const SECTIONS: &[Section] = &[
                     set: |s, on| s.lean = on,
                 },
                 shown: ALWAYS,
+            },
+            Setting {
+                name: "Low shadows",
+                about: "Tables, crates and people cast short shadows on the floor and \
+                        on anything lower, but not on walls. Taller things cast longer \
+                        ones. Needs surface detail.",
+                keys: Keys::Next(KeyCode::Digit9, "9"),
+                control: Control::Switch {
+                    get: |s| s.shadows.on,
+                    set: |s, on| s.shadows.on = on,
+                },
+                shown: ALWAYS,
+            },
+            Setting {
+                name: "Shadow length",
+                about: "How long lamps' low shadows are, for each unit of height of \
+                        what casts them.",
+                keys: Keys::None,
+                control: Control::Slider {
+                    min: 0.1,
+                    max: 4.0,
+                    step: 0.1,
+                    decimals: 1,
+                    wraps: false,
+                    get: |s| s.shadows.length,
+                    set: |s, v| s.shadows.length = v,
+                },
+                shown: |s| s.shadows.on,
+            },
+            Setting {
+                name: "Shadow softness",
+                about: "How soft lamps' low shadows get away from what casts them. The \
+                        same for every lamp, however wide.",
+                keys: Keys::None,
+                control: Control::Slider {
+                    min: 0.0,
+                    max: 0.8,
+                    step: 0.05,
+                    decimals: 2,
+                    wraps: false,
+                    get: |s| s.shadows.softness,
+                    set: |s, v| s.shadows.softness = v,
+                },
+                shown: |s| s.shadows.on,
+            },
+            Setting {
+                name: "Sun shadow length",
+                about: "The same as Shadow length, for the sun: longer for a lower sun.",
+                keys: Keys::None,
+                control: Control::Slider {
+                    min: 0.0,
+                    max: 8.0,
+                    step: 0.25,
+                    decimals: 1,
+                    wraps: false,
+                    get: |s| s.shadows.sun_length,
+                    set: |s, v| s.shadows.sun_length = v,
+                },
+                shown: |s| s.shadows.on,
             },
         ],
     },

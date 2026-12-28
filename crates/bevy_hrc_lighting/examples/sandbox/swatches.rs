@@ -34,14 +34,48 @@ pub fn light_surfaces() -> LightSurfaces {
 /// How the sandbox shades: the defaults, with ambient occlusion strong
 /// enough to see at a glance, light turned towards its lamps if `lean`, and
 /// dirt hiding `dirt_cover` of a surface's glow.
-pub fn shading(lean: bool, dirt_cover: f32) -> Shading {
+pub fn shading(lean: bool, dirt_cover: f32, shadows: &Shadows) -> Shading {
     Shading {
+        shadows: if shadows.on { SHADOW_STRENGTH } else { 0.0 },
+        shadow_length: shadows.length,
+        shadow_softness: shadows.softness,
+        sun_shadow_length: shadows.sun_length,
         lean: if lean { 1.0 } else { 0.0 },
         dirt_cover,
         height: 24.0,
         occlusion: 1.0,
         occlusion_radius: 32.0,
         ..Shading::default()
+    }
+}
+
+/// How much of a light its shadows take: not quite all, as a real room's
+/// other surfaces would fill them in a little.
+const SHADOW_STRENGTH: f32 = 0.85;
+
+/// How low things cast shadows (see [`Shading::shadows`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadows {
+    pub on: bool,
+    pub length: f32,
+    pub softness: f32,
+    pub sun_length: f32,
+}
+
+impl Default for Shadows {
+    fn default() -> Self {
+        let Shading {
+            shadow_length,
+            shadow_softness,
+            sun_shadow_length,
+            ..
+        } = Shading::default();
+        Self {
+            on: true,
+            length: shadow_length,
+            softness: shadow_softness,
+            sun_length: sun_shadow_length,
+        }
     }
 }
 
@@ -65,6 +99,24 @@ pub enum Finish {
     /// A cargo rover seen from above, with no floor round it: drive it, and
     /// its shape and the brushing of its steel bed turn with it.
     Rover,
+    /// Someone from above, facing `+x`, in one of a few colours. This and the
+    /// rest stand on the floor at their real size, to cast shadows.
+    Person(usize),
+    /// A table with a chair on each side.
+    Table,
+    /// Crates of three heights, side by side.
+    Stack,
+    Barrel,
+}
+
+impl Finish {
+    /// Texels a world unit, more for small things seen close.
+    fn detail(self) -> u32 {
+        match self {
+            Self::Person(_) | Self::Table | Self::Stack | Self::Barrel => 4,
+            _ => 1,
+        }
+    }
 }
 
 /// A swatch: `finish` over canvas cells `min` to `min + size`.
@@ -75,6 +127,33 @@ pub struct Swatch {
     pub finish: Finish,
     /// Drives round where it's drawn.
     pub drive: Option<Drive>,
+    /// Walks to and fro from where it's drawn.
+    pub walk: Option<Walk>,
+}
+
+/// Walking in a straight line and back.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Walk {
+    /// How far, and which way, in world units.
+    pub by: Vec2,
+    /// World units a second.
+    pub speed: f32,
+    /// How far along it starts, 0 to 1, or to 2 on the way back.
+    pub start: f32,
+    /// Where it walks from, in the world.
+    pub from: Vec2,
+}
+
+impl Walk {
+    /// Where it is after `t` seconds, facing the way it's going.
+    fn transform(&self, t: f32) -> Transform {
+        let along = (self.start + t * self.speed / self.by.length()).rem_euclid(2.0);
+        let back = along > 1.0;
+        let at = self.from + self.by * if back { 2.0 - along } else { along };
+        let facing = if back { -self.by } else { self.by };
+        Transform::from_translation(at.extend(2.0))
+            .with_rotation(Quat::from_rotation_z(facing.to_angle()))
+    }
 }
 
 /// Driving anticlockwise in a circle.
@@ -140,10 +219,10 @@ pub fn spawn_swatches(
     grime: bool,
 ) {
     for swatch in swatches {
-        let size = (swatch.size.as_vec2() * CANVAS_CELL).as_uvec2();
+        let world = swatch.size.as_vec2() * CANVAS_CELL;
+        let size = world.as_uvec2() * swatch.finish.detail();
         let texels = texels(swatch.finish, size, grime);
         let centre = canvas_to_world(swatch.min.as_vec2() + swatch.size.as_vec2() / 2.0);
-        let world = size.as_vec2();
         let colour = rgba8(size, &texels, true, |t| t.colour.extend(t.cover));
         let mut sprite = Sprite::from_image(images.add(colour));
         let mut add = |image| Some(images.add(image));
@@ -175,6 +254,13 @@ pub fn spawn_swatches(
             let drive = Drive { centre, ..drive };
             entity.insert((drive, drive.transform()));
         }
+        if let Some(walk) = swatch.walk {
+            let walk = Walk {
+                from: centre,
+                ..walk
+            };
+            entity.insert((walk, walk.transform(0.0)));
+        }
     }
 }
 
@@ -188,11 +274,12 @@ impl Drive {
     }
 }
 
-/// Drives the swatches that do, unless things are still.
+/// Drives and walks the swatches that do, unless things are still.
 pub fn drive(
     time: Res<Time>,
     settings: Res<Settings>,
     mut driving: Query<(&mut Drive, &mut Transform)>,
+    mut walking: Query<(&Walk, &mut Transform), Without<Drive>>,
 ) {
     if !settings.animate {
         return;
@@ -200,6 +287,9 @@ pub fn drive(
     for (mut drive, mut transform) in &mut driving {
         drive.heading += drive.speed * time.delta_secs();
         *transform = drive.transform();
+    }
+    for (walk, mut transform) in &mut walking {
+        *transform = walk.transform(time.elapsed_secs());
     }
 }
 
@@ -245,8 +335,7 @@ fn emissive(size: UVec2, texels: &[Texel]) -> Image {
     image(size, data, TextureFormat::Rgba16Float)
 }
 
-/// Every texel of a swatch `size` texels (world units) across, row 0 at
-/// the top.
+/// Every texel of a swatch `size` texels across, row 0 at the top.
 fn texels(finish: Finish, size: UVec2, grime: bool) -> Vec<Texel> {
     let make: fn(Vec2, Vec2) -> Texel = match finish {
         Finish::Plates => plates,
@@ -257,12 +346,21 @@ fn texels(finish: Finish, size: UVec2, grime: bool) -> Vec<Texel> {
         Finish::Console => console,
         Finish::Crates => crates,
         Finish::Rover => rover,
+        Finish::Person(i) => [person::<0>, person::<1>, person::<2>, person::<3>][i % 4],
+        Finish::Table => |p, size| standing(p, size, table),
+        Finish::Stack => |p, size| standing(p, size, stack),
+        Finish::Barrel => |p, size| standing(p, size, barrel),
     };
-    let s = size.as_vec2();
+    // In world units.
+    let detail = finish.detail() as f32;
+    let s = size.as_vec2() / detail;
     (0..size.y)
         .flat_map(|y| (0..size.x).map(move |x| (x, y)))
         // `p` with `y` up, like the world, from the bottom left.
-        .map(|(x, y)| make(Vec2::new(x as f32 + 0.5, s.y - y as f32 - 0.5), s))
+        .map(|(x, y)| {
+            let from_top = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / detail;
+            make(Vec2::new(from_top.x, s.y - from_top.y), s)
+        })
         .collect()
 }
 
@@ -883,6 +981,111 @@ fn crates(p: Vec2, size: Vec2) -> Texel {
         cover: (0.5 - outside).clamp(0.0, 1.0),
         ..t
     }
+}
+
+/// A thing on the floor: how far outside it a point is, how high it stands
+/// there in world units, and its colour.
+type Part = (f32, f32, Vec3);
+
+/// The highest of `parts` at a point, and how far it is outside them all.
+fn highest(parts: impl IntoIterator<Item = Part>) -> Part {
+    let mut all: Part = (f32::MAX, 0.0, Vec3::ZERO);
+    for (outside, height, colour) in parts {
+        all.0 = all.0.min(outside);
+        if outside < 0.0 && height > all.1 {
+            (all.1, all.2) = (height, colour);
+        }
+    }
+    all
+}
+
+/// The texel at `p` of `thing`, given points from its middle, with no floor
+/// round it.
+fn standing(p: Vec2, size: Vec2, thing: fn(Vec2) -> Part) -> Texel {
+    const STEP: f32 = 0.25;
+    let d = p - size / 2.0;
+    let (outside, height, colour) = thing(d);
+    let high = |d: Vec2| thing(d).1;
+    let slope = Vec2::new(
+        high(d + Vec2::X * STEP) - high(d - Vec2::X * STEP),
+        high(d + Vec2::Y * STEP) - high(d - Vec2::Y * STEP),
+    ) / (2.0 * STEP);
+    Texel {
+        colour,
+        // Gently: edges here are nearly upright.
+        normal: (-slope * 0.3).extend(1.0).normalize(),
+        // Of `Shading::height`'s 24 units.
+        height: height / 24.0,
+        rough: 0.8,
+        cover: (0.5 - 4.0 * outside).clamp(0.0, 1.0),
+        ..default()
+    }
+}
+
+/// Up to `top` over a unit in from an edge.
+fn block(outside: f32, top: f32, colour: Vec3) -> Part {
+    (outside, top * smooth(0.3, -0.7, outside), colour)
+}
+
+/// Someone 1.5 m tall (24 units, the most the maps hold) and half a metre
+/// across the shoulders, facing `+x`.
+fn person<const LOOK: usize>(p: Vec2, size: Vec2) -> Texel {
+    standing(p, size, |d| {
+        let shirt = [
+            Vec3::new(0.75, 0.3, 0.2),
+            Vec3::new(0.2, 0.45, 0.75),
+            Vec3::new(0.8, 0.7, 0.3),
+            Vec3::new(0.35, 0.65, 0.4),
+        ][LOOK];
+        let hair = [0.12, 0.3, 0.55, 0.2][LOOK] * Vec3::new(1.0, 0.8, 0.6);
+        let arm = rounded(
+            Vec2::new(d.x - 1.0, d.y.abs() - 4.2),
+            Vec2::new(2.4, 1.2),
+            1.1,
+        );
+        highest([
+            block(rounded(d, Vec2::new(2.2, 4.4), 2.1), 20.0, shirt),
+            block(arm, 16.0, shirt * 0.85),
+            block(d.length() - 2.1, 24.0, hair),
+        ])
+    })
+}
+
+/// A table 1.6 m by 0.8 m and 0.75 m high, with a chair on each side.
+fn table(d: Vec2) -> Part {
+    let wood = Vec3::new(0.62, 0.45, 0.3);
+    let steel = Vec3::splat(0.45);
+    let side = Vec2::new(d.x, d.y.abs());
+    highest([
+        block(rounded(d, Vec2::new(13.0, 6.5), 1.0), 12.0, wood),
+        block(
+            rounded(side - Vec2::new(0.0, 10.5), Vec2::splat(3.4), 1.0),
+            7.0,
+            steel,
+        ),
+        block(
+            rounded(side - Vec2::new(0.0, 13.6), Vec2::new(3.4, 0.7), 0.5),
+            14.0,
+            steel * 0.8,
+        ),
+    ])
+}
+
+/// Three crates 0.9 m across: 0.4 m, 0.8 m and 1.4 m high.
+fn stack(d: Vec2) -> Part {
+    let wood = Vec3::new(0.72, 0.55, 0.36);
+    let i = (d.x / 16.0).round().clamp(-1.0, 1.0);
+    let at = d - Vec2::new(i * 16.0, 0.0);
+    let out = rounded(at, Vec2::splat(7.2), 0.5);
+    let shade = if out > -1.6 { 1.1 } else { 0.9 };
+    block(out, [6.5, 13.0, 22.0][(i + 1.0) as usize], wood * shade)
+}
+
+/// A drum 0.6 m across and 0.9 m high.
+fn barrel(d: Vec2) -> Part {
+    let out = d.length() - 4.8;
+    let shade = if out > -0.8 { 1.3 } else { 1.0 };
+    block(out, 14.0, Vec3::new(0.25, 0.42, 0.62) * shade)
 }
 
 /// The parts of a rover seen from above, `d` from its middle with its front

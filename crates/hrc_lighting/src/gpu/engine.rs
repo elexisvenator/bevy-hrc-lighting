@@ -591,9 +591,6 @@ struct Working {
     fluence: Buffer,
     /// The engine whose light `fluence` holds from every quadrant, or 0.
     owner: AtomicU64,
-    /// The emission with the sun's bounce, visibility in alpha. Made when a
-    /// sun first shines.
-    sunlit: OnceLock<(Texture, TextureView)>,
     /// The emission with last frame's light bounced, sun visibility in
     /// alpha. Made when bounce is first on.
     bounced: OnceLock<(Texture, TextureView)>,
@@ -636,6 +633,10 @@ pub struct HrcEngine {
     /// (see [`tilt_texture`](Self::tilt_texture)).
     tilt: Texture,
     tilt_view: TextureView,
+    /// The emission with the sun's bounce, visibility in alpha. Made when a
+    /// sun first shines. The composite reads it after the frame, so it isn't
+    /// shared.
+    sunlit: OnceLock<(Texture, TextureView)>,
     /// `BounceParams` in `bounce.wesl`, but for the previous cell offset
     /// and flags, which change per frame.
     bounce_params: Buffer,
@@ -974,7 +975,6 @@ impl Working {
             runs: [shapes[0], shapes[1]].map(|s| Mutex::new(RunTable::new(device, s, keep))),
             fluence,
             owner: AtomicU64::new(0),
-            sunlit: OnceLock::new(),
             bounced: OnceLock::new(),
         }
     }
@@ -1229,6 +1229,7 @@ impl HrcEngine {
             direction_view,
             tilt,
             tilt_view,
+            sunlit: OnceLock::new(),
             bounce_params,
             bounce: None,
             no_surface,
@@ -1419,7 +1420,7 @@ impl HrcEngine {
     }
 
     fn sunlit(&self) -> &(Texture, TextureView) {
-        self.scene_copy(&self.working.sunlit, "hrc sunlit emission")
+        self.scene_copy(&self.sunlit, "hrc sunlit emission")
     }
 
     /// `slot`'s emission texture, made the first time it's asked for.
@@ -1495,7 +1496,7 @@ impl HrcEngine {
     /// they're first on. A light range ([`Settings::range`]) leaves out the
     /// levels past it. An engine [`sharing`](Self::sharing) another's needs
     /// only its direction and tilt textures more: 24 bytes a cell if
-    /// directional, else nothing to speak of.
+    /// directional, else nothing to speak of (and the sun's, if it has one).
     pub fn memory(size: UVec2, settings: Settings, storage: Storage) -> u64 {
         let shapes = Shape::all(size, settings);
         let top = top_level(size.max_element());
@@ -1572,6 +1573,11 @@ impl HrcEngine {
     /// the storage's scene format.
     pub fn sunlit_texture(&self) -> &Texture {
         &self.sunlit().0
+    }
+
+    /// A view of [`sunlit_texture`](Self::sunlit_texture).
+    pub fn sunlit_view(&self) -> &TextureView {
+        &self.sunlit().1
     }
 
     /// Sets the light from outside the grid. Takes effect from the next

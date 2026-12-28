@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use crate::FINE;
 use crate::kinds::*;
 use crate::lamps::{BLUE, COOL, CYAN, GREEN, LampSpec, Motion, PINK, Power, RED, WARM};
+use crate::options::{CELL_SIZES, START_CELL, START_CENTRE, START_ZOOM};
 use crate::sky::Sky;
-use crate::swatches::{Drive, Finish, Swatch};
+use crate::swatches::{Drive, Finish, Swatch, Walk};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneChoice {
@@ -19,6 +20,19 @@ pub enum SceneChoice {
     U,
     /// Nine bays for bounce light, fog and surfaces.
     Materials,
+    /// A few rooms at their real size, with people and furniture, for the
+    /// shadows of what doesn't reach the ceiling.
+    Shadows,
+}
+
+/// Where a scene is seen from at first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartView {
+    pub centre: Vec2,
+    /// World units per screen pixel.
+    pub zoom: f32,
+    /// The grid's cell size: an index into [`CELL_SIZES`].
+    pub cell: usize,
 }
 
 /// A label over part of a scene: where its top left corner is in canvas
@@ -45,13 +59,30 @@ impl SceneChoice {
             Self::Materials => materials(),
             Self::Demo => demo(),
             Self::U => u_building(),
+            Self::Shadows => shadows(),
+        }
+    }
+
+    pub fn view(self) -> StartView {
+        match self {
+            // The finest cells, four pixels each.
+            Self::Shadows => StartView {
+                centre: Vec2::new(-60.0, 0.0),
+                zoom: CELL_SIZES[0] / 4.0,
+                cell: 0,
+            },
+            _ => StartView {
+                centre: START_CENTRE,
+                zoom: START_ZOOM,
+                cell: START_CELL,
+            },
         }
     }
 
     /// The light from outside it starts with.
     pub fn sky(self) -> Sky {
         match self {
-            Self::Gallery | Self::Materials => Sky::Sun,
+            Self::Gallery | Self::Materials | Self::Shadows => Sky::Sun,
             Self::Demo => Sky::Dark,
             Self::U => Sky::Planet,
         }
@@ -441,6 +472,7 @@ impl Bays {
             size: max - min,
             finish,
             drive: None,
+            walk: None,
         });
     }
 
@@ -625,4 +657,142 @@ fn materials() -> SceneContents {
     );
 
     b.done()
+}
+
+/// Rooms at their real size (8 canvas cells a metre) with people and
+/// furniture that don't reach the ceiling: a corridor with lamps along both
+/// walls, a room with the sun in its windows, one with three coloured lamps,
+/// and two with one lamp each, a long one and a small one that moves.
+fn shadows() -> SceneContents {
+    let mut c = Canvas::new(SPACE);
+    c.rect(v(322, 392), v(704, 632), WALL);
+    for (min, max) in [
+        (v(326, 396), v(520, 498)),
+        (v(522, 396), v(700, 498)),
+        // The corridor, 3 m wide.
+        (v(326, 500), v(700, 524)),
+        (v(326, 526), v(520, 628)),
+        (v(522, 526), v(700, 628)),
+    ] {
+        c.rect(min, max, FLOOR);
+    }
+    // Doors to it.
+    for x in [440, 640] {
+        c.rect(v(x, 498), v(x + 9, 500), FLOOR);
+        c.rect(v(x - 60, 524), v(x - 51, 526), FLOOR);
+    }
+    for y in [404, 444] {
+        c.rect(v(322, y), v(326, y + 28), GLASS);
+    }
+
+    let mut lamps = Vec::new();
+    for i in 0..6 {
+        let x = 350.0 + 60.0 * i as f32;
+        for y in [501.5, 522.5] {
+            lamps.push(
+                LampSpec::new((x, y), WARM, 7.0)
+                    .strip(14.0, 6.0)
+                    .on(Power::Mains),
+            );
+        }
+    }
+    let small = |x, y, colour, brightness| {
+        let mut lamp = LampSpec::new((x, y), colour, brightness);
+        lamp.radius = 6.0;
+        lamp
+    };
+    lamps.push(small(512.0, 503.0, RED, 9.0).on(Power::Emergency));
+    lamps.push(small(611.0, 401.0, RED, 14.0));
+    lamps.push(small(529.0, 490.0, GREEN, 14.0));
+    lamps.push(small(693.0, 490.0, BLUE, 16.0));
+    lamps.push(LampSpec::new((423.0, 624.0), COOL, 5.0).strip(180.0, 6.0));
+    lamps.push(small(611.0, 577.0, WARM, 14.0).moving(Motion::Circle {
+        radius: 40.0,
+        speed: 0.5,
+    }));
+
+    let mut swatches = Vec::new();
+    let mut put = |x: i32, y: i32, finish: Finish, walk: Option<Walk>| {
+        let half = match finish {
+            Finish::Person(_) => v(4, 4),
+            Finish::Table => v(8, 8),
+            Finish::Stack => v(13, 5),
+            _ => v(4, 4),
+        };
+        swatches.push(Swatch {
+            min: v(x, y) - half,
+            size: half * 2,
+            finish,
+            drive: None,
+            walk,
+        });
+    };
+    let walk = |by: (f32, f32), speed: f32, start: f32| {
+        Some(Walk {
+            by: Vec2::new(by.0, by.1),
+            speed,
+            start,
+            from: Vec2::ZERO,
+        })
+    };
+    // Down the corridor, at 1 to 1.5 m a second.
+    put(334, 506, Finish::Person(0), walk((710.0, 0.0), 20.0, 0.1));
+    put(334, 509, Finish::Person(1), walk((710.0, 0.0), 24.0, 0.42));
+    put(334, 512, Finish::Person(2), walk((710.0, 0.0), 17.0, 0.68));
+    put(334, 508, Finish::Person(3), walk((710.0, 0.0), 22.0, 1.15));
+    put(570, 519, Finish::Stack, None);
+    // In the sun.
+    put(372, 440, Finish::Table, None);
+    put(412, 474, Finish::Table, None);
+    put(452, 452, Finish::Stack, None);
+    put(350, 425, Finish::Person(1), None);
+    put(394, 446, Finish::Person(3), None);
+    put(470, 480, Finish::Barrel, None);
+    put(480, 420, Finish::Person(0), walk((0.0, -110.0), 14.0, 0.3));
+    // Among coloured lamps.
+    put(611, 446, Finish::Table, None);
+    put(580, 430, Finish::Person(2), None);
+    put(645, 432, Finish::Barrel, None);
+    put(600, 474, Finish::Stack, None);
+    put(560, 460, Finish::Person(0), walk((220.0, 0.0), 14.0, 0.5));
+    // By the long lamp.
+    put(365, 580, Finish::Table, None);
+    put(423, 570, Finish::Table, None);
+    put(480, 580, Finish::Stack, None);
+    put(394, 560, Finish::Person(2), None);
+    put(450, 596, Finish::Person(1), None);
+    // Round the small one.
+    put(560, 560, Finish::Stack, None);
+    put(650, 590, Finish::Table, None);
+    put(600, 612, Finish::Barrel, None);
+    put(607, 616, Finish::Barrel, None);
+    put(660, 552, Finish::Person(3), None);
+    put(580, 596, Finish::Person(0), None);
+
+    let label = |x: f32, y: f32, title, detail| Label {
+        at: Vec2::new(x, y),
+        title,
+        detail,
+    };
+    SceneContents {
+        kinds: c.0,
+        lamps,
+        labels: vec![
+            label(330.0, 378.0, "Sunlight", "crisp shadows   J K turn the sun"),
+            label(530.0, 378.0, "Three lamps", "a shadow each   9 shadows"),
+            label(
+                330.0,
+                636.0,
+                "One long lamp",
+                "ought to be softer than the next",
+            ),
+            label(
+                530.0,
+                636.0,
+                "One small lamp",
+                "M stops it   P cuts the corridor's",
+            ),
+        ],
+        swatches,
+    }
 }

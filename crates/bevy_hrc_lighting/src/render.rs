@@ -612,13 +612,28 @@ fn run_engines(
 /// for.
 const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
-/// The format of the heights ambient occlusion is gathered from.
-const HEIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+/// The format of the heights ambient occlusion and shadows are found from:
+/// with walls and without.
+const HEIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
-/// Ambient occlusion's textures for one grid, each half the viewport's
-/// resolution: the heights, then what's gathered from them, then that
-/// softened.
-type OcclusionTextures = [CachedTexture; 3];
+/// The shadows' textures: how much of each quadrant's light gets past.
+const SHADOWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// What's found from the heights of things for one grid, before the
+/// composite, each at half the viewport's resolution. Each pair is what's
+/// first found, then that softened.
+struct FromHeights {
+    heights: CachedTexture,
+    occlusion: Option<[CachedTexture; 2]>,
+    shadows: Option<[CachedTexture; 2]>,
+}
+
+/// The pipelines that fill [`FromHeights`].
+struct FromHeightsPipelines {
+    heights: wgpu::RenderPipeline,
+    occlusion: [wgpu::RenderPipeline; 2],
+    shadows: [wgpu::RenderPipeline; 2],
+}
 
 /// The composite pipelines per target format (HDR or not): one that
 /// replaces the target, and one that adds to it, for the second grid of a
@@ -627,9 +642,8 @@ type OcclusionTextures = [CachedTexture; 3];
 struct CompositePipelines {
     shader: Option<wgpu::ShaderModule>,
     by_format: HashMap<wgpu::TextureFormat, [wgpu::RenderPipeline; 2]>,
-    /// The passes before it that find the heights for ambient occlusion,
-    /// gather it and soften it.
-    occlusion: Option<[wgpu::RenderPipeline; 3]>,
+    /// The passes before it, for ambient occlusion and shadows.
+    from_heights: Option<FromHeightsPipelines>,
 }
 
 /// A full-screen pass running the composite shader's `entry`, its layout
@@ -678,13 +692,16 @@ fn prepare_pipelines(
             .shader
             .get_or_insert_with(|| shaders::module(device, "hrc composite", shaders::COMPOSITE))
             .clone();
-        pipelines.occlusion.get_or_insert_with(|| {
-            [
-                ("heights", HEIGHTS_FORMAT),
-                ("occlude", OCCLUSION_FORMAT),
-                ("soften", OCCLUSION_FORMAT),
-            ]
-            .map(|(entry, format)| full_screen(device, &shader, entry, format.into()))
+        pipelines.from_heights.get_or_insert_with(|| {
+            let pass = |entry, format: wgpu::TextureFormat| {
+                full_screen(device, &shader, entry, format.into())
+            };
+            FromHeightsPipelines {
+                heights: pass("heights", HEIGHTS_FORMAT),
+                occlusion: ["occlude", "soften"].map(|entry| pass(entry, OCCLUSION_FORMAT)),
+                shadows: ["cast_shadows", "soften_shadows"]
+                    .map(|entry| pass(entry, SHADOWS_FORMAT)),
+            }
         });
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -732,8 +749,8 @@ fn composite(
     if settings.view == LightView::Unlit {
         return;
     }
-    let (Some(occlusion_pipelines), Some(pipelines)) = (
-        &pipelines.occlusion,
+    let (Some(from_heights_pipelines), Some(pipelines)) = (
+        &pipelines.from_heights,
         pipelines.by_format.get(&target.main_texture_format()),
     ) else {
         return;
@@ -769,13 +786,24 @@ fn composite(
                 && s.occlusion_radius > 0.0
                 && (maps[0].is_some() || s.wall_height > 0.0)
         });
-    let occlusion: Vec<Option<OcclusionTextures>> = passes
+    // Shadows need something to cast them, and to know where light is from.
+    let casts = settings.view == LightView::Lit
+        && maps[0].is_some()
+        && settings
+            .shading
+            .is_some_and(|s| s.shadows > 0.0 && s.height > 0.0 && s.shadow_length > 0.0);
+    let from_heights: Vec<Option<FromHeights>> = passes
         .iter()
-        .map(|_| {
-            occludes.then(|| {
-                [HEIGHTS_FORMAT, OCCLUSION_FORMAT, OCCLUSION_FORMAT].map(|format| {
-                    textures.get(&device, occlusion_texture(extracted.viewport.zw(), format))
-                })
+        .map(|&((_, gpu), _)| {
+            let casts = casts && gpu.settings.directional;
+            let mut half = |format| {
+                let size = extracted.viewport.zw();
+                textures.get(&device, half_texture(size, format))
+            };
+            (occludes || casts).then(|| FromHeights {
+                heights: half(HEIGHTS_FORMAT),
+                occlusion: occludes.then(|| [OCCLUSION_FORMAT; 2].map(&mut half)),
+                shadows: casts.then(|| [SHADOWS_FORMAT; 2].map(&mut half)),
             })
         })
         .collect();
@@ -786,9 +814,16 @@ fn composite(
     let (uniforms, groups): (Vec<_>, Vec<_>) = passes
         .iter()
         .zip(pipelines)
-        .zip(&occlusion)
-        .map(|((&((grid, gpu), weight), pipeline), occlusion)| {
+        .zip(&from_heights)
+        .map(|((&((grid, gpu), weight), pipeline), from_heights)| {
             let inputs = gpu.painter.inputs();
+            // The softened of each pair.
+            let softened = |pair: fn(&FromHeights) -> &Option<[CachedTexture; 2]>| {
+                let [_, softened] = pair(from_heights.as_ref()?).as_ref()?;
+                Some(&softened.default_view)
+            };
+            let occlusion = softened(|f| &f.occlusion);
+            let shadows = softened(|f| &f.shadows);
             // Without a glow image (or before it's on the GPU), any texture
             // fills the binding and the shader ignores it.
             let glow = grid
@@ -807,6 +842,7 @@ fn composite(
                         shares: gpu.settings.directional,
                         maps: maps.map(|map| map.is_some()),
                         occluded: occlusion.is_some(),
+                        shadowed: shadows.is_some(),
                     },
                 ),
                 usage: wgpu::BufferUsages::UNIFORM,
@@ -862,9 +898,14 @@ fn composite(
                     wgpu::BindGroupEntry {
                         binding: 13,
                         resource: wgpu::BindingResource::TextureView(
-                            occlusion
-                                .as_ref()
-                                .map_or(inputs.emission, |[_, _, softened]| &softened.default_view),
+                            occlusion.map_or(inputs.emission, |view| view),
+                        ),
+                    },
+                    map_entry(15, None, sunlit_view(grid, gpu)),
+                    wgpu::BindGroupEntry {
+                        binding: 16,
+                        resource: wgpu::BindingResource::TextureView(
+                            shadows.map_or(inputs.emission, |view| view),
                         ),
                     },
                 ],
@@ -872,21 +913,24 @@ fn composite(
             (uniform, group)
         })
         .unzip();
-    // GPU time, ambient occlusion's passes included, with Bevy's
+    // GPU time, ambient occlusion's and shadows' passes included, with Bevy's
     // `RenderDiagnosticsPlugin`, as `render/hrc composite/elapsed_gpu`.
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "hrc composite");
-    for ((((_, gpu), _), uniform), occlusion) in passes.iter().zip(&uniforms).zip(&occlusion) {
-        if let Some(occlusion) = occlusion {
-            encode_occlusion(
+    for ((&((grid, gpu), _), uniform), from_heights) in
+        passes.iter().zip(&uniforms).zip(&from_heights)
+    {
+        if let Some(from_heights) = from_heights {
+            encode_from_heights(
                 device,
                 ctx.command_encoder(),
-                occlusion_pipelines,
+                from_heights_pipelines,
                 uniform,
-                &gpu.output,
+                grid,
+                gpu,
                 maps[0],
-                occlusion,
+                from_heights,
             );
         }
     }
@@ -915,11 +959,11 @@ fn composite(
     span.end(ctx.command_encoder());
 }
 
-/// A texture for ambient occlusion in a viewport of `size` pixels: half as
-/// many each way.
-fn occlusion_texture(size: UVec2, format: wgpu::TextureFormat) -> wgpu::TextureDescriptor<'static> {
+/// A texture for ambient occlusion or shadows in a viewport of `size` pixels:
+/// half as many each way.
+fn half_texture(size: UVec2, format: wgpu::TextureFormat) -> wgpu::TextureDescriptor<'static> {
     wgpu::TextureDescriptor {
-        label: Some("hrc occlusion"),
+        label: Some("hrc from heights"),
         size: wgpu::Extent3d {
             width: size.x.div_ceil(2).max(1),
             height: size.y.div_ceil(2).max(1),
@@ -934,41 +978,46 @@ fn occlusion_texture(size: UVec2, format: wgpu::TextureFormat) -> wgpu::TextureD
     }
 }
 
-/// Ambient occlusion from a grid's walls and the normal map's heights, each
-/// step into the next of `textures`.
-fn encode_occlusion(
+/// How much of the sun each of a grid's cells sees, or without a sun any
+/// texture, which the shader ignores.
+fn sunlit_view<'a>(grid: &ExtractedGrid, gpu: &'a GridGpu) -> &'a wgpu::TextureView {
+    match grid.sun {
+        Some(_) => gpu.engine.sunlit_view(),
+        None => gpu.painter.inputs().emission,
+    }
+}
+
+/// Ambient occlusion from a grid's walls and the normal map's heights, and
+/// shadows from the heights alone, into `textures`.
+#[allow(clippy::too_many_arguments)]
+fn encode_from_heights(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    pipelines: &[wgpu::RenderPipeline; 3],
+    pipelines: &FromHeightsPipelines,
     uniform: &wgpu::Buffer,
-    light: &wgpu::TextureView,
+    grid: &ExtractedGrid,
+    gpu: &GridGpu,
     normals: Option<&GpuImage>,
-    textures: &OcclusionTextures,
+    textures: &FromHeights,
 ) {
-    let [heights, gathered, softened] = textures;
-    for (pipeline, from, to) in [
-        (&pipelines[0], None, heights),
-        (&pipelines[1], Some((14, heights)), gathered),
-        (&pipelines[2], Some((13, gathered)), softened),
-    ] {
-        let mut entries = vec![
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            },
-            map_entry(2, None, light),
-            map_entry(8, normals, light),
-        ];
-        if let Some((binding, from)) = from {
-            entries.push(map_entry(binding, None, &from.default_view));
-        }
+    let mut run = |pipeline: &wgpu::RenderPipeline,
+                   from: &[(u32, &wgpu::TextureView)],
+                   to: &CachedTexture| {
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
+        }];
+        entries.extend(from.iter().map(|&(binding, view)| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        }));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("hrc occlusion"),
+            label: Some("hrc from heights"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("hrc occlusion"),
+            label: Some("hrc from heights"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &to.default_view,
                 depth_slice: None,
@@ -983,6 +1032,29 @@ fn encode_occlusion(
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+    };
+    let light = (2, &gpu.output);
+    let normals = (8, normals.map_or(&gpu.output, |image| &*image.texture_view));
+    let heights = (14, &*textures.heights.default_view);
+    run(&pipelines.heights, &[light, normals], &textures.heights);
+    if let Some([gathered, softened]) = &textures.occlusion {
+        let [occlude, soften] = &pipelines.occlusion;
+        run(occlude, &[light, normals, heights], gathered);
+        let gathered = (13, &*gathered.default_view);
+        run(soften, &[light, normals, gathered], softened);
+    }
+    if let Some([cast, softened]) = &textures.shadows {
+        let [cast_shadows, soften] = &pipelines.shadows;
+        let from = [
+            light,
+            normals,
+            heights,
+            (7, gpu.engine.direction_view()),
+            (12, gpu.engine.tilt_view()),
+            (15, sunlit_view(grid, gpu)),
+        ];
+        run(cast_shadows, &from, cast);
+        run(soften, &[normals, (16, &*cast.default_view)], softened);
     }
 }
 
@@ -1003,14 +1075,15 @@ fn map_entry<'a>(
 
 /// What a composite can shade pixels with: whether the grid's direction
 /// and tilt textures hold light's direction, which surface maps are there,
-/// and whether ambient occlusion is.
+/// and whether ambient occlusion and shadows are.
 struct Surfaces {
     shares: bool,
     maps: [bool; 4],
     occluded: bool,
+    shadowed: bool,
 }
 
-/// The composite's constants, in `composite.wesl`'s layout (208 bytes).
+/// The composite's constants, in `composite.wesl`'s layout (256 bytes).
 /// `glow` is the glow image's world rectangle, if there is one, `masked`
 /// whether a light mask says which pixels are lit, and `weight` this
 /// grid's share of a crossfade.
@@ -1098,6 +1171,12 @@ fn composite_uniform(
         if grid.bounce.is_some() {
             flags |= 128;
         }
+        if surfaces.shadowed {
+            flags |= 256;
+            if grid.sun.is_some() {
+                flags |= 512;
+            }
+        }
     }
     for word in [
         u32::from(masked),
@@ -1122,9 +1201,26 @@ fn composite_uniform(
     ]
     .into_iter()
     .chain(shading.dirt.extend(shading.dirt_cover).to_array())
-    {
+    .chain([
+        shading.shadows.min(1.0),
+        shading.shadow_length,
+        shading.sun_shadow_length,
+        shading.shadow_softness,
+    ])
+    .chain(
+        grid.sun
+            .map_or(Vec3::ZERO, |s| s.light)
+            .extend(0.0)
+            .to_array(),
+    )
+    .chain([
+        grid.sun.map_or(0.0, |s| s.angle.cos()),
+        grid.sun.map_or(0.0, |s| s.angle.sin()),
+        0.0,
+        0.0,
+    ]) {
         bytes.extend(f.to_le_bytes());
     }
-    debug_assert_eq!(bytes.len(), 208);
+    debug_assert_eq!(bytes.len(), 256);
     bytes
 }

@@ -7,8 +7,8 @@
 //!
 //! It starts on the gallery: nine bays, each showing one thing the lighting
 //! does, with a label saying what and which keys go with it. The panel's
-//! Scene menu switches to nine more, to two rooms and a corridor, and to a
-//! U-shaped hull in open space. Paint over any of them.
+//! Scene menu switches to nine more, to rooms with people and furniture, to
+//! two rooms and a corridor, and to a U-shaped hull in open space. Paint over any of them.
 //!
 //! - [`canvas`]: the painting and the images made from it.
 //! - [`kinds`]: what a canvas cell can be.
@@ -58,7 +58,7 @@ use hrc_lighting::scene::SIDE_STEP;
 
 use canvas::{Canvas, canvas_images, canvas_to_world, write_canvas};
 use lamps::{Lamp, animate_lamps, spawn_lamps};
-use options::{CELL_SIZES, Options};
+use options::{CELL_SIZES, Options, START_ZOOM};
 use panel::{PanelPlugin, PointerOnPanel};
 use settings::{Drag, Settings, cell_units};
 use sky::{Sky, grid_sun};
@@ -285,7 +285,8 @@ fn sync_scene(
             TextColor(Color::srgb(0.95, 0.95, 0.9)),
             Text2dShadow::default(),
             Anchor::TOP_LEFT,
-            Transform::from_translation(canvas_to_world(label.at).extend(10.0)),
+            Transform::from_translation(canvas_to_world(label.at).extend(10.0))
+                .with_scale(Vec3::splat(canvas.scene.view().zoom / START_ZOOM)),
             shown(settings.labels),
             RenderLayers::layer(OVERLAY_LAYER),
         ));
@@ -387,8 +388,17 @@ fn apply(
     >,
     mut labels: Query<&mut Visibility, With<SceneLabel>>,
     mut sky: Local<Option<Sky>>,
+    mut views: Query<(&mut Transform, &mut PanCamera), With<MainCamera>>,
 ) {
     if canvas.scene != settings.scene {
+        // Scenes of the same size keep the view.
+        let view = settings.scene.view();
+        if view != canvas.scene.view() {
+            for (mut transform, mut pan) in &mut views {
+                transform.translation = view.centre.extend(transform.translation.z);
+                pan.zoom_factor = view.zoom;
+            }
+        }
         canvas.load(settings.scene);
     }
     let new_sky = *sky != Some(settings.sky);
@@ -420,7 +430,7 @@ fn apply(
 
     let shading = settings
         .shading
-        .then(|| swatches::shading(settings.lean, options.dirt_cover));
+        .then(|| swatches::shading(settings.lean, options.dirt_cover, &settings.shadows));
     for mut lit in &mut lit {
         lit.view = settings.view;
         lit.upscale = settings.upscale;

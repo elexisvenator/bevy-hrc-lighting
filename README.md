@@ -42,6 +42,7 @@ The idea and the algorithm are theirs. This project has no connection with them,
 - Wetness and dirt
 - Emissive maps, for screens and signs
 - Ambient occlusion, from height maps and walls
+- Short shadows of things lower than the walls, from height maps (a prototype, off by default)
 
 **In Bevy**
 - Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
