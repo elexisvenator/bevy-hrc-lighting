@@ -8,7 +8,7 @@ macro_rules! compiled {
     };
 }
 
-/// The six passes' shaders for one way of storing rays and cones.
+/// The passes' shaders for one way of storing rays and cones.
 #[derive(Clone, Copy, Debug)]
 pub struct Passes {
     /// Trace levels 0 to 2 directly.
@@ -19,6 +19,8 @@ pub struct Passes {
     pub merge: &'static str,
     /// Add one quadrant's light to every cell.
     pub accumulate: &'static str,
+    /// Add light that shines one way.
+    pub beams: &'static str,
     /// Blur and write the output texture.
     pub resolve: &'static str,
     /// Direct sunlight, before the quadrants (in the scene texture format).
@@ -34,6 +36,7 @@ pub const F32: Passes = Passes {
     extend: compiled!("extend"),
     merge: compiled!("merge"),
     accumulate: compiled!("accumulate"),
+    beams: compiled!("beams"),
     resolve: compiled!("resolve"),
     sun: compiled!("sun"),
     bounce: compiled!("bounce"),
@@ -45,6 +48,7 @@ pub const F16: Passes = Passes {
     extend: compiled!("extend_f16"),
     merge: compiled!("merge_f16"),
     accumulate: compiled!("accumulate_f16"),
+    beams: compiled!("beams_f16"),
     resolve: compiled!("resolve_f16"),
     sun: compiled!("sun_f16"),
     bounce: compiled!("bounce_f16"),
@@ -54,6 +58,7 @@ pub const F16: Passes = Passes {
 pub const F32_SPREAD: Passes = Passes {
     merge: compiled!("merge_spread"),
     accumulate: compiled!("accumulate_spread"),
+    beams: compiled!("beams_spread"),
     resolve: compiled!("resolve_spread"),
     ..F32
 };
@@ -62,6 +67,7 @@ pub const F32_SPREAD: Passes = Passes {
 pub const F16_SPREAD: Passes = Passes {
     merge: compiled!("merge_f16_spread"),
     accumulate: compiled!("accumulate_f16_spread"),
+    beams: compiled!("beams_f16_spread"),
     resolve: compiled!("resolve_f16_spread"),
     ..F16
 };
@@ -94,12 +100,13 @@ pub fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderM
 
 impl Passes {
     /// Every shader, by name.
-    pub fn all(&self) -> [(&'static str, &'static str); 7] {
+    pub fn all(&self) -> [(&'static str, &'static str); 8] {
         [
             ("trace", self.trace),
             ("extend", self.extend),
             ("merge", self.merge),
             ("accumulate", self.accumulate),
+            ("beams", self.beams),
             ("resolve", self.resolve),
             ("sun", self.sun),
             ("bounce", self.bounce),

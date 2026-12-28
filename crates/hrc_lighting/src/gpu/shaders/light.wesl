@@ -118,6 +118,20 @@ fn from_cone(light: vec3<f32>, n: u32, c: u32) -> Light {
     return from_way(light, n, 2 * i32(c) + 1 - i32(1u << n));
 }
 
+/// `light` that comes from `half_width` radians to each side of the direction
+/// with this sine, evenly.
+@if(spread)
+fn from_sine(light: vec3<f32>, sine: f32, half_width: f32) -> Light {
+    let brightness = dot(light, LUMINANCE);
+    let wide = half_width * half_width * (1.0 - sine * sine) / 3.0;
+    return Light(light, brightness * vec3(sine, min(sine * sine + wide, 0.5), 0.0));
+}
+
+@else
+fn from_sine(light: vec3<f32>, sine: f32, half_width: f32) -> Light {
+    return vec4(light, dot(light, LUMINANCE) * sine);
+}
+
 /// What `transmittance` lets through of `light`: its tilt is by luminance,
 /// so it dims as that does.
 @if(spread)

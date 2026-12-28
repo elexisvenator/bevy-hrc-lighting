@@ -27,10 +27,11 @@ pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 /// --upscale wall|bilinear|nearest
 /// --zoom F                    world units per screen pixel
 /// --centre X,Y                world point at the window's centre
-/// --scene gallery|materials|shadows|demo|u
+/// --scene gallery|materials|shadows|torches|demo|u
 ///                             nine bays of features, nine of bounce light
 ///                             and surfaces, rooms with people and furniture,
-///                             two rooms, or a U-shaped hull in space
+///                             the same with torches and headlights, two
+///                             rooms, or a U-shaped hull in space
 /// --sky dark|sun|planet|sun+planet|sun-ring
 ///                             light from outside (each scene has its own);
 ///                             sun-ring is the sun in the edge ring, to compare
@@ -207,6 +208,7 @@ impl Options {
                         "demo" => SceneChoice::Demo,
                         "materials" => SceneChoice::Materials,
                         "shadows" => SceneChoice::Shadows,
+                        "torches" => SceneChoice::Torches,
                         _ => SceneChoice::Gallery,
                     }
                 }

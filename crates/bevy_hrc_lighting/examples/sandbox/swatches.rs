@@ -10,7 +10,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy_hrc_lighting::{LightSurfaces, LitSprite, Shading};
+use bevy_hrc_lighting::{LightBeam, LightSurfaces, LitSprite, Shading};
 
 use crate::canvas::canvas_to_world;
 use crate::kinds::CANVAS_CELL;
@@ -129,7 +129,67 @@ pub struct Swatch {
     pub drive: Option<Drive>,
     /// Walks to and fro from where it's drawn.
     pub walk: Option<Walk>,
+    /// Lights it carries, in its own frame.
+    pub beams: &'static [Carried],
 }
+
+/// A torch or headlight something carries.
+#[derive(Clone, Copy, Debug)]
+pub struct Carried {
+    /// In world units, in the frame of what carries it.
+    pub at: Vec2,
+    /// Which way it shines, radians anticlockwise from ahead.
+    pub turn: f32,
+    pub beam: LightBeam,
+}
+
+/// A torch in the right hand, and a glimmer that shows who holds it.
+pub const TORCH: &[Carried] = &[
+    Carried {
+        at: Vec2::new(8.0, -4.0),
+        turn: 0.0,
+        beam: LightBeam {
+            radiance: Vec3::new(38.0, 42.0, 50.0),
+            radius: 2.0,
+            half_angle: 0.4,
+            softness: 0.6,
+            reach: 420.0,
+        },
+    },
+    Carried {
+        at: Vec2::new(12.0, -4.0),
+        turn: 0.0,
+        beam: LightBeam {
+            radiance: Vec3::new(3.0, 3.3, 4.0),
+            radius: 2.0,
+            half_angle: PI,
+            softness: 0.0,
+            reach: 60.0,
+        },
+    },
+];
+
+const HEADLIGHT: LightBeam = LightBeam {
+    radiance: Vec3::new(50.0, 45.0, 35.0),
+    radius: 3.5,
+    half_angle: 0.42,
+    softness: 0.7,
+    reach: 640.0,
+};
+
+/// A rover's headlights.
+pub const HEADLIGHTS: &[Carried] = &[
+    Carried {
+        at: Vec2::new(54.0, 14.0),
+        turn: 0.06,
+        beam: HEADLIGHT,
+    },
+    Carried {
+        at: Vec2::new(54.0, -14.0),
+        turn: -0.06,
+        beam: HEADLIGHT,
+    },
+];
 
 /// Walking in a straight line and back.
 #[derive(Component, Clone, Copy, Debug)]
@@ -261,6 +321,15 @@ pub fn spawn_swatches(
             };
             entity.insert((walk, walk.transform(0.0)));
         }
+        entity.with_children(|carried| {
+            for light in swatch.beams {
+                carried.spawn((
+                    light.beam,
+                    Transform::from_translation(light.at.extend(0.0))
+                        .with_rotation(Quat::from_rotation_z(light.turn)),
+                ));
+            }
+        });
     }
 }
 

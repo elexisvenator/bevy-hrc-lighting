@@ -85,6 +85,26 @@ const SHADERS: &[Shader] = &[
         features: &["f16", "spread"],
     },
     Shader {
+        name: "beams",
+        main: "beams",
+        features: &[],
+    },
+    Shader {
+        name: "beams_f16",
+        main: "beams",
+        features: &["f16"],
+    },
+    Shader {
+        name: "beams_spread",
+        main: "beams",
+        features: &["spread"],
+    },
+    Shader {
+        name: "beams_f16_spread",
+        main: "beams",
+        features: &["f16", "spread"],
+    },
+    Shader {
         name: "resolve",
         main: "resolve",
         features: &[],

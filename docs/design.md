@@ -22,6 +22,7 @@ crates/hrc_lighting/         the engine: no Bevy
   src/scene.rs               Scene, Material; the units and conventions
   src/shapes.rs              shapes and layers in world units, drawn into a grid
   src/edge.rs, sun.rs        light from outside the grid
+  src/beam.rs                lamps that shine one way
   src/reference/             CPU versions: brute force, and the paper's algorithm
   src/gpu/engine.rs          HrcEngine: the compute passes
   src/gpu/paint.rs           Painter: draws shapes and layers on the GPU
@@ -74,6 +75,14 @@ A pass before the cascade turns last frame's light into this frame's emission, s
 
 The sun is far narrower than the cascade's angles, so direct sunlight has a pass of its own: lines of cells walked away from the sun, multiplying up what gets through. It's exact inside the grid. Sunlit floors can light the room in turn.
 
+### Beams
+
+Cells emit the same all round, and rays past the first few levels are bent paths joined from short ones in a few directions, so the cascade can't aim a lamp. A lamp in a hood of walls does shine one way, but only while cells are much smaller than the hood: on coarser grids the hood shuts it in and it goes dark.
+
+So a `Beam` (`LightBeam` in Bevy) has a pass of its own, between the cascade and the blur. Each cell in it looks straight at the lamp, along four rays across the lamp's width, multiplying up what gets through. What it sees, faded towards the beam's edge and its reach, is added to the light of the quadrant the lamp is in, with its tilt and spread. From there on it's light like any other: blurred, shaded, bounced, scattered by fog and stopped by low things, with nothing else having to know of beams.
+
+It costs a dispatch a beam, over the cells in its reach that are lit this frame, each walking up to the whole way to the lamp. Lamps in the cascade cost nothing each, so beams are for what has to be aimed.
+
 ### Surface shading
 
 The plugin's composite pass can shade each pixel by maps that the scene draws as sprites on their own render layers: normals and height, roughness and metalness, wetness and dirt, and an emissive map. Highlights use GGX, with one direction for each quadrant's light.
@@ -109,6 +118,8 @@ HRC keeps nothing from frame to frame, so it has no ghosting, but whatever chang
 - **No mirror reflections.** Gloss shows on bumps and bevels, not as a lamp's image in a puddle.
 - **A slight cross round lamps:** about 5% too bright along the diagonals and 3–7% too dark along the axes, from the method itself. The total is within about 1%.
 - **Lamps smaller than about 8 cells** alias a little as they move.
+- **Each beam costs GPU time,** more the further it reaches, unlike other lamps.
+- **A beam starts as wide as a grid cell,** so near its lamp it's blunt on coarse grids.
 - **Lamps in the same quadrant share a highlight,** in their mixed colour, seen from any one surface.
 - **Ambient occlusion only knows what's on screen,** apart from walls.
 - **Low things only cast shadows while they're on screen,** and lamps in the same quadrant share one. With `Settings::spread` that's a wide, faint one, as if from one lamp as wide as they're apart, so in a corridor lined with lamps shadows are fainter than they should be.

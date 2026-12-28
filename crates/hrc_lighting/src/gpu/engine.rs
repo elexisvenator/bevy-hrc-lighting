@@ -34,7 +34,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use glam::{IVec2, UVec2, Vec3};
+use glam::{IVec2, UVec2, Vec2, Vec2Swizzles, Vec3};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
@@ -56,7 +56,7 @@ use crate::reference::hrc::rays::{
 };
 use crate::scene::{SIDE_STEP, valid_side};
 use crate::sun::SunLines;
-use crate::{EdgeRing, Material, Medium, Sun, march};
+use crate::{Beam, EdgeRing, Material, Medium, Sun, march};
 
 /// Threads per workgroup in every pass but the sun's: `WORKGROUP` in
 /// `cascade.wesl`.
@@ -223,6 +223,7 @@ pub enum Pass {
     Extend,
     Merge,
     Accumulate,
+    Beams,
     Resolve,
 }
 
@@ -565,6 +566,7 @@ struct Pipelines {
     extend: Levels,
     merge: Levels,
     accumulate: Levels,
+    beams: ComputePipeline,
     resolve: ComputePipeline,
     sun: ComputePipeline,
     bounce: ComputePipeline,
@@ -580,6 +582,51 @@ fn held_bytes(held: [Area; 4], origin: IVec2, view: Area) -> Vec<u8> {
     let values: Vec<u32> = values.into_iter().map(|v: i32| v as u32).collect();
     let bytes = u32s_to_bytes(&values);
     debug_assert_eq!(bytes.len() as u64, HELD_BYTES);
+    bytes
+}
+
+/// A beam's workgroups are this many cells each way (`beams.wesl`).
+const BEAM_TILE: u32 = 8;
+
+/// `Beam` in `beams.wesl`.
+fn beam_bytes(
+    beam: &Beam,
+    first: IVec2,
+    count: IVec2,
+    fresh: [[i32; 4]; 4],
+    origin: IVec2,
+    settings: Settings,
+) -> Vec<u8> {
+    let ahead = Vec2::from_angle(beam.angle);
+    let half = beam.half_angle.min(std::f32::consts::PI);
+    // A little apart, so there's always something to fade over.
+    let gone = half.cos();
+    let full = (half * (1.0 - beam.softness.clamp(0.0, 1.0)))
+        .cos()
+        .max(gone + 1e-4);
+    let mut bytes = floats_to_bytes(&[
+        beam.at.x,
+        beam.at.y,
+        ahead.x,
+        ahead.y,
+        beam.radiance.x,
+        beam.radiance.y,
+        beam.radiance.z,
+        beam.radius,
+        full,
+        gone,
+        beam.reach,
+        0.0,
+    ]);
+    let kept = [origin.x, origin.y, i32::from(settings.directional), 0];
+    let cells = [first.x, first.y, count.x, count.y];
+    for value in cells
+        .into_iter()
+        .chain(fresh.into_iter().flatten())
+        .chain(kept)
+    {
+        bytes.extend(value.to_le_bytes());
+    }
     bytes
 }
 
@@ -635,6 +682,7 @@ pub struct HrcEngine {
     held: [Area; 4],
     origin: IVec2,
     sun: Option<Sun>,
+    beams: Vec<Beam>,
     settings: Settings,
     /// How the cascade and the fluence are stored.
     storage: Storage,
@@ -907,6 +955,10 @@ impl Pipelines {
             &[],
             &|q| if q == 0 { vec![0] } else { vec![] },
         ));
+        // The world grid too.
+        let beams = only(pipelines("hrc beams", shaders.beams, &[Size], &[], &|q| {
+            if q == 0 { vec![0] } else { vec![] }
+        }));
         let sun = only(pipelines("hrc sun", shaders.sun, &[], &[], &|_| vec![0]));
         let bounce = only(pipelines("hrc bounce", shaders.bounce, &[], &[], &|_| {
             vec![0]
@@ -916,6 +968,7 @@ impl Pipelines {
             extend,
             merge,
             accumulate,
+            beams,
             resolve,
             sun,
             bounce,
@@ -1244,6 +1297,7 @@ impl HrcEngine {
             held,
             origin: IVec2::ZERO,
             sun: None,
+            beams: Vec::new(),
             settings,
             storage,
             direction,
@@ -1566,6 +1620,16 @@ impl HrcEngine {
             + (size.x * size.y) as u64 * (fluence_parts(settings) * light_bytes + direction)
     }
 
+    /// Lights the grid with `beams` too, from the next frame encoded.
+    pub fn set_beams(&mut self, beams: Vec<Beam>) {
+        self.beams = beams;
+    }
+
+    /// The beams set with [`set_beams`](Self::set_beams).
+    pub fn beams(&self) -> &[Beam] {
+        &self.beams
+    }
+
     /// Lights the grid with direct sunlight too, or not (`None`, the
     /// default). Takes effect from the next submission; cheap enough to call
     /// every frame as the sun turns.
@@ -1689,6 +1753,11 @@ impl HrcEngine {
             quadrant: Some(Quadrant::ALL[s.quadrant as usize]),
             level: s.level,
         }));
+        all.extend(self.beams.iter().map(|_| Dispatch {
+            pass: Pass::Beams,
+            quadrant: None,
+            level: 0,
+        }));
         all.push(Dispatch {
             pass: Pass::Resolve,
             quadrant: None,
@@ -1763,11 +1832,96 @@ impl HrcEngine {
         for steps in &self.pairs {
             self.run(&mut pass, steps, &scene, only, &mut timer);
         }
+        self.run_beams(&mut pass, inputs.absorption, only, &mut timer);
         pass.set_pipeline(&self.pipelines.resolve);
         pass.set_bind_group(0, &self.resolve_step.group, &[]);
         pass.set_bind_group(1, &resolve_inputs, &[]);
         dispatch(&mut pass, self.resolve_step.count);
         timer.mark(&mut pass);
+    }
+
+    /// The cells accumulate writes to light `area` from `quadrant`, as
+    /// [`cover`](Self::cover) has them: with those beside it, which the blur
+    /// reads, in whole tiles of the quadrant's own cells.
+    fn accumulated(&self, area: Area, quadrant: Quadrant) -> Area {
+        let size = self.size.as_ivec2();
+        // Every other quadrant's `x` runs along the world's `y`.
+        let tile = if quadrant.index().is_multiple_of(2) {
+            ACCUMULATE_TILE.min(size)
+        } else {
+            ACCUMULATE_TILE.min(size.yx()).yx()
+        };
+        area.grown(1).tiled(tile, self.size)
+    }
+
+    /// Adds each beam's light to the fluence, where the quadrant it comes from
+    /// has just been lit.
+    fn run_beams(
+        &self,
+        pass: &mut ComputePass,
+        absorption: &TextureView,
+        only: Option<Quadrant>,
+        timer: &mut Timer,
+    ) {
+        if self.beams.is_empty() {
+            return;
+        }
+        let pipeline = &self.pipelines.beams;
+        let scene = self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("hrc beams scene"),
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(absorption),
+            }],
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, &scene, &[]);
+        let fresh = Quadrant::ALL.map(|q| {
+            let area = self.areas[q.index() as usize].unwrap_or(Area::all(self.size));
+            let area = self.accumulated(area, q);
+            match only {
+                Some(only) if only != q => [0, 0, -1, -1],
+                _ => [area.min.x, area.min.y, area.max.x - 1, area.max.y - 1],
+            }
+        });
+        // With all that any quadrant's tiles add to it.
+        let lit = self
+            .lit
+            .grown(1)
+            .tiled(IVec2::splat(ACCUMULATE_TILE.max_element()), self.size);
+        for beam in &self.beams {
+            let cells = beam.cells(self.size).and_then(|(min, max)| {
+                let (min, max) = (min.max(lit.min), max.min(lit.max));
+                min.cmplt(max).all().then_some((min, max - min))
+            });
+            if let Some((first, count)) = cells {
+                let bytes = beam_bytes(beam, first, count, fresh, self.origin, self.settings);
+                let uniform = self.device.create_buffer_init(&BufferInitDescriptor {
+                    label: Some("hrc beam"),
+                    contents: &bytes,
+                    usage: BufferUsages::UNIFORM,
+                });
+                let group = self.device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("hrc beam"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: uniform.as_entire_binding(),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: self.working.fluence.as_entire_binding(),
+                        },
+                    ],
+                });
+                pass.set_bind_group(0, &group, &[]);
+                let groups = count.as_uvec2().map(|c| c.div_ceil(BEAM_TILE));
+                pass.dispatch_workgroups(groups.x, groups.y, 1);
+            }
+            timer.mark(pass);
+        }
     }
 
     /// [`encode`](Self::encode) with one quadrant's light only: what reaches
@@ -2153,7 +2307,9 @@ impl HrcEngine {
                     self.pipelines.accumulate.at(step.quadrant % 2, 0),
                     scene.accumulate.as_ref(),
                 ),
-                Pass::Resolve => unreachable!("the blur runs once, after the quadrants"),
+                Pass::Beams | Pass::Resolve => {
+                    unreachable!("beams and the blur run once, after the quadrants")
+                }
                 Pass::Sun | Pass::Bounce => {
                     unreachable!("the sun and bounce run once, before the quadrants")
                 }

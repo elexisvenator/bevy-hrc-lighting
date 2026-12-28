@@ -18,8 +18,8 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use bevy_hrc_lighting::{
-    Background, GlowImage, LightFollow, LightGrid, LightLayer, LightMask, LightShape, LightView,
-    LightingPlugin, RadianceCascades2d, Shading, glow_image, scene_images, write_scene,
+    Background, GlowImage, LightBeam, LightFollow, LightGrid, LightLayer, LightMask, LightShape,
+    LightView, LightingPlugin, RadianceCascades2d, Shading, glow_image, scene_images, write_scene,
 };
 use hrc_lighting::gpu::Headless;
 use hrc_lighting::shapes::Shape;
@@ -851,4 +851,46 @@ fn still_grids_notice_changes() {
         bounced[32][47],
         ringed[32][47]
     );
+}
+
+/// A beam shines the way its entity faces, turns with it, and goes out when
+/// it's hidden, on a grid that's otherwise still.
+#[test]
+fn beams_turn_with_their_entities() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    let beam = LightBeam {
+        radiance: Vec3::splat(6.0),
+        radius: 2.0,
+        half_angle: 0.4,
+        softness: 0.3,
+        reach: 100.0,
+    };
+    // Carried a little ahead of what it's on, at the middle.
+    let holder = world
+        .spawn((Transform::default(), Visibility::default()))
+        .with_child((beam, Transform::from_xyz(4.0, 0.0, 0.0)))
+        .id();
+    let grid = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+    // 20 units right of the middle, up, left and down from it.
+    let around = |app: &mut App| {
+        let pixels = capture(app, &target);
+        [(52, 32), (32, 12), (12, 32), (32, 52)].map(|(x, y): (usize, usize)| pixels[y][x])
+    };
+    let check = |lit: [f32; 4], way: usize| {
+        for (i, v) in lit.into_iter().enumerate() {
+            assert!((v > 0.1) == (i == way), "{lit:?}, facing {way}");
+        }
+    };
+    check(around(&mut app), 0);
+    let up = Transform::from_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+    *app.world_mut().get_mut::<Transform>(holder).unwrap() = up;
+    check(around(&mut app), 1);
+    app.world_mut()
+        .entity_mut(holder)
+        .insert(Visibility::Hidden);
+    assert_eq!(around(&mut app), [0.0; 4]);
 }

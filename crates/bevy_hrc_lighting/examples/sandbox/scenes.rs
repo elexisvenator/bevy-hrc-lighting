@@ -8,7 +8,7 @@ use crate::kinds::*;
 use crate::lamps::{BLUE, COOL, CYAN, GREEN, LampSpec, Motion, PINK, Power, RED, WARM};
 use crate::options::{CELL_SIZES, START_CELL, START_CENTRE, START_ZOOM};
 use crate::sky::Sky;
-use crate::swatches::{Drive, Finish, Swatch, Walk};
+use crate::swatches::{Carried, Drive, Finish, HEADLIGHTS, Swatch, TORCH, Walk};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SceneChoice {
@@ -23,6 +23,8 @@ pub enum SceneChoice {
     /// A few rooms at their real size, with people and furniture, for the
     /// shadows of what doesn't reach the ceiling.
     Shadows,
+    /// The same in the dark, with torches and headlights.
+    Torches,
 }
 
 /// Where a scene is seen from at first.
@@ -60,13 +62,14 @@ impl SceneChoice {
             Self::Demo => demo(),
             Self::U => u_building(),
             Self::Shadows => shadows(),
+            Self::Torches => torches(),
         }
     }
 
     pub fn view(self) -> StartView {
         match self {
             // The finest cells, four pixels each.
-            Self::Shadows => StartView {
+            Self::Shadows | Self::Torches => StartView {
                 centre: Vec2::new(-60.0, 0.0),
                 zoom: CELL_SIZES[0] / 4.0,
                 cell: 0,
@@ -83,7 +86,7 @@ impl SceneChoice {
     pub fn sky(self) -> Sky {
         match self {
             Self::Gallery | Self::Materials | Self::Shadows => Sky::Sun,
-            Self::Demo => Sky::Dark,
+            Self::Demo | Self::Torches => Sky::Dark,
             Self::U => Sky::Planet,
         }
     }
@@ -473,6 +476,7 @@ impl Bays {
             finish,
             drive: None,
             walk: None,
+            beams: &[],
         });
     }
 
@@ -725,6 +729,7 @@ fn shadows() -> SceneContents {
             finish,
             drive: None,
             walk,
+            beams: &[],
         });
     };
     let walk = |by: (f32, f32), speed: f32, start: f32| {
@@ -792,6 +797,136 @@ fn shadows() -> SceneContents {
                 "One small lamp",
                 "M stops it   P cuts the corridor's",
             ),
+        ],
+        swatches,
+    }
+}
+
+/// Rooms in the dark: a bay with a rover driving round it, a store and a hazy
+/// room each with someone looking about, and a corridor with people coming
+/// both ways.
+fn torches() -> SceneContents {
+    let mut c = Canvas::new(SPACE);
+    c.rect(v(322, 392), v(704, 632), WALL);
+    for (min, max) in [
+        (v(326, 396), v(560, 596)),
+        (v(562, 396), v(700, 496)),
+        (v(562, 498), v(700, 596)),
+        (v(326, 598), v(700, 628)),
+    ] {
+        c.rect(min, max, FLOOR);
+    }
+    c.rect(v(562, 498), v(700, 596), HAZE);
+    // Doors.
+    c.rect(v(560, 440), v(562, 450), FLOOR);
+    for x in [400, 620] {
+        c.rect(v(x, 596), v(x + 10, 598), FLOOR);
+    }
+    // Pillars in the bay, and shelves in the store as high as the room.
+    for (x, y) in [(350, 420), (532, 420), (350, 568), (532, 568)] {
+        c.rect(v(x - 4, y - 4), v(x + 4, y + 4), WALL);
+    }
+    for x in [600, 625, 650] {
+        c.rect(v(x, 400), v(x + 4, 436), WALL);
+    }
+
+    // One lamp still works, at the corridor's end.
+    let lamps = vec![LampSpec::new((690.0, 626.0), WARM, 5.0).strip(14.0, 6.0)];
+
+    let mut swatches = Vec::new();
+    let mut put = |x: i32, y: i32, finish, walk, beams: &'static [Carried]| {
+        let half = match finish {
+            Finish::Table => v(8, 8),
+            Finish::Stack => v(13, 5),
+            Finish::Rover => v(30, 19),
+            _ => v(4, 4),
+        };
+        swatches.push(Swatch {
+            min: v(x, y) - half,
+            size: half * 2,
+            finish,
+            drive: matches!(finish, Finish::Rover).then_some(Drive {
+                radius: 100.0,
+                speed: 0.35,
+                heading: 0.35,
+                centre: Vec2::ZERO,
+            }),
+            walk,
+            beams,
+        });
+    };
+    let walk = |by: (f32, f32), speed: f32, start: f32| {
+        Some(Walk {
+            by: Vec2::new(by.0, by.1),
+            speed,
+            start,
+            from: Vec2::ZERO,
+        })
+    };
+    put(441, 496, Finish::Rover, None, HEADLIGHTS);
+    put(530, 470, Finish::Stack, None, &[]);
+    put(540, 520, Finish::Barrel, None, &[]);
+    put(530, 527, Finish::Barrel, None, &[]);
+    put(500, 415, Finish::Table, None, &[]);
+    put(440, 412, Finish::Stack, None, &[]);
+    put(345, 500, Finish::Table, None, &[]);
+    put(441, 580, Finish::Stack, None, &[]);
+    put(526, 440, Finish::Person(2), None, &[]);
+    // The store.
+    put(
+        576,
+        470,
+        Finish::Person(0),
+        walk((190.0, 0.0), 10.0, 0.1),
+        TORCH,
+    );
+    put(660, 476, Finish::Table, None, &[]);
+    put(620, 462, Finish::Barrel, None, &[]);
+    // The haze.
+    put(
+        576,
+        560,
+        Finish::Person(1),
+        walk((180.0, 90.0), 10.0, 0.05),
+        TORCH,
+    );
+    put(650, 530, Finish::Stack, None, &[]);
+    put(640, 566, Finish::Barrel, None, &[]);
+    // The corridor.
+    put(
+        340,
+        608,
+        Finish::Person(3),
+        walk((660.0, 0.0), 20.0, 0.05),
+        TORCH,
+    );
+    put(
+        340,
+        617,
+        Finish::Person(2),
+        walk((660.0, 0.0), 22.0, 1.35),
+        TORCH,
+    );
+    put(430, 624, Finish::Stack, None, &[]);
+
+    let label = |x: f32, y: f32, title, detail| Label {
+        at: Vec2::new(x, y),
+        title,
+        detail,
+    };
+    SceneContents {
+        kinds: c.0,
+        lamps,
+        labels: vec![
+            label(330.0, 378.0, "Headlights", "M stops them"),
+            label(566.0, 378.0, "Torch", "9 shadows   G bounce light"),
+            label(
+                330.0,
+                636.0,
+                "Both ways",
+                "one lamp still works, on the right",
+            ),
+            label(566.0, 636.0, "Haze, above", "Y fog, with bounce light"),
         ],
         swatches,
     }

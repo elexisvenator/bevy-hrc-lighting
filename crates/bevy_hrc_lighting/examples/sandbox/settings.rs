@@ -178,10 +178,11 @@ pub fn setting(section: usize, index: usize) -> &'static Setting {
     &SECTIONS[section].settings[index]
 }
 
-const SCENES: [SceneChoice; 5] = [
+const SCENES: [SceneChoice; 6] = [
     SceneChoice::Gallery,
     SceneChoice::Materials,
     SceneChoice::Shadows,
+    SceneChoice::Torches,
     SceneChoice::Demo,
     SceneChoice::U,
 ];
@@ -223,6 +224,7 @@ pub const SECTIONS: &[Section] = &[
                 about: "Feature gallery: nine rooms, each showing one thing the light \
                         does. Materials: bounce light, fog, normal maps, metal \
                         and more. People and furniture: rooms where they cast shadows. \
+                        Torches and headlights: the same in the dark. \
                         Two rooms: a plain floor to paint on. Open space: a \
                         hull with windows. Changing scene clears what you've painted.",
                 keys: Keys::Next(KeyCode::KeyT, "T"),
@@ -231,6 +233,7 @@ pub const SECTIONS: &[Section] = &[
                         "Feature gallery",
                         "Materials",
                         "People and furniture",
+                        "Torches and headlights",
                         "Two rooms",
                         "Open space",
                     ],

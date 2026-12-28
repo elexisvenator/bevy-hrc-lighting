@@ -175,6 +175,31 @@ pub struct GlowImage {
 #[require(Transform, Visibility)]
 pub struct LightShape(pub Shape);
 
+/// A lamp that shines one way, along its entity's `+x`: a torch, a headlight,
+/// a spotlight. It moves, turns and scales with the entity's
+/// `GlobalTransform` (by the mean of x and y), and hidden ones are off.
+///
+/// Walls stop it, smoke and glass thin it, low things cast shadows in it and
+/// it bounces, as any light does. The lamp itself isn't drawn. Unlike
+/// [`LightShape`]s, each one costs GPU time, for the cells it reaches: fine
+/// for what people and vehicles carry, but make a room's lamps shapes.
+#[derive(Component, Clone, Copy, Debug)]
+#[require(Transform, Visibility)]
+pub struct LightBeam {
+    /// RGB. Straight ahead it lights as a round lamp with this radiance would.
+    pub radiance: Vec3,
+    /// How big the lamp is, in world units: bigger is brighter, with softer
+    /// shadows.
+    pub radius: f32,
+    /// How far to each side it shines, in radians, up to π for all round.
+    pub half_angle: f32,
+    /// How much of that it fades over: 0 for a hard edge, 1 for all of it.
+    pub softness: f32,
+    /// Where it has faded out, in world units. What it costs goes up with
+    /// this squared.
+    pub reach: f32,
+}
+
 /// An image of materials per world unit stretched over a rectangle `size`
 /// world units, centred on the entity (rotation and scale are ignored):
 /// smoke and gas from a simulation, or a painted canvas. Emission in one

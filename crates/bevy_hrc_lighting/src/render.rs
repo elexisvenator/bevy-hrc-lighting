@@ -21,7 +21,7 @@ use hrc_lighting::gpu::wgpu::{
 };
 
 use super::{
-    Background, LightGrid, LightLayer, LightLayerSurface, LightMaskImage, LightShape,
+    Background, LightBeam, LightGrid, LightLayer, LightLayerSurface, LightMaskImage, LightShape,
     LightSurfaceImages, LightView, RadianceCascades2d, Upscale,
 };
 use hrc_lighting::gpu::textures::output_texture;
@@ -29,12 +29,13 @@ use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, shaders}
 use hrc_lighting::reference::hrc::{Quadrant, Settings};
 use hrc_lighting::scene::{SIDE_STEP, valid_side};
 use hrc_lighting::shapes::{GridShape, Outline, Placement, Shape};
-use hrc_lighting::{Bounce, EdgeRing, Sun};
+use hrc_lighting::{Beam, Bounce, EdgeRing, Sun};
 
 pub(super) fn build(render_app: &mut SubApp) {
     render_app
         .init_resource::<ExtractedGrids>()
         .init_resource::<ExtractedShapes>()
+        .init_resource::<ExtractedBeams>()
         .init_resource::<ExtractedLayers>()
         .init_resource::<ImageChanges>()
         .init_resource::<GridEngines>()
@@ -44,6 +45,7 @@ pub(super) fn build(render_app: &mut SubApp) {
             (
                 extract_grids,
                 extract_shapes,
+                extract_beams,
                 extract_layers,
                 extract_changes,
             ),
@@ -127,6 +129,45 @@ fn extract_shapes(
             .filter(|(_, _, visible)| visible.get())
             .map(|(LightShape(shape), transform, _)| in_world(shape, transform)),
     );
+}
+
+/// Every visible beam, in world units, its angle anticlockwise.
+#[derive(Resource, Default)]
+struct ExtractedBeams(Vec<Beam>);
+
+fn extract_beams(
+    mut extracted: ResMut<ExtractedBeams>,
+    beams: Extract<Query<(&LightBeam, &GlobalTransform, &InheritedVisibility)>>,
+) {
+    extracted.0.clear();
+    for (beam, transform, visible) in &beams {
+        if visible.get() {
+            let affine = transform.affine();
+            let ahead = affine.matrix3.x_axis.truncate();
+            let scale = (ahead.length() + affine.matrix3.y_axis.truncate().length()) / 2.0;
+            extracted.0.push(Beam {
+                at: transform.translation().truncate(),
+                angle: ahead.to_angle(),
+                radiance: beam.radiance,
+                radius: beam.radius * scale,
+                half_angle: beam.half_angle,
+                softness: beam.softness,
+                reach: beam.reach * scale,
+            });
+        }
+    }
+}
+
+/// A beam in the world as one in the cells of a grid at `placement`, whose
+/// `y` points down.
+fn beam_in_grid(beam: &Beam, placement: &Placement) -> Beam {
+    Beam {
+        at: placement.to_grid(beam.at),
+        angle: -beam.angle,
+        radius: beam.radius / placement.cell_size,
+        reach: beam.reach / placement.cell_size,
+        ..*beam
+    }
 }
 
 /// A shape in its entity's frame moved into the world.
@@ -219,6 +260,7 @@ struct LitFrom {
     placement: Placement,
     background: Background,
     shapes: Vec<GridShape>,
+    beams: Vec<Beam>,
     /// Each layer's images and when they last changed, and its rectangle.
     layers: Vec<([Option<(AssetId<Image>, u64)>; 3], Vec2, Vec2)>,
     sun: Option<Sun>,
@@ -450,6 +492,7 @@ fn run_engines(
     cameras: Query<(&RadianceCascades2d, &ExtractedView), With<ExtractedCamera>>,
     grids: Res<ExtractedGrids>,
     shapes: Res<ExtractedShapes>,
+    beams: Res<ExtractedBeams>,
     layers: Res<ExtractedLayers>,
     changes: Res<ImageChanges>,
     mut engines: ResMut<GridEngines>,
@@ -499,6 +542,12 @@ fn run_engines(
             placement,
             background: grid.background,
             shapes: in_grid,
+            beams: beams
+                .0
+                .iter()
+                .map(|beam| beam_in_grid(beam, &placement))
+                .filter(|beam| beam.cells(grid.size).is_some())
+                .collect(),
             layers: Vec::new(),
             sun: grid.sun,
             bounce: grid.bounce,
@@ -573,6 +622,7 @@ fn run_engines(
             continue;
         }
         gpu.engine.set_view(&queue, view, rest);
+        gpu.engine.set_beams(from.beams.clone());
         gpu.lit_cells = cells;
         let encoder = ctx.command_encoder();
         if span.is_none() {

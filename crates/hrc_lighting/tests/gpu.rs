@@ -17,7 +17,7 @@ use hrc_lighting::reference::hrc::cones::Cones;
 use hrc_lighting::reference::hrc::rays::{ray_angle, ray_levels};
 use hrc_lighting::reference::hrc::{self, Quadrant, QuadrantView, Settings};
 use hrc_lighting::reference::sun;
-use hrc_lighting::{EdgeRing, Fluence, Material, Scene, Sun};
+use hrc_lighting::{Beam, EdgeRing, Fluence, Material, Scene, Sun};
 
 const SIZE: u32 = 64;
 
@@ -1305,5 +1305,183 @@ fn output_says_what_blocks() {
         assert!(blocks(41, 30) > 100.0, "a wall: {}", blocks(41, 30));
         assert!(blocks(20, 50) > 7.0, "a dead lamp: {}", blocks(20, 50));
         assert!(blocks(27, 20) < -7.0, "a glimmer: {}", blocks(27, 20));
+    }
+}
+
+/// What `engine` lights `scene` with, RGBA a cell.
+fn lit_by(gpu: &Headless, engine: &HrcEngine, scene: &Scene) -> Vec<f32> {
+    let storage = Storage::F32;
+    let textures = SceneTextures::new(&gpu.device, &gpu.queue, scene, storage.scene_format());
+    let output = output_texture(&gpu.device, scene.size(), storage);
+    let view = output.create_view(&Default::default());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    engine.encode(&mut encoder, &textures.inputs(), &view);
+    gpu.queue.submit([encoder.finish()]);
+    gpu.read_texture(&output)
+}
+
+/// The settings that keep light differently: in halves, by quadrant, and
+/// with its spread.
+fn kept_as() -> [Settings; 3] {
+    [(false, false), (true, false), (true, true)].map(|(directional, spread)| Settings {
+        directional,
+        spread,
+        ..Settings::default()
+    })
+}
+
+/// Whichever way a beam points, it lights what's ahead by how wide a round
+/// lamp looks from there, nothing beside or behind it or past a wall, and says it comes
+/// from its lamp.
+#[test]
+fn beams_shine_as_lamps_one_way() {
+    let Some(gpu) = gpu() else { return };
+    let (size, at, radius) = (UVec2::splat(128), Vec2::splat(64.0), 4.0);
+    let radiance = Vec3::new(4.0, 3.0, 2.0);
+    let empty = Scene::with_size(size);
+    let mut worst = 0.0f32;
+    for settings in kept_as() {
+        let mut engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
+        for i in 0..7 {
+            let angle = 0.1 + i as f32 * std::f32::consts::TAU / 7.0;
+            let beam = Beam {
+                at,
+                angle,
+                radiance,
+                radius,
+                half_angle: 0.4,
+                softness: 0.3,
+                reach: 1000.0,
+            };
+            let ahead = Vec2::from_angle(angle);
+            let mut walled = Scene::with_size(size);
+            let wall = at + 30.0 * ahead;
+            walled.fill_circle(wall, 5.0, Material::wall());
+            engine.set_beams(vec![beam]);
+            let light = lit_by(&gpu, &engine, &empty);
+            let tilts = settings
+                .directional
+                .then(|| light_directions(&gpu, &engine));
+            let blocked = lit_by(&gpu, &engine, &walled);
+            for (i, cell) in light.chunks(4).enumerate() {
+                let to = Vec2::new((i % 128) as f32, (i / 128) as f32) + 0.5 - at;
+                let off = to.angle_to(ahead).abs();
+                let what = || format!("{settings:?}, {angle}, {to}");
+                // Clear of the blur, which mixes cells side by side.
+                if off > 0.4 && to.length() * (off - 0.4).min(1.0).sin() > 2.0 {
+                    assert!(cell[..3] == [0.0; 3], "beside, {}: {cell:?}", what());
+                }
+                if off < 0.2 && to.length() > 12.0 {
+                    let looks = 2.0 * (radius / to.length()).asin();
+                    for c in 0..3 {
+                        worst = worst.max((cell[c] / (looks * radiance[c]) - 1.0).abs());
+                    }
+                    if let Some(tilts) = &tilts {
+                        let from = tilts[i].angle_to(-to).abs();
+                        assert!(from < 0.05, "from {from} off, {}", what());
+                    }
+                    if off * to.length() < 1.0 && to.length() > 38.0 {
+                        let got = blocked[4 * i] / cell[0];
+                        assert!(got < 1e-3, "{got} past a wall, {}", what());
+                    }
+                }
+            }
+        }
+    }
+    println!("at worst {worst} off");
+    assert!(worst < 0.01, "{worst}");
+}
+
+/// Beams light a view as they do the whole grid, and light lit in turns
+/// holds them once, however long it's kept and wherever the grid goes.
+#[test]
+fn beams_light_views_the_same() {
+    let Some(gpu) = gpu() else { return };
+    let size = UVec2::new(192, 128);
+    let mut scene = Scene::with_size(size);
+    scene.fill_rect(IVec2::new(90, 20), IVec2::new(94, 70), Material::wall());
+    let beam = |at: Vec2, angle| Beam {
+        at,
+        angle,
+        radiance: Vec3::new(9.0, 7.0, 4.0),
+        radius: 2.0,
+        half_angle: 0.8,
+        softness: 0.5,
+        reach: 150.0,
+    };
+    let beams = vec![
+        beam(Vec2::new(40.0, 60.0), 0.2),
+        beam(Vec2::new(150.0, 30.0), 2.4),
+        beam(Vec2::new(100.0, 120.0), -1.5),
+    ];
+    let same = |a: &[f32], b: &[f32], (min, max): (IVec2, IVec2), what: &str| {
+        for y in min.y..max.y {
+            let row = |x: i32| (y * size.x as i32 + x) as usize * 4;
+            let row = row(min.x)..row(max.x);
+            // Cells out of view don't say what they block.
+            let colours = |v: &[f32]| {
+                let cells = v[row.clone()].chunks(4);
+                cells.flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>()
+            };
+            assert!(colours(a) == colours(b), "{what}, row {y}");
+        }
+    };
+    for settings in kept_as() {
+        let new = |blur| {
+            let settings = Settings { blur, ..settings };
+            let mut engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
+            engine.set_beams(beams.clone());
+            engine
+        };
+        let mut engine = new(true);
+        let whole = lit_by(&gpu, &engine, &scene);
+        for min in [IVec2::new(16, 32), IVec2::new(96, 48), IVec2::new(48, 0)] {
+            let view = (min, min + IVec2::new(80, 48));
+            engine.set_view(&gpu.queue, Some(view), None);
+            let some = lit_by(&gpu, &engine, &scene);
+            same(&some, &whole, view, &format!("{settings:?}, view {min}"));
+        }
+        if !settings.directional {
+            continue;
+        }
+        // In turns, all but the view isn't blurred.
+        let raw = lit_by(&gpu, &new(false), &scene);
+        engine.set_view(&gpu.queue, None, None);
+        lit_by(&gpu, &engine, &scene);
+        let view = (IVec2::new(64, 48), IVec2::new(112, 80));
+        let all = size.as_ivec2();
+        for frame in 0..6 {
+            engine.set_view(&gpu.queue, Some(view), Some(IVec2::ZERO));
+            let lit = lit_by(&gpu, &engine, &scene);
+            let what = format!("{settings:?}, turn {frame}");
+            same(&lit, &whole, view, &what);
+            for (min, max) in [
+                (IVec2::ZERO, IVec2::new(all.x, view.0.y)),
+                (IVec2::new(0, view.1.y), all),
+                (IVec2::new(0, view.0.y), IVec2::new(view.0.x, view.1.y)),
+                (IVec2::new(view.1.x, view.0.y), IVec2::new(all.x, view.1.y)),
+            ] {
+                same(&lit, &raw, (min, max), &what);
+            }
+        }
+        // The grid moves, and the beams with the world.
+        let moved = IVec2::new(16, -16);
+        let mut there = Scene::with_size(size);
+        let to = IVec2::new(90, 20) - moved;
+        there.fill_rect(to, to + IVec2::new(4, 50), Material::wall());
+        let there_beams: Vec<_> = beams
+            .iter()
+            .map(|b| Beam {
+                at: b.at - moved.as_vec2(),
+                ..*b
+            })
+            .collect();
+        let mut fresh = new(true);
+        fresh.set_beams(there_beams.clone());
+        let whole = lit_by(&gpu, &fresh, &there);
+        engine.set_view(&gpu.queue, Some(view), Some(moved));
+        engine.set_beams(there_beams);
+        let lit = lit_by(&gpu, &engine, &there);
+        same(&lit, &whole, view, &format!("{settings:?}, moved"));
     }
 }
