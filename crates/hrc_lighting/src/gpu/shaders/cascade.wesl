@@ -220,6 +220,12 @@ fn ray_start(n: u32, k: u32, column: u32) -> u32 {
     return ((kept_after() * ray_count(n) + k) * columns(n) + column) * max_ray_rows(n);
 }
 
+/// How far after a ray's slot at level `n` its light that shines one way is
+/// kept, with `aimed`: after all the level's rays (`storage.wesl`).
+fn aimed_after(n: u32) -> u32 {
+    return select(1u, 2u, PAIRED) * ray_count(n) * columns(n) * max_ray_rows(n);
+}
+
 /// The slot of the first stored row of cone `c`.
 fn cone_start(n: u32, c: u32, column: u32) -> u32 {
     return (((kept_after() << n) + c) * columns(n) + column) * (HEIGHT >> row_shift(n));

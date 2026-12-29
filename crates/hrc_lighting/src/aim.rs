@@ -15,8 +15,7 @@
 //! other, to meet.
 //!
 //! Lamps cost nothing each, as any in the cascade, but every ray is twice the
-//! size. They alias as other small lamps do. For a few crisp ones, see
-//! [`Beam`](crate::Beam).
+//! size. They alias as other small lamps do.
 
 use std::f32::consts::{PI, TAU};
 use std::ops::Mul;

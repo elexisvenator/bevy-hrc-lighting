@@ -52,8 +52,8 @@ pub struct Settings {
     pub shadows: Shadows,
     /// Keep how far light spreads (`hrc::Settings::spread`).
     pub spread: bool,
-    /// Light that shines one way does in the cascade
-    /// (`hrc::Settings::aimed`), torches as beams of their own otherwise.
+    /// Torches, headlights and screens shine one way
+    /// (`hrc::Settings::aimed`), all round otherwise.
     pub aimed: bool,
     /// Index into `CELL_SIZES`.
     pub cell_size: usize,
@@ -396,16 +396,13 @@ pub const SECTIONS: &[Section] = &[
                 shown: ALWAYS,
             },
             Setting {
-                name: "Torches",
-                about: "How torches and headlights shine one way. In the cascade: worked \
-                        out with all the other light, however many there are, and the \
-                        desks' screens shine one way too. Beams: each a pass of its own, \
-                        with crisper edges, and the screens shine all round.",
+                name: "Aimed lights",
+                about: "Torches, headlights and the desks' screens shine one way. It costs \
+                        the same however many there are. Off, they shine all round.",
                 keys: Keys::Next(KeyCode::Semicolon, ";"),
-                control: Control::Choice {
-                    names: &["Beams", "In the cascade"],
-                    get: |s| usize::from(s.aimed),
-                    set: |s, i| s.aimed = i == 1,
+                control: Control::Switch {
+                    get: |s| s.aimed,
+                    set: |s, on| s.aimed = on,
                 },
                 shown: |s| s.scene == SceneChoice::Torches,
             },

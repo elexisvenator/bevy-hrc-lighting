@@ -35,10 +35,14 @@ fn unaimed() -> Aimed {
     return Aimed(vec3(0.0), 0u);
 }
 
-/// A world cell's tag, as `quadrant` sees it. A scene with none has one texel.
+fn half_of(a: Aimed) -> Aimed {
+    return Aimed(a.light * 0.5, a.tag);
+}
+
+/// A world cell's tag, as `quadrant` sees it. A scene with none has one texel,
+/// of 0, which is also all that reading past it can give.
 fn tag_at(world: vec2<i32>, quadrant: u32) -> u32 {
-    let last = vec2<i32>(textureDimensions(tag_map)) - 1;
-    let tag = textureLoad(tag_map, min(world, last), 0).r;
+    let tag = textureLoad(tag_map, world, 0).r;
     if tag == 0u {
         return 0u;
     }
@@ -110,7 +114,14 @@ fn brightness(light: vec3<f32>) -> f32 {
 /// Both lights in a ray, with one tag for them: that of the only one still to
 /// be seen, or as `both` has it.
 fn both_seen(a: Aimed, b: Aimed, sight: Sight) -> Aimed {
-    if a.tag != b.tag && any(a.light > vec3(0.0)) && any(b.light > vec3(0.0)) {
+    // Most often there's none.
+    if all(b.light <= vec3(0.0)) {
+        return a;
+    }
+    if all(a.light <= vec3(0.0)) {
+        return b;
+    }
+    if a.tag != b.tag {
         if !shows(sight, a.tag) {
             return b;
         }

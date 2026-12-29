@@ -9,7 +9,7 @@
 // Bindings: the pass's parameters, ray levels n and n + 1, cone level n + 1
 // and the cone table. Binding 1 is the pass's output.
 
-import package::cascade::{HALVED_LEVEL, LEVEL, Params, STOP, STOP_RAYS, cone_slot, grid, inside, quadrant, ray_offset, ray_slot, table_slot};
+import package::cascade::{HALVED_LEVEL, LEVEL, Params, STOP, STOP_RAYS, aimed_after, cone_slot, grid, inside, quadrant, ray_offset, ray_slot, table_slot};
 import package::light::{Light, from_cone, from_ray, through};
 import package::march::{march, path};
 import package::interval::{Interval, empty, seen};
@@ -17,6 +17,8 @@ import package::quadrant::to_world;
 import package::rows::{Beside, beside};
 import package::scene::open;
 import package::storage::{StoredInterval, StoredLight, load_interval, load_light};
+@if(aimed)
+import package::storage::load_aimed;
 
 @group(0) @binding(0) var<uniform> params: Params;
 /// Ray levels n and n + 1.
@@ -40,10 +42,26 @@ fn ray(rays_level: u32, probe: vec2<i32>, k: u32) -> Interval {
     if rays_level <= TRACED_HERE {
         return march(probe, path(rays_level, k), grid(), quadrant());
     }
-    if rays_level == LEVEL {
-        return load_interval(rays_here[slot]);
+    let here = rays_level == LEVEL;
+    var stored: StoredInterval;
+    if here {
+        stored = rays_here[slot];
+    } else {
+        stored = rays_up[slot];
     }
-    return load_interval(rays_up[slot]);
+    @if(!aimed) return load_interval(stored);
+    @if(aimed) {
+        var ray = load_interval(stored);
+        if ray.has_aimed {
+            let at = u32(slot) + aimed_after(rays_level);
+            if here {
+                ray.aimed = load_aimed(rays_here[at]);
+            } else {
+                ray.aimed = load_aimed(rays_up[at]);
+            }
+        }
+        return ray;
+    }
 }
 
 /// Whether level n + 1 is on every other row and level n isn't, so an odd row

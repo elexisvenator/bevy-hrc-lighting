@@ -50,8 +50,8 @@ pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 ///                             not from where its lamps are (`E`)
 /// --no-spread                 don't keep how far light spreads (`/`), so
 ///                             all lamps' shadows are as soft
-/// --no-aimed                  torches are beams of their own, not in the
-///                             cascade (`;`)
+/// --no-aimed                  torches, headlights and screens shine all
+///                             round (`;`)
 /// --no-shadows                people and furniture cast none (`9`)
 /// --shadow-length F           lamps' shadows' length over what casts them's
 ///                             height (1)

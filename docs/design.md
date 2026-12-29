@@ -23,7 +23,6 @@ crates/hrc_lighting/         the engine: no Bevy
   src/shapes.rs              shapes and layers in world units, drawn into a grid
   src/edge.rs, sun.rs        light from outside the grid
   src/aim.rs                 lamps in the cascade that shine one way
-  src/beam.rs                beams: such lamps with a pass of their own
   src/reference/             CPU versions: brute force, and the paper's algorithm
   src/gpu/engine.rs          HrcEngine: the compute passes
   src/gpu/paint.rs           Painter: draws shapes and layers on the GPU
@@ -78,25 +77,16 @@ The sun is far narrower than the cascade's angles, so direct sunlight has a pass
 
 ### Lamps that shine one way
 
-There are two ways to make them. Lamps in the cascade can be aimed, for any number of screens, spotlights and torches at next to no cost each. A few that have to be crisp can be beams.
-
-#### Aimed lamps
+Lamps in the cascade can be aimed, for any number of screens, spotlights and torches at next to no cost each. (A few with a pass of their own were tried too, and taken out: see [beams](beams.md).)
 
 Off by default (`Settings::aimed`). A shape with an `Aim` shines one way, by one of up to 256 lobes (`LightLobes` in Bevy): how wide it spreads and over how much of that it fades. A narrow one is a torch, and a wide one that fades all the way is a screen, brightest from straight ahead and dark from the side.
 
 Cells emit the same all round, and rays are bent paths joined from short ones in a few directions. So testing a lamp's direction as a ray picks its light up goes wrong: rays going the wrong way are turned later, and in the worst cells outside the edge as much as three quarters of the lamp's light gets in. Instead the light keeps a tag, its lobe and one of 4096 ways it shines, while rays are joined. It's weighed by them only where a cone gathers it. By then a ray's direction is known to about a cell at whatever distance the light has come from, and those cells get 1 to 3½%.
 
 - **Where two meet in a ray,** which has room for one tag, one that no ray made from it could show is dropped. Two of the same lobe within 22½° keep the way between them. Otherwise both take the brighter's. They have to be close together or in line to meet, and in the tests pairs of them, wide or narrow, put no more light in the wrong place than one by itself.
-- **It costs** twice the memory for rays, one more texture (a tag a cell) and longer shader compiles, whether or not anything is aimed. Without the setting it costs nothing, and those lamps shine all round.
+- **It costs** twice the memory for rays, one more texture (a tag a cell) and longer shader compiles, whether or not anything is aimed. On an RTX 4060 laptop, frames take about 10% longer when nothing is, and 12 to 25% with a torch and a screen in every room. Without the setting it costs nothing, and those lamps shine all round.
+- **Most of that was moving rays to and from memory,** and nearly all rays have no aimed light. So each ray says whether it has any, in a bit of its own, and the light and tag are kept apart, after all of a level's rays, and only written or read for those that do. The shaders do the rest of their work as they would without the setting, with all that's to do with aimed light behind one branch: rays traced where they're used are followed again, reading tags, only if they met light the first time.
 - **The cones, the fluence and all that follows** are as they were: blur, shading, spread, bounce light and fog don't know of it. What walls and fog send back goes every way.
-
-#### Beams
-
-A lamp in a hood of walls does shine one way, but only while cells are much smaller than the hood: on coarser grids the hood shuts it in and it goes dark.
-
-A `Beam` (`LightBeam` in Bevy) has a pass of its own, between the cascade and the blur. Each cell in it looks straight at the lamp, along four rays across the lamp's width, multiplying up what gets through. What it sees, faded towards the beam's edge and its reach, is added to the light of the quadrant the lamp is in, with its tilt and spread. From there on it's light like any other: blurred, shaded, bounced, scattered by fog and stopped by low things, with nothing else having to know of beams.
-
-It costs a dispatch a beam, over the cells in its reach that are lit this frame, each walking up to the whole way to the lamp. Lamps in the cascade cost nothing each, so beams are for what has to have crisp edges, or a steady light from a lamp smaller than a cell.
 
 ### Surface shading
 
@@ -135,8 +125,6 @@ HRC keeps nothing from frame to frame, so it has no ghosting, but whatever chang
 - **Lamps smaller than about 8 cells** alias a little as they move.
 - **Aimed lamps have soft edges,** a few cells wide, however hard their lobe's are, and alias as other small lamps do.
 - **A cell shines one way at most:** where shapes that are aimed overlap others, the last aimed one's way goes for all of the cell's light.
-- **Each beam costs GPU time,** more the further it reaches, unlike other lamps.
-- **A beam starts as wide as a grid cell,** so near its lamp it's blunt on coarse grids.
 - **Lamps in the same quadrant share a highlight,** in their mixed colour, seen from any one surface.
 - **Ambient occlusion only knows what's on screen,** apart from walls.
 - **Low things only cast shadows while they're on screen,** and lamps in the same quadrant share one. With `Settings::spread` that's a wide, faint one, as if from one lamp as wide as they're apart, so in a corridor lined with lamps shadows are fainter than they should be.

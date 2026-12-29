@@ -17,7 +17,8 @@
 //! quadrant's light apart and writes the direction texture
 //! (`Settings::directional`), and `--spread` how far it spreads too
 //! (`Settings::spread`). `--aimed` keeps light that shines one way
-//! (`Settings::aimed`), which costs nearly the same whether a scene has any.
+//! (`Settings::aimed`): the scene `torches` has some, and with others it
+//! times what the setting costs where nothing is aimed.
 //! `--bounce` adds the bounce pass (`Bounce`).
 //! `--view WxH` lights only that many cells in the middle
 //! (`HrcEngine::set_view`), and `--turns` the rest from one quadrant a
@@ -143,6 +144,7 @@ impl Bench {
         let started = Instant::now();
         let mut engine = HrcEngine::new(&gpu.device, size, self.settings, gpu.storage);
         let built = started.elapsed().as_secs_f64() * 1e3;
+        engine.set_lobes(&gpu.queue, example.scene.lobes());
         engine.set_sun(&gpu.queue, self.sun);
         engine.set_bounce(&gpu.queue, self.bounce);
         let lit = self.view.map(|view| {
@@ -406,7 +408,6 @@ fn by_size(bench: &Bench, sizes: &[UVec2]) {
         let passes: Vec<String> = [
             Pass::Sun,
             Pass::Bounce,
-            Pass::Beams,
             Pass::Trace,
             Pass::Extend,
             Pass::Merge,

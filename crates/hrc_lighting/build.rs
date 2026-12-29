@@ -24,7 +24,6 @@ const SHADERS: &[Shader] = &[
     ("extend", &["f16", "aimed"]),
     ("merge", &["f16", "spread", "aimed"]),
     ("accumulate", &["f16", "spread", "aimed"]),
-    ("beams", &["f16", "spread"]),
     ("resolve", &["f16", "spread"]),
     ("sun", &["f16"]),
     ("bounce", &["f16"]),

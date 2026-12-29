@@ -480,7 +480,7 @@ impl Bays {
             finish,
             drive: None,
             walk: None,
-            beams: &[],
+            lights: &[],
         });
     }
 
@@ -733,7 +733,7 @@ fn shadows() -> SceneContents {
             finish,
             drive: None,
             walk,
-            beams: &[],
+            lights: &[],
         });
     };
     let walk = |by: (f32, f32), speed: f32, start: f32| {
@@ -848,7 +848,7 @@ fn torches() -> SceneContents {
     }
 
     let mut swatches = Vec::new();
-    let mut put = |x: i32, y: i32, finish, walk, beams: &'static [Carried]| {
+    let mut put = |x: i32, y: i32, finish, walk, lights: &'static [Carried]| {
         let half = match finish {
             Finish::Table => v(8, 8),
             Finish::Stack => v(13, 5),
@@ -866,7 +866,7 @@ fn torches() -> SceneContents {
                 centre: Vec2::ZERO,
             }),
             walk,
-            beams,
+            lights,
         });
     };
     let walk = |by: (f32, f32), speed: f32, start: f32| {
@@ -941,7 +941,7 @@ fn torches() -> SceneContents {
                 330.0,
                 378.0,
                 "Headlights, screens",
-                "M stops them   ; as beams",
+                "M stops them   ; shines them all round",
             ),
             label(566.0, 378.0, "Torch", "9 shadows   G bounce light"),
             label(

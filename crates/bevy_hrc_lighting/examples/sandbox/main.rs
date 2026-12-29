@@ -126,7 +126,6 @@ fn main() {
                 sync_scene,
                 animate_lamps,
                 swatches::drive,
-                swatches::swap_beams,
                 capture,
             )
                 .chain(),

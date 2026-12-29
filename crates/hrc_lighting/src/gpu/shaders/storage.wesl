@@ -8,7 +8,7 @@
 // conventions allow (`src/scene.rs`), with about 3 significant digits.
 
 @if(aimed)
-import package::aim::{AIMED, Aimed};
+import package::aim::{AIMED, Aimed, unaimed};
 import package::interval::Interval;
 import package::light::{Light, LUMINANCE, MOST_SINE, spread_of};
 import package::wedges::power_of_two;
@@ -21,33 +21,25 @@ const MOST_RADIANCE: f32 = 65000.0;
 /// 2¹⁶, as half floats have.
 const LEAST_EXPONENT: i32 = -47;
 
-/// With `aimed`, 8 bytes more for the light that shines one way: RGB as the
-/// rest has it, then its tag in 20 bits, without `AIMED`. The 8 above are free.
-@if(f16 && aimed)
-struct StoredInterval {
-    packed: vec4<u32>,
-}
+// With `aimed`, a level's buffer has as much again after its intervals, for
+// the light in each that shines one way (`aimed_after`). Few rays have any, so
+// each interval says whether it does, and only then is the rest written or
+// read: most of what `aimed` costs is moving rays to and from memory.
 
-@if(f16 && !aimed)
+@if(f16)
 struct StoredInterval {
     /// Radiance as three 12-bit floats, and √(1 − transmittance) in 9, 10 and
     /// 9 bits: exact for nothing in the way and for a wall, and fine for thin
-    /// haze, which the transmittance itself in as many bits would lose.
+    /// haze, which the transmittance itself in as many bits would lose. With
+    /// `aimed`, 9 bits each, then whether it has light that shines one way.
     packed: vec2<u32>,
 }
 
-@if(!f16 && !aimed)
+@if(!f16)
 struct StoredInterval {
+    /// With `aimed`, `.w` is 1 if it has light that shines one way.
     radiance: vec4<f32>,
     transmittance: vec4<f32>,
-}
-
-@if(!f16 && aimed)
-struct StoredInterval {
-    radiance: vec4<f32>,
-    transmittance: vec4<f32>,
-    /// The tag is in `.w`, as a number: floats hold all of them exactly.
-    aimed: vec4<f32>,
 }
 
 /// A cone's light, and its tilt (`light.wesl`).
@@ -98,49 +90,87 @@ fn unpack_radiance(w: vec2<u32>) -> vec3<f32> {
     return vec3(rg, b);
 }
 
+/// The most that green's √(1 − transmittance) is stored as.
+@if(f16 && !aimed)
+const MOST_GREEN: u32 = 1023u;
+@if(f16 && aimed)
+const MOST_GREEN: u32 = 511u;
+
+/// Set in `packed.y` of an interval that has light that shines one way.
+@if(f16 && aimed)
+const HAS_AIMED: u32 = 0x40000u;
+
+/// All of `i` but its light that shines one way, for which see `store_aimed`.
 @if(f16)
 fn store_interval(i: Interval) -> StoredInterval {
     let blocked = vec3<u32>(
-        sqrt(saturate(1.0 - i.transmittance.rgb)) * vec3(511.0, 1023.0, 511.0) + 0.5,
+        sqrt(saturate(1.0 - i.transmittance.rgb)) * vec3(511.0, f32(MOST_GREEN), 511.0) + 0.5,
     );
     let packed = pack_radiance(i.radiance.rgb)
         | vec2(0u, blocked.r | (blocked.g << 9u) | (blocked.b << 19u));
     @if(!aimed) return StoredInterval(packed);
-    @if(aimed) return StoredInterval(vec4(
-        packed,
-        pack_radiance(i.aimed.light) | vec2(0u, i.aimed.tag & (AIMED - 1u)),
-    ));
+    @if(aimed) return StoredInterval(packed | vec2(0u, select(0u, HAS_AIMED, i.has_aimed)));
 }
 
 @else
 fn store_interval(i: Interval) -> StoredInterval {
     @if(!aimed) return StoredInterval(i.radiance, i.transmittance);
     @if(aimed) return StoredInterval(
-        i.radiance,
+        vec4(i.radiance.rgb, select(0.0, 1.0, i.has_aimed)),
         i.transmittance,
-        vec4(i.aimed.light, f32(i.aimed.tag)),
     );
 }
 
+/// All of an interval but its light that shines one way.
 @if(f16)
 fn load_interval(s: StoredInterval) -> Interval {
     let w = s.packed;
-    let blocked = vec3<f32>(vec3(w.y & 511u, (w.y >> 9u) & 1023u, (w.y >> 19u) & 511u))
-        * vec3(1.0 / 511.0, 1.0 / 1023.0, 1.0 / 511.0);
-    let radiance = vec4(unpack_radiance(w.xy), 0.0);
+    let blocked = vec3<f32>(vec3(w.y & 511u, (w.y >> 9u) & MOST_GREEN, (w.y >> 19u) & 511u))
+        * vec3(1.0 / 511.0, 1.0 / f32(MOST_GREEN), 1.0 / 511.0);
+    let radiance = vec4(unpack_radiance(w), 0.0);
     let transmittance = vec4(1.0 - blocked * blocked, 1.0);
     @if(!aimed) return Interval(radiance, transmittance);
-    @if(aimed) return Interval(
-        radiance,
-        transmittance,
-        Aimed(unpack_radiance(w.zw), AIMED | (w.w & (AIMED - 1u))),
-    );
+    @if(aimed) return Interval(radiance, transmittance, unaimed(), has_aimed(s));
 }
 
 @else
 fn load_interval(s: StoredInterval) -> Interval {
     @if(!aimed) return Interval(s.radiance, s.transmittance);
-    @if(aimed) return Interval(s.radiance, s.transmittance, Aimed(s.aimed.rgb, u32(s.aimed.w)));
+    @if(aimed) return Interval(vec4(s.radiance.rgb, 0.0), s.transmittance, unaimed(), has_aimed(s));
+}
+
+/// Whether a stored interval does, so it's worth loading.
+@if(aimed && f16)
+fn has_aimed(s: StoredInterval) -> bool {
+    return (s.packed.y & HAS_AIMED) != 0u;
+}
+
+@if(aimed && !f16)
+fn has_aimed(s: StoredInterval) -> bool {
+    return s.radiance.w != 0.0;
+}
+
+/// Light that shines one way, in the place of an interval: RGB as intervals
+/// have it, then its tag in 20 bits, without `AIMED`.
+@if(aimed && f16)
+fn store_aimed(a: Aimed) -> StoredInterval {
+    return StoredInterval(pack_radiance(a.light) | vec2(0u, a.tag & (AIMED - 1u)));
+}
+
+/// The tag is in `.w`, as a number: floats hold all of them exactly.
+@if(aimed && !f16)
+fn store_aimed(a: Aimed) -> StoredInterval {
+    return StoredInterval(vec4(a.light, f32(a.tag)), vec4(0.0));
+}
+
+@if(aimed && f16)
+fn load_aimed(s: StoredInterval) -> Aimed {
+    return Aimed(unpack_radiance(s.packed), AIMED | (s.packed.y & (AIMED - 1u)));
+}
+
+@if(aimed && !f16)
+fn load_aimed(s: StoredInterval) -> Aimed {
+    return Aimed(s.radiance.rgb, u32(s.radiance.w));
 }
 
 @if(f16 && !spread)

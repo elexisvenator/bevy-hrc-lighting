@@ -5,7 +5,7 @@
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightBeam, LightShape};
+use bevy_hrc_lighting::LightShape;
 use hrc_lighting::Material;
 use hrc_lighting::shapes::Shape;
 use hrc_lighting::{Aim, Lobe};
@@ -13,15 +13,22 @@ use hrc_lighting::{Aim, Lobe};
 use crate::canvas::canvas_to_world;
 use crate::kinds::per_unit;
 use crate::settings::Settings;
-use crate::swatches::{HEADLIGHT, TORCH_BEAM};
 
 /// Lamp radius in world units unless a scene says otherwise.
 pub const LAMP_RADIUS: f32 = 16.0;
 
 /// How the lights that shine one way spread, for `LightLobes`.
 pub const LOBES: [Lobe; 3] = [
-    lobe_of(&TORCH_BEAM),
-    lobe_of(&HEADLIGHT),
+    // A torch.
+    Lobe {
+        half_angle: 0.4,
+        softness: 0.6,
+    },
+    // A headlight.
+    Lobe {
+        half_angle: 0.42,
+        softness: 0.7,
+    },
     // A screen: brightest from straight ahead, and gone from the side.
     Lobe {
         half_angle: 1.5,
@@ -31,13 +38,6 @@ pub const LOBES: [Lobe; 3] = [
 pub const TORCH_LOBE: u8 = 0;
 pub const HEADLIGHT_LOBE: u8 = 1;
 pub const SCREEN_LOBE: u8 = 2;
-
-const fn lobe_of(beam: &LightBeam) -> Lobe {
-    Lobe {
-        half_angle: beam.half_angle,
-        softness: beam.softness,
-    }
-}
 
 /// A lamp a scene places.
 #[derive(Clone, Copy, Debug)]

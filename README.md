@@ -48,7 +48,6 @@ The idea and the algorithm are theirs. This project has no connection with them,
 **In Bevy**
 - Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
 - Give a shape an `Aim` and it shines one way, turning with its entity: any number of screens, spotlights and torches (with `Settings::aimed`)
-- Or make it a `LightBeam`, for a few with crisp edges
 - Images as light sources and blockers, for simulated smoke or painted maps (`LightLayer`)
 - Grids that follow the camera and change resolution as it zooms (`LightFollow`)
 - Masks for what's lit and what's left as drawn (`LightMask`)

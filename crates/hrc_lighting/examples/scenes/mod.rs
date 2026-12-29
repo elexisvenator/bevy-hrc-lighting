@@ -10,7 +10,7 @@
 use std::f32::consts::{PI, TAU};
 
 use glam::{IVec2, UVec2, Vec2, Vec3};
-use hrc_lighting::{EdgeRing, Material, Scene};
+use hrc_lighting::{EdgeRing, Lobe, Material, Scene, Tag};
 
 pub struct Example {
     pub name: &'static str,
@@ -39,6 +39,7 @@ pub fn by_name(name: &str, size: u32) -> Option<Example> {
         "room" => room,
         "smoke" => smoke,
         "stress" => stress,
+        "torches" => torches,
         _ => return None,
     };
     Some(make(size))
@@ -57,8 +58,10 @@ pub fn oblong(name: &str, size: UVec2) -> Option<Example> {
             let (to, from) = (IVec2::new(x, y), IVec2::new(x, y) + offset);
             scene.set(to, square.scene.get(from));
             scene.set_open(to, square.scene.open(from));
+            scene.set_tag(to, square.scene.tag(from));
         }
     }
+    scene.set_lobes(square.scene.lobes().to_vec());
     Some(Example { scene, ..square })
 }
 
@@ -203,6 +206,73 @@ pub fn smoke(size: u32) -> Example {
     );
     Example {
         name: "smoke",
+        scene,
+        ring: EdgeRing::dark(),
+        exposure: 4.0,
+    }
+}
+
+/// Sixteen rooms joined by doors, each with a torch and a screen that shine
+/// one way and every third with a lamp that doesn't, for timing
+/// `Settings::aimed`: most rays hold some light that's aimed.
+pub fn torches(size: u32) -> Example {
+    let l = Layout::new(size);
+    let mut scene = Scene::new(size);
+    scene.set_lobes(vec![
+        Lobe {
+            half_angle: 0.4,
+            softness: 0.6,
+        },
+        Lobe {
+            half_angle: 1.5,
+            softness: 1.0,
+        },
+    ]);
+    for i in 0..5 {
+        let at = (32 * i).min(127);
+        scene.fill_rect(l.cell(at, 0), l.cell(at + 1, 128), Material::wall());
+        scene.fill_rect(l.cell(0, at), l.cell(128, at + 1), Material::wall());
+    }
+    for i in 0..4 {
+        for wall in [32, 64, 96] {
+            let door = 32 * i + 12;
+            scene.fill_rect(
+                l.cell(wall, door),
+                l.cell(wall + 1, door + 8),
+                Material::EMPTY,
+            );
+            scene.fill_rect(
+                l.cell(door, wall),
+                l.cell(door + 8, wall + 1),
+                Material::EMPTY,
+            );
+        }
+    }
+    let mut lamp = |x: f32, y: f32, radius: f32, light: Vec3, tag: Tag| {
+        let (at, radius) = (l.at(x, y), l.length(radius).max(1.0));
+        scene.fill_circle(at, radius, Material::lamp(light));
+        let (min, max) = ((at - radius).floor(), (at + radius).ceil());
+        for y in min.y as i32..max.y as i32 {
+            for x in min.x as i32..max.x as i32 {
+                let cell = IVec2::new(x, y);
+                if (cell.as_vec2() + 0.5).distance(at) <= radius {
+                    scene.set_tag(cell, tag);
+                }
+            }
+        }
+    };
+    for room in 0..16 {
+        let (x, y) = ((room % 4 * 32) as f32, (room / 4 * 32) as f32);
+        let turn = room as f32 * 2.4;
+        lamp(x + 16.0, y + 16.0, 0.5, WARM * 30.0, Tag::new(0, turn));
+        let screen = Vec3::new(0.3, 0.8, 1.0) * 6.0;
+        lamp(x + 6.0, y + 24.0, 1.0, screen, Tag::new(1, turn + 1.0));
+        if room % 3 == 0 {
+            lamp(x + 25.0, y + 7.0, 1.0, WARM * 4.0, Tag::NONE);
+        }
+    }
+    Example {
+        name: "torches",
         scene,
         ring: EdgeRing::dark(),
         exposure: 4.0,

@@ -19,8 +19,6 @@ pub struct Passes {
     pub merge: &'static str,
     /// Add one quadrant's light to every cell.
     pub accumulate: &'static str,
-    /// Add light that shines one way.
-    pub beams: &'static str,
     /// Blur and write the output texture.
     pub resolve: &'static str,
     /// Direct sunlight, before the quadrants (in the scene texture format).
@@ -36,7 +34,6 @@ pub const F32: Passes = Passes {
     extend: compiled!("extend"),
     merge: compiled!("merge"),
     accumulate: compiled!("accumulate"),
-    beams: compiled!("beams"),
     resolve: compiled!("resolve"),
     sun: compiled!("sun"),
     bounce: compiled!("bounce"),
@@ -48,7 +45,6 @@ pub const F16: Passes = Passes {
     extend: compiled!("extend_f16"),
     merge: compiled!("merge_f16"),
     accumulate: compiled!("accumulate_f16"),
-    beams: compiled!("beams_f16"),
     resolve: compiled!("resolve_f16"),
     sun: compiled!("sun_f16"),
     bounce: compiled!("bounce_f16"),
@@ -58,7 +54,6 @@ pub const F16: Passes = Passes {
 pub const F32_SPREAD: Passes = Passes {
     merge: compiled!("merge_spread"),
     accumulate: compiled!("accumulate_spread"),
-    beams: compiled!("beams_spread"),
     resolve: compiled!("resolve_spread"),
     ..F32
 };
@@ -67,7 +62,6 @@ pub const F32_SPREAD: Passes = Passes {
 pub const F16_SPREAD: Passes = Passes {
     merge: compiled!("merge_f16_spread"),
     accumulate: compiled!("accumulate_f16_spread"),
-    beams: compiled!("beams_f16_spread"),
     resolve: compiled!("resolve_f16_spread"),
     ..F16
 };
@@ -143,13 +137,12 @@ pub fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderM
 
 impl Passes {
     /// Every shader, by name.
-    pub fn all(&self) -> [(&'static str, &'static str); 8] {
+    pub fn all(&self) -> [(&'static str, &'static str); 7] {
         [
             ("trace", self.trace),
             ("extend", self.extend),
             ("merge", self.merge),
             ("accumulate", self.accumulate),
-            ("beams", self.beams),
             ("resolve", self.resolve),
             ("sun", self.sun),
             ("bounce", self.bounce),
@@ -222,7 +215,7 @@ mod tests {
                     let passes = Passes::new(f16, spread, aimed).all();
                     passes.map(|(_, source)| source.contains("tag_map"))
                 };
-                assert_eq!(aims(false), [false; 8]);
+                assert_eq!(aims(false), [false; 7]);
                 let [trace, _, merge, accumulate, ..] = aims(true);
                 assert!(trace && merge && accumulate);
             }

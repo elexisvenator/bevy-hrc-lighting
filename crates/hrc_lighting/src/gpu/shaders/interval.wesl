@@ -2,7 +2,7 @@
 // `src/interval.rs`. Segments join like premultiplied alpha.
 
 @if(aimed)
-import package::aim::{Aimed, Sight, both_seen, seen_in_cone, unaimed};
+import package::aim::{Aimed, seen_in_cone, unaimed};
 
 /// What a segment does to light travelling to its near end: the radiance it
 /// adds (`.rgb`) and the fraction of light from beyond it that gets through
@@ -20,12 +20,15 @@ struct Interval {
     radiance: vec4<f32>,
     transmittance: vec4<f32>,
     aimed: Aimed,
+    /// Whether `aimed` has any. A ray as it's loaded may say so and leave it
+    /// for whoever wants it to load.
+    has_aimed: bool,
 }
 
 /// A segment that adds nothing and blocks nothing.
 fn empty() -> Interval {
     @if(!aimed) return Interval(vec4(0.0), vec4(1.0));
-    @if(aimed) return Interval(vec4(0.0), vec4(1.0), unaimed());
+    @if(aimed) return Interval(vec4(0.0), vec4(1.0), unaimed(), false);
 }
 
 /// Absorption per cell below which a cell counts as not dimming its own
@@ -56,52 +59,30 @@ fn through_cell(m: March, emission: vec3<f32>, absorption: vec3<f32>, span: f32)
     return March(m.radiance + emission * share, depth, beyond);
 }
 
-/// `near` followed by `far`, which lies beyond it, for ray `k` of level `n`.
-@if(aimed)
-fn join(near: Interval, far: Interval, n: u32, k: u32) -> Interval {
-    let behind = Aimed(near.transmittance.rgb * far.aimed.light, far.aimed.tag);
-    return Interval(
-        near.radiance + near.transmittance * far.radiance,
-        near.transmittance * far.transmittance,
-        both_seen(near.aimed, behind, Sight(n, k)),
-    );
+/// `near` followed by `far`, which lies beyond it, but for light that shines
+/// one way.
+fn join(near: Interval, far: Interval) -> Interval {
+    let radiance = near.radiance + near.transmittance * far.radiance;
+    let transmittance = near.transmittance * far.transmittance;
+    @if(!aimed) return Interval(radiance, transmittance);
+    @if(aimed) return Interval(radiance, transmittance, unaimed(), false);
 }
 
-@else
-fn join(near: Interval, far: Interval, n: u32, k: u32) -> Interval {
-    return Interval(
-        near.radiance + near.transmittance * far.radiance,
-        near.transmittance * far.transmittance,
-    );
-}
-
-/// The average of two intervals, component by component, for ray `k` of level
-/// `n`.
-@if(aimed)
-fn average(a: Interval, b: Interval, n: u32, k: u32) -> Interval {
-    return Interval(
-        (a.radiance + b.radiance) * 0.5,
-        (a.transmittance + b.transmittance) * 0.5,
-        both_seen(half_of(a.aimed), half_of(b.aimed), Sight(n, k)),
-    );
-}
-
-@else
-fn average(a: Interval, b: Interval, n: u32, k: u32) -> Interval {
-    return Interval(
-        (a.radiance + b.radiance) * 0.5,
-        (a.transmittance + b.transmittance) * 0.5,
-    );
-}
-
-@if(aimed)
-fn half_of(a: Aimed) -> Aimed {
-    return Aimed(a.light * 0.5, a.tag);
+/// The average of two intervals, component by component, but for light that
+/// shines one way.
+fn average(a: Interval, b: Interval) -> Interval {
+    let radiance = (a.radiance + b.radiance) * 0.5;
+    let transmittance = (a.transmittance + b.transmittance) * 0.5;
+    @if(!aimed) return Interval(radiance, transmittance);
+    @if(aimed) return Interval(radiance, transmittance, unaimed(), false);
 }
 
 /// The radiance the segment adds, as far as cone `c` of level `n` sees it.
 @if(aimed)
 fn seen(i: Interval, n: u32, c: u32) -> vec3<f32> {
+    if !i.has_aimed {
+        return i.radiance.rgb;
+    }
     return i.radiance.rgb + seen_in_cone(i.aimed, n, c);
 }
 

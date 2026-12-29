@@ -38,29 +38,59 @@ fn march(probe: vec2<i32>, path: u32, size: vec2<i32>, quadrant: u32) -> Interva
     let first = path * PATH_CELLS;
     let count = u32(paths[first].w);
     var m = start();
-    @if(aimed) var aimed = unaimed();
     for (var i = 0u; i < count; i++) {
-        let step = paths[first + i];
-        let cell = probe + vec2<i32>(step.xy);
-        let inside = all(cell >= vec2(0)) && all(cell < size);
-        let world = to_world(clamp(cell, vec2(0), size - 1), size, quadrant);
-        let span = select(0.0, step.z, inside);
-        @if(!aimed) {
-            m = through_cell(m, emission(world), absorption(world), span);
-        }
-        @if(aimed) {
-            let dark = March(vec3(0.0), m.depth, m.transmittance);
-            let next = through_cell(dark, emission(world), absorption(world), span);
-            let tag = tag_at(world, quadrant);
-            if tag == 0u {
-                m.radiance += next.radiance;
-            } else {
-                aimed = both(aimed, Aimed(next.radiance, tag));
-            }
-            m.depth = next.depth;
-            m.transmittance = next.transmittance;
-        }
+        let at = crossed(probe, paths[first + i], size, quadrant);
+        m = through_cell(m, emission(at.world), absorption(at.world), at.span);
     }
-    @if(!aimed) return Interval(vec4(m.radiance, 0.0), vec4(m.transmittance, 1.0));
-    @if(aimed) return Interval(vec4(m.radiance, 0.0), vec4(m.transmittance, 1.0), aimed);
+    let radiance = vec4(m.radiance, 0.0);
+    let transmittance = vec4(m.transmittance, 1.0);
+    @if(!aimed) return Interval(radiance, transmittance);
+    @if(aimed) {
+        // Few rays meet any light, and only theirs is worth looking into.
+        if any(m.radiance > vec3(0.0)) {
+            return march_lit(probe, path, size, quadrant);
+        }
+        return Interval(radiance, transmittance, unaimed(), false);
+    }
+}
+
+/// `march`, for rays that meet light, keeping what shines one way apart.
+@if(aimed)
+fn march_lit(probe: vec2<i32>, path: u32, size: vec2<i32>, quadrant: u32) -> Interval {
+    let first = path * PATH_CELLS;
+    let count = u32(paths[first].w);
+    var m = start();
+    var aimed = unaimed();
+    for (var i = 0u; i < count; i++) {
+        let at = crossed(probe, paths[first + i], size, quadrant);
+        let dark = March(vec3(0.0), m.depth, m.transmittance);
+        let next = through_cell(dark, emission(at.world), absorption(at.world), at.span);
+        let tag = tag_at(at.world, quadrant);
+        if tag == 0u {
+            m.radiance += next.radiance;
+        } else {
+            aimed = both(aimed, Aimed(next.radiance, tag));
+        }
+        m.depth = next.depth;
+        m.transmittance = next.transmittance;
+    }
+    return Interval(
+        vec4(m.radiance, 0.0),
+        vec4(m.transmittance, 1.0),
+        aimed,
+        any(aimed.light > vec3(0.0)),
+    );
+}
+
+/// A cell a path crosses, and how far it goes through it.
+struct Crossed {
+    world: vec2<i32>,
+    span: f32,
+}
+
+fn crossed(probe: vec2<i32>, step: vec4<f32>, size: vec2<i32>, quadrant: u32) -> Crossed {
+    let cell = probe + vec2<i32>(step.xy);
+    let inside = all(cell >= vec2(0)) && all(cell < size);
+    let world = to_world(clamp(cell, vec2(0), size - 1), size, quadrant);
+    return Crossed(world, select(0.0, step.z, inside));
 }
