@@ -11,8 +11,8 @@ use std::task::{Context, Poll, Waker};
 use super::{Storage, unpack_light};
 use glam::Vec3;
 use wgpu::{
-    Buffer, BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Device, DeviceDescriptor,
-    Extent3d, Features, Instance, InstanceDescriptor, MapMode, PollType, Queue,
+    Backends, Buffer, BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Device,
+    DeviceDescriptor, Extent3d, Features, Instance, InstanceDescriptor, MapMode, PollType, Queue,
     RequestAdapterOptions, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
     Texture,
 };
@@ -35,9 +35,19 @@ impl Headless {
     /// and close many, and when the last closed, the GPU's driver was
     /// unloaded with a thread of its own still running, which at times
     /// crashed (NVIDIA, Vulkan).
+    ///
+    /// Leaves OpenGL out, unless `WGPU_BACKEND` asks for it: wgpu starts all
+    /// it may use to see what there is, and with many tests starting it at
+    /// once, NVIDIA's OpenGL driver at times never came back.
     pub fn new() -> Option<Self> {
         static KEPT: OnceLock<Device> = OnceLock::new();
-        let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = Instance::new(
+            InstanceDescriptor {
+                backends: Backends::PRIMARY,
+                ..InstanceDescriptor::new_without_display_handle()
+            }
+            .with_env(),
+        );
         let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default())).ok()?;
         let info = adapter.get_info();
         // Timing and f16 when the adapter has them (`SHADER_F16` lets Mesa's
