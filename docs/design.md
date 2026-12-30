@@ -55,7 +55,7 @@ Tests that need a GPU skip themselves without one.
 - **A light range.** With `Settings::range` the cascade stops at the level that reaches it. At the stop, each cone takes what its two edge rays see. A hard stop there, or fading the last levels, made whole quadrants of a moving lamp's light blink.
 - **Only every other row** is stored from level 4 up, where neighbouring rows are nearly alike: up to a quarter less memory.
 - **Only what's seen.** When a view covers part of a grid, each level works out only the rays and cones that view needs. What's shown is the same to the bit.
-- **Small storage.** Rays take 8 bytes and cones' light 8, as packed half floats.
+- **Small storage.** Rays take 8 bytes: the brightest channel of their light as a half float, and a byte for each channel's share of that and for how much of it they block, on a curve that's finest near clear and opaque. Cones' light takes 8, as half floats. Next to full floats, the light in a typical cell is 0.1% off and in the worst 1%.
 - **Oblong grids.** Each side can be a power of two or a multiple of 64, so a grid can fit the screen.
 - **Lamps count cover as an alpha.** A lamp covering a tenth of a cell gives a tenth of its light, however dense it is, so its light stays steady as it moves by less than a cell.
 
@@ -65,11 +65,11 @@ Tests that need a GPU skip themselves without one.
 
 With `Settings::directional` the four quadrants are kept apart: the light from each 90° wedge in its own colour, and where in the wedge it comes from on average (its *tilt*). A lone lamp's direction is good to about 3°. Bounce light and surface shading both read it.
 
-`Settings::spread` also keeps how far round that direction each quadrant's light spreads: the average of the sine squared, merged through the cascade like the tilt. From it, a lamp of radius 6 cells looks 7 wide at any distance and one of 16 looks 17; the cascade blurs small ones, so one of 2 looks 4. In half floats a cone still takes 8 bytes: its light shares an exponent, which leaves room. It's a build of the shaders of its own, so without it nothing is worked out or stored for it.
+`Settings::spread` also keeps how far round that direction each quadrant's light spreads: the average of the sine squared, merged through the cascade like the tilt. From it, a lamp of radius 6 cells looks 7 wide at any distance and one of 16 looks 17; the cascade blurs small ones, so one of 2 looks 4. A cone still takes 8 bytes: the direction and the spread have 8 bits each, where the direction alone has 16. That puts the direction about 0.1° off in most cells and 3 to 4° in the worst of a thousand. It's a build of the shaders of its own, so without it nothing is worked out or stored for it.
 
 ### Bounce light
 
-A pass before the cascade turns last frame's light into this frame's emission, so each frame adds a bounce and the light settles over a few frames. Walls send back the light of the open cell beside each face, tinted by their albedo. Media such as smoke scatter part of what they absorb, so fog glows where light crosses it.
+The pass that prepares the scene for the cascade adds last frame's light to this frame's emission, so each frame adds a bounce and the light settles over a few frames. Walls send back the light of the open cell beside each face, tinted by their albedo. Media such as smoke scatter part of what they absorb, so fog glows where light crosses it.
 
 ### The sun
 
@@ -84,7 +84,7 @@ Off by default (`Settings::aimed`). A shape with an `Aim` shines one way, by one
 Cells emit the same all round, and rays are bent paths joined from short ones in a few directions. So testing a lamp's direction as a ray picks its light up goes wrong: rays going the wrong way are turned later, and in the worst cells outside the edge as much as three quarters of the lamp's light gets in. Instead the light keeps a tag, its lobe and one of 4096 ways it shines, while rays are joined. It's weighed by them only where a cone gathers it. By then a ray's direction is known to about a cell at whatever distance the light has come from, and those cells get 1 to 3½%.
 
 - **Where two meet in a ray,** which has room for one tag, one that no ray made from it could show is dropped. Two of the same lobe within 22½° keep the way between them. Otherwise both take the brighter's. They have to be close together or in line to meet, and in the tests pairs of them, wide or narrow, put no more light in the wrong place than one by itself.
-- **It costs** twice the memory for rays, one more texture (a tag a cell) and longer shader compiles, whether or not anything is aimed. On an RTX 4060 laptop, frames take about 10% longer when nothing is, and 12 to 25% with a torch and a screen in every room. Without the setting it costs nothing, and those lamps shine all round.
+- **It costs** twice the memory for rays, one more texture (a tag a cell) and longer shader compiles, whether or not anything is aimed. On an RTX 4060 laptop, lighting takes 4 to 10% longer when nothing is, the least on the largest grids. With a torch and a screen in every room it takes 48% longer on a 256² grid (0.2 ms), 39% on 512² (0.5 ms), 29% on 1024² (1.4 ms) and 12% on 2048² (2.8 ms). Without the setting it costs nothing, and those lamps shine all round.
 - **Most of that was moving rays to and from memory,** and nearly all rays have no aimed light. So each ray says whether it has any, in a bit of its own, and the light and tag are kept apart, after all of a level's rays, and only written or read for those that do. The shaders do the rest of their work as they would without the setting, with all that's to do with aimed light behind one branch: rays traced where they're used are followed again, reading tags, only if they met light the first time.
 - **The cones, the fluence and all that follows** are as they were: blur, shading, spread, bounce light and fog don't know of it. What walls and fog send back goes every way.
 
@@ -104,10 +104,45 @@ A prototype, off by default (`Shading::shadows`). Tables, crates and people don'
 - **Many lamps:** each quadrant's light casts a shadow of its own and loses only its own light, so the cost doesn't grow with the lamps. Lamps on opposite sides make two faint shadows, and coloured lamps tinted ones. Lamps in the same quadrant make one, between them.
 - **Softness:** 16 rays a quadrant (4 a pixel at half resolution, averaged over 2×2) fan out over the light's width, so shadows are sharp where a thing stands and soft at the tip. With `Settings::spread` that's how wide the light looks from there: a strip light's shadows are soft, a small lamp's sharp, and those of light off walls next to nothing. Without, it's `shadow_softness` for every lamp.
 - **The sun** is taken out of the quadrants' light again and casts its own shadows, at full resolution, with their own length. They're crisp, and only looked for where the sun gets to.
+- **Most of the floor has nothing near that could shade it,** and most of the cost was finding that out for each pixel. So two small passes first find how high things stand in each tile of 16 pixels or more, then the most that could reach each tile from the tiles round it. Pixels no higher than that skip the search, for ambient occlusion too, and the rest stop their rays once above everything near. The picture is the same. At 1920 × 1080 on an RTX 4060 laptop with its clock held at 1620 MHz, all the plugin does after the cascade takes 1.7 ms in the sandbox's shadows scene, where it took 3.1 before this and what's below.
+- **The order matters.** A GPU sets aside registers for the most a pixel ever holds, so the sun's shadows, the longest search, come first, before anything else is held. Its three rays step together, so their heights are read together: with that, the main pass takes 14% less.
 
 ### Wall-aware upscaling
 
 The grid is coarser than the screen. A pixel blends the four nearest cells, less those behind a wall, so light doesn't leak through thin walls. Pixels in a wall take the light of the open cells beside it, fading to dark deeper in.
+
+## Where the time goes
+
+GPU time on an RTX 4060 laptop with its clock held at 1620 MHz by Nsight Graphics, for a square grid of the bench's `occluder` scene with everything on (direction, spread, sun, bounce and aimed lamps, though nothing in it is aimed). Timings then repeat to about 0.5%. Left to itself the clock goes higher until the laptop warms up.
+
+| Grid | All | Sun | Prepare | Trace | Extend | Merge | Accumulate | Resolve |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 256² | 0.39 ms | 0.01 | 0.01 | 0.05 | 0.14 | 0.21 | 0.08 | 0.04 |
+| 512² | 1.24 ms | 0.03 | 0.03 | 0.12 | 0.37 | 0.54 | 0.19 | 0.13 |
+| 1024² | 4.91 ms | 0.10 | 0.12 | 0.41 | 1.39 | 2.08 | 0.62 | 0.50 |
+| 2048² | 23.4 ms | 0.32 | 0.66 | 1.53 | 6.10 | 10.6 | 2.54 | 1.95 |
+
+The passes are timed by timestamps, which add up to 0.35 ms between them, so they come to more than the whole frame timed without.
+
+On 1024², with everything off it's 3.77 ms, with all but aimed lamps 4.63, and with everything on and a torch and a screen in every room (the `torches` scene) 6.34.
+
+What limits each pass, by Nsight's counters:
+
+- **Extend and merge, upper levels:** whole-number arithmetic, for where things are stored. So each thread of extend makes two rays that share it, and merge works out one address for all it reads together.
+- **Extend, level 4:** room for registers. Rows it needs that aren't stored are worked out again by each thread rather than shared, which needs no barrier.
+- **Trace and accumulate:** reading the scene. So `prepare.wesl` puts all that says how a cell blocks light and whether it glows in one texture, and the other is only read for cells that do.
+- **Sun, prepare, resolve and the lowest levels of merge:** memory, more so the larger the grid.
+
+These were tried and left out, so they needn't be again:
+
+- **Sharing rays between threads,** for pairs of rays or for level 3 of merge: 16 to 19% slower for those levels. Only declaring the shared memory made levels that never touch it up to 40% slower.
+- **Reading all 15 rays at once** in level 4 of extend rather than a few at a time: 11% slower, for want of registers.
+- **Skipping empty rays early,** a table for directions in place of arithmetic, keeping aimed light apart all through extend, and packing by hand rather than with `pack2x16float`: no faster.
+- **Storing every other row from level 3** rather than 4 would save about 0.4 ms on 1024² by estimate, but softens the light through openings two cells wide. It hasn't been built.
+- **Running all four quadrants at once,** with buffers for each pair: twice the memory, 1% faster on 256² and 4% slower on 1024².
+- **Lights in 4 bytes** (shared exponent) where they have no direction: 9% faster on 2048² but 2 to 4% slower on 1024² and below, and up to 0.5% off in most cells. It might suit a GPU with little memory bandwidth.
+- **The scene in one packed texture** rather than two: reading it is quicker, but unpacking costs more than that saves.
+- **Sharing cells between threads in the resolve pass,** which reads each about five times: the cache already does it better.
 
 ## Steady light
 

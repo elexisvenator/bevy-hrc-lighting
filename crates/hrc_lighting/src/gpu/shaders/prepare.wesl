@@ -1,6 +1,15 @@
-// Bounce light, before the quadrants (after the sun's pass, if it runs):
-// light that fell on surfaces and media in the last frame, sent on as
-// emission this frame. Each frame adds one more bounce, so light settles
+// Before the quadrants (after the sun's pass, if it runs): the scene as they
+// read it, in two textures (`scene.wesl`). The emission gets all else that
+// sends light on, and the absorption says which cells emit any, so that rays,
+// few of which meet a light, read only that one: near a quarter less time for
+// the passes that trace.
+//
+// - Sunlit walls, or any cells that aren't open space, send on `bounce` of the
+//   sun's light that gets to them.
+// - With bounce light, so do surfaces and media with the light that fell on
+//   them in the last frame.
+//
+// Each frame adds one more bounce, so light settles
 // over a few frames: a lamp switched on brightens the room around it over
 // a tenth of a second or so at 60 fps.
 //
@@ -27,12 +36,12 @@
 // back into the plane would be added rather than moved, and any amount
 // that couldn't run away in open rooms was too little to see.
 //
-// Writes the emission (`.rgb`) plus all that, with the input's alpha kept:
-// the sun's visibility, when the sun pass wrote it.
+// The emission's alpha is how much of the sun the cell sees.
 
+import package::scene::{OPEN, OTHER};
 import package::wedges::unpack_light;
 
-/// Set with the bounce.
+/// Set with the bounce light.
 struct BounceParams {
     /// What walls reflect where the surface texture has nothing, `.rgb`.
     wall_albedo: vec4<f32>,
@@ -42,6 +51,13 @@ struct BounceParams {
     scatter: f32,
     pad0: f32,
     pad1: f32,
+}
+
+/// `SunParams` in `sun.wesl`, but for the parts for its lines.
+struct SunShine {
+    lines: array<vec4<u32>, 2>,
+    bounce: f32,
+    light: vec4<f32>,
 }
 
 /// Per frame.
@@ -58,10 +74,12 @@ struct BounceFrame {
 
 /// The direction texture is meaningful (the engine is directional).
 const DIRECTIONAL: u32 = 1u;
-/// There was a last frame, and `previous` says where.
+/// Bounce light is on, there was a last frame, and `previous` says where.
 const HAS_PREVIOUS: u32 = 2u;
 /// The surface texture is the painter's, not a stand-in.
 const HAS_SURFACE: u32 = 4u;
+/// There's a sun, and the sun pass ran.
+const HAS_SUN: u32 = 8u;
 
 const TAU: f32 = 6.2831853;
 /// A white face's radiance per unit of the fluence its facing wedge gets
@@ -71,16 +89,24 @@ const OPAQUE: f32 = 0.5;
 
 @group(0) @binding(0) var<uniform> params: BounceParams;
 @group(0) @binding(2) var<uniform> frame: BounceFrame;
+@group(0) @binding(4) var<uniform> sun: SunShine;
 
 @if(f16)
-@group(0) @binding(1) var bounced: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(1) var emitted: texture_storage_2d<rgba16float, write>;
 
 @else
-@group(0) @binding(1) var bounced: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(1) var emitted: texture_storage_2d<rgba32float, write>;
 
-/// The emission the cascade would read: the sun pass's output, or the
-/// painted emission.
-@group(1) @binding(0) var current: texture_2d<f32>;
+/// The absorption, with whether the cell is open space, and glows, in alpha
+/// (`scene.wesl`).
+@if(f16)
+@group(0) @binding(3) var medium: texture_storage_2d<rgba16float, write>;
+
+@else
+@group(0) @binding(3) var medium: texture_storage_2d<rgba32float, write>;
+
+/// How much of the sun each cell sees, from the sun pass.
+@group(1) @binding(0) var sunlit: texture_2d<f32>;
 @group(1) @binding(1) var absorption_map: texture_2d<f32>;
 /// The painted emission: scattering in alpha.
 @group(1) @binding(2) var painted: texture_2d<f32>;
@@ -90,7 +116,7 @@ const OPAQUE: f32 = 0.5;
 @group(1) @binding(5) var direction: texture_2d<u32>;
 
 fn size() -> vec2<i32> {
-    return vec2<i32>(textureDimensions(current));
+    return vec2<i32>(textureDimensions(absorption_map));
 }
 
 fn absorption(cell: vec2<i32>) -> vec3<f32> {
@@ -172,8 +198,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if !inside(cell) {
         return;
     }
-    let here = textureLoad(current, cell, 0);
-    var emission = here.rgb;
+    let own = textureLoad(painted, cell, 0);
+    let blocks = textureLoad(absorption_map, cell, 0);
+    var emission = own.rgb;
+    var through = 0.0;
+    if (frame.flags & HAS_SUN) != 0u {
+        through = textureLoad(sunlit, cell, 0).r;
+        if blocks.a <= 0.5 {
+            emission += sun.light.rgb * (sun.bounce * through);
+        }
+    }
     if (frame.flags & HAS_PREVIOUS) != 0u {
         if opacity(cell) >= OPAQUE {
             var albedo = params.wall_albedo.rgb;
@@ -183,11 +217,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     albedo = s.rgb / s.a;
                 }
             }
-            emission += params.walls * albedo * absorption(cell) * on_faces(cell);
+            emission += params.walls * albedo * blocks.rgb * on_faces(cell);
         } else {
-            let scatter = textureLoad(painted, cell, 0).a * params.scatter;
-            emission += scatter * last_light(cell) / TAU;
+            let scatter = own.a * params.scatter;
+            // Most cells don't, and reading the light takes a while.
+            if scatter > 0.0 {
+                emission += scatter * last_light(cell) / TAU;
+            }
         }
     }
-    textureStore(bounced, cell, vec4(emission, here.a));
+    textureStore(emitted, cell, vec4(emission, through));
+    let is_open = select(OTHER, OPEN, blocks.a > 0.5);
+    textureStore(medium, cell, vec4(blocks.rgb, select(is_open, -is_open, any(emission > vec3(0.0)))));
 }

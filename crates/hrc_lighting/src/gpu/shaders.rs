@@ -21,10 +21,11 @@ pub struct Passes {
     pub accumulate: &'static str,
     /// Blur and write the output texture.
     pub resolve: &'static str,
-    /// Direct sunlight, before the quadrants (in the scene texture format).
+    /// Which cells see the sun, before the quadrants.
     pub sun: &'static str,
-    /// Bounce light, after the sun (in the scene texture format).
-    pub bounce: &'static str,
+    /// The scene as the quadrants read it, with what the sun and bounce light
+    /// add (in the scene texture format).
+    pub prepare: &'static str,
 }
 
 /// Rays, cones and the fluence stored as f32, matching the CPU to float
@@ -36,7 +37,7 @@ pub const F32: Passes = Passes {
     accumulate: compiled!("accumulate"),
     resolve: compiled!("resolve"),
     sun: compiled!("sun"),
-    bounce: compiled!("bounce"),
+    prepare: compiled!("prepare"),
 };
 
 /// Rays, cones and the fluence packed to half floats (`@if(f16)`).
@@ -46,8 +47,8 @@ pub const F16: Passes = Passes {
     merge: compiled!("merge_f16"),
     accumulate: compiled!("accumulate_f16"),
     resolve: compiled!("resolve_f16"),
-    sun: compiled!("sun_f16"),
-    bounce: compiled!("bounce_f16"),
+    sun: compiled!("sun"),
+    prepare: compiled!("prepare_f16"),
 };
 
 /// [`F32`], with how far each quadrant's light spreads (`@if(spread)`).
@@ -145,7 +146,7 @@ impl Passes {
             ("accumulate", self.accumulate),
             ("resolve", self.resolve),
             ("sun", self.sun),
-            ("bounce", self.bounce),
+            ("prepare", self.prepare),
         ]
     }
 }

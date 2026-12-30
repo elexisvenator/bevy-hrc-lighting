@@ -407,7 +407,7 @@ fn by_size(bench: &Bench, sizes: &[UVec2]) {
         }
         let passes: Vec<String> = [
             Pass::Sun,
-            Pass::Bounce,
+            Pass::Prepare,
             Pass::Trace,
             Pass::Extend,
             Pass::Merge,

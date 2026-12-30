@@ -16,17 +16,16 @@ use wesl::{CompileOptions, Compiler, Features};
 /// light that shines one way (`aimed`).
 type Shader = (&'static str, &'static [&'static str]);
 
-/// The HRC passes, in the order they run (bar the sun and bounce passes,
-/// which run first, and whose output textures are scene textures in the
-/// storage's format).
+/// The HRC passes, in the order they run (bar the sun's and the
+/// one that prepares the scene, which run first).
 const SHADERS: &[Shader] = &[
     ("trace", &["f16", "aimed"]),
     ("extend", &["f16", "aimed"]),
     ("merge", &["f16", "spread", "aimed"]),
     ("accumulate", &["f16", "spread", "aimed"]),
     ("resolve", &["f16", "spread"]),
-    ("sun", &["f16"]),
-    ("bounce", &["f16"]),
+    ("sun", &[]),
+    ("prepare", &["f16"]),
     // Not HRC passes: draw the scene inputs from shapes and layers.
     ("paint", &[]),
     ("layer", &[]),

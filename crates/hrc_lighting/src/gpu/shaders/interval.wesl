@@ -39,24 +39,27 @@ const THIN: f32 = 0.001;
 /// A segment as it's followed from its near end, cell by cell.
 struct March {
     radiance: vec3<f32>,
-    /// Optical depth so far, and what gets through it.
+    /// Optical depth so far.
     depth: vec3<f32>,
-    transmittance: vec3<f32>,
 }
 
 fn start() -> March {
-    return March(vec3(0.0), vec3(0.0), vec3(1.0));
+    return March(vec3(0.0), vec3(0.0));
 }
 
 /// `m` carried on for `span` through a uniform cell, integrated exactly: a
 /// cell adds emission / absorption times what it takes of the light that gets
-/// through, or where it takes none, its emission over its length.
+/// through, or where it takes none, its emission over its length. Few cells
+/// emit, so only those that do work out how much gets through.
 fn through_cell(m: March, emission: vec3<f32>, absorption: vec3<f32>, span: f32) -> March {
     let depth = m.depth + absorption * span;
-    let beyond = exp(-depth);
-    let taken = (m.transmittance - beyond) / max(absorption, vec3(THIN));
-    let share = select(taken, m.transmittance * span, absorption < vec3(THIN));
-    return March(m.radiance + emission * share, depth, beyond);
+    if all(emission == vec3(0.0)) {
+        return March(m.radiance, depth);
+    }
+    let here = exp(-m.depth);
+    let taken = (here - exp(-depth)) / max(absorption, vec3(THIN));
+    let share = select(taken, here * span, absorption < vec3(THIN));
+    return March(m.radiance + emission * share, depth);
 }
 
 /// `near` followed by `far`, which lies beyond it, but for light that shines

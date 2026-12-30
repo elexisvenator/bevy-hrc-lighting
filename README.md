@@ -130,10 +130,10 @@ GPU time a frame at 1920 × 1080, by how many screen pixels each cell of light c
 
 | Pixels per cell | Grid | Light | Light, with bounce | Everything on | GPU memory |
 | --- | --- | --- | --- | --- | --- |
-| 8 | 448 × 320 | 1.0 ms | 1.0 ms | 2.1 ms | 25 MiB |
-| **4** (the default) | 832 × 512 | 2.0 ms | 2.5 ms | 3.7 ms | 79 MiB |
-| 2 | 1536 × 960 | 5.8 ms | 7.0 ms | 8.2 ms | 190 MiB |
-| 1 | 3008 × 1728 | 18.7 ms | 20.4 ms | 21.3 ms | 702 MiB |
+| 8 | 448 × 320 | 1.0 ms | 1.0 ms | 2.1 ms | 27 MiB |
+| **4** (the default) | 832 × 512 | 2.0 ms | 2.5 ms | 3.7 ms | 84 MiB |
+| 2 | 1536 × 960 | 5.8 ms | 7.0 ms | 8.2 ms | 208 MiB |
+| 1 | 3008 × 1728 | 18.7 ms | 20.4 ms | 21.3 ms | 764 MiB |
 
 - **Everything on** is light with bounce, plus applying it to the picture with every surface map and ambient occlusion (about 1.1 ms). Without maps, applying it takes about 0.3 ms. At 60 frames a second there are 16.7 ms to spend.
 - **Grid** is larger than the screen, so lamps just off it still light it. It's sized for the furthest zoom at that cell size.
@@ -144,6 +144,7 @@ Measured on an RTX 4060 Laptop GPU running flat out at its power limit of about 
 
 ```
 cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi --zoom 1 \
+    --no-spread --no-aimed --no-shadows \
     --pixels-per-cell 4 --no-vsync --frames 800 --screenshot out.png
 ```
 

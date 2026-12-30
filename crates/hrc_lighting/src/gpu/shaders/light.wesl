@@ -1,12 +1,17 @@
-// A cone's light, and where in its quadrant it comes from.
+// A cone's light, and where in the cone it comes from.
 //
-// RGB with its tilt (when `TILTS`): its luminance times the sine of the angle
-// it comes from, above local +x. With the `spread` condition, also its
-// luminance times that sine squared. Both add up as light does, so whatever a
-// cone gathers, its tilt over its luminance is the average sine, where in the
-// cone its light comes from, and the two together say how far round that it
-// spreads: next to nothing for a small lamp, a lot for a long one or for a lit
-// wall.
+// Directions go by slope: how far across for each cell along, from -1 to 1
+// over a quadrant. Every cone of a level is as wide as the next that way, and
+// its two halves are exactly that, so where light comes from can be kept from
+// the cone's own middle, -1 to 1 from edge to edge, and moving it from a half
+// to the whole takes the same few constants everywhere. It also makes it finer
+// the narrower the cone.
+//
+// RGB with its tilt (when `TILTS`): its luminance times where it comes from.
+// With the `spread` condition, also its luminance times that squared. Both add
+// up as light does, so whatever a cone gathers, its tilt over its luminance is
+// the average, and the two together say how far round that it spreads: next to
+// nothing for a small lamp, a lot for a long one or for a lit wall.
 //
 // `spread` is a condition rather than a constant so that without it the
 // passes hold and store nothing for it.
@@ -14,21 +19,36 @@
 import package::cascade::TILTS;
 
 @if(spread)
-/// The light in the first column, then its tilt and its sine squared.
+/// The light in the first column, then its tilt and its square's.
 alias Light = mat2x3<f32>;
 
 @else
 /// The light, then its tilt.
 alias Light = vec4<f32>;
 
+/// Light as it's stored: its colour, and the averages of where it comes from
+/// and, with `spread`, of the square of that, which stay as they are however
+/// it dims.
+struct Found {
+    colour: vec3<f32>,
+    at: f32,
+    @if(spread) square: f32,
+}
+
 const LUMINANCE: vec3<f32> = vec3(0.2126, 0.7152, 0.0722);
 
-/// The average of a sine squared over a quadrant lit evenly: ½ − 1/π.
-const EVEN_SPREAD: f32 = 0.18169011;
+/// The average of a slope squared over a quadrant lit evenly all round:
+/// 4/π − 1.
+const EVEN_SQUARE: f32 = 0.27323954;
 
 /// Half the range of a quadrant's sines, √½: also the furthest they can
 /// spread, as a standard deviation, from light at both its edges.
 const MOST_SINE: f32 = 0.70710678;
+
+/// Where a cone's lower half has its middle, as the whole cone has it. The
+/// upper half's is as far the other way.
+const LOWER: f32 = -0.5;
+const UPPER: f32 = 0.5;
 
 @if(spread)
 fn dark() -> Light {
@@ -50,89 +70,72 @@ fn colour_of(light: Light) -> vec3<f32> {
     return light.rgb;
 }
 
+/// What's found of `light`: what it all averages to.
 @if(spread)
-fn tilt_of(light: Light) -> f32 {
-    return light[1].x;
+fn found_in(light: Light) -> Found {
+    let ways = light[1].xy / max(dot(light[0], LUMINANCE), 1e-20);
+    return Found(light[0], ways.x, ways.y);
 }
 
 @else
-fn tilt_of(light: Light) -> f32 {
-    return light.w;
+fn found_in(light: Light) -> Found {
+    return Found(light.rgb, light.w / max(dot(light.rgb, LUMINANCE), 1e-20));
 }
 
-/// How far round its average sine the light spreads: a standard deviation.
+/// `colour` from `at`, with `square` for the average of its square.
 @if(spread)
-fn spread_of(light: Light) -> f32 {
-    let average = light[1].xy / max(dot(light[0], LUMINANCE), 1e-20);
-    return sqrt(max(average.y - average.x * average.x, 0.0));
+fn placed(colour: vec3<f32>, at: f32, square: f32) -> Light {
+    let bright = dot(colour, LUMINANCE);
+    return Light(colour, vec3(bright * at, bright * square, 0.0));
+}
+
+@else
+fn placed(colour: vec3<f32>, at: f32, square: f32) -> Light {
+    if !TILTS {
+        return vec4(colour, 0.0);
+    }
+    return vec4(colour, dot(colour, LUMINANCE) * at);
 }
 
 /// Light from a quadrant's whole width evenly, so with no tilt.
+fn from_all_over(colour: vec3<f32>) -> Light {
+    return placed(colour, 0.0, EVEN_SQUARE);
+}
+
+/// Light along a cone's edge: -1 or 1.
+fn from_edge(colour: vec3<f32>, edge: f32) -> Light {
+    return placed(colour, edge, 1.0);
+}
+
+/// Light from evenly across the half of a cone that's at `half`.
+fn from_half(colour: vec3<f32>, half: f32) -> Light {
+    return placed(colour, half, 1.0 / 3.0);
+}
+
+/// `factor` of what was found in the half of a cone that's at `half`.
 @if(spread)
-fn from_all_over(light: vec3<f32>) -> Light {
-    return Light(light, vec3(0.0, dot(light, LUMINANCE) * EVEN_SPREAD, 0.0));
+fn in_half(factor: vec3<f32>, found: Found, half: f32) -> Light {
+    return placed(factor * found.colour, half + 0.5 * found.at, half * half + half * found.at + 0.25 * found.square);
 }
 
 @else
-fn from_all_over(light: vec3<f32>) -> Light {
-    return vec4(light, 0.0);
+fn in_half(factor: vec3<f32>, found: Found, half: f32) -> Light {
+    return placed(factor * found.colour, half + 0.5 * found.at, 0.0);
 }
 
-/// `light` from the direction `rise` cells along local +y for every 2ⁿ along
-/// +x.
+/// `factor` of what was found.
 @if(spread)
-fn from_way(light: vec3<f32>, n: u32, rise: i32) -> Light {
-    let way = vec2(f32(1u << n), f32(rise));
-    let sine = way.y / length(way);
-    let tilt = dot(light, LUMINANCE) * sine;
-    return Light(light, vec3(tilt, tilt * sine, 0.0));
+fn weighed(factor: vec3<f32>, found: Found) -> Light {
+    return placed(factor * found.colour, found.at, found.square);
 }
 
 @else
-fn from_way(light: vec3<f32>, n: u32, rise: i32) -> Light {
-    if !TILTS {
-        return vec4(light, 0.0);
-    }
-    let way = vec2(f32(1u << n), f32(rise));
-    return vec4(light, dot(light, LUMINANCE) * way.y / length(way));
-}
-
-/// `light` from the way ray `k` of level `n` points.
-fn from_ray(light: vec3<f32>, n: u32, k: u32) -> Light {
-    return from_way(light, n, 2 * i32(k) - i32(1u << n));
-}
-
-/// `light` from cone `c` of level `n`: its middle, and evenly across it.
-@if(spread)
-fn from_cone(light: vec3<f32>, n: u32, c: u32) -> Light {
-    let along = f32(1u << n);
-    let low = 2.0 * f32(c) - along;
-    let width = (low + 2.0) / length(vec2(along, low + 2.0)) - low / length(vec2(along, low));
-    var middle = from_way(light, n, 2 * i32(c) + 1 - i32(1u << n));
-    middle[1].y += dot(light, LUMINANCE) * width * width / 12.0;
-    return middle;
-}
-
-@else
-fn from_cone(light: vec3<f32>, n: u32, c: u32) -> Light {
-    return from_way(light, n, 2 * i32(c) + 1 - i32(1u << n));
+fn weighed(factor: vec3<f32>, found: Found) -> Light {
+    return placed(factor * found.colour, found.at, 0.0);
 }
 
 /// What `transmittance` lets through of `light`: its tilt is by luminance,
 /// so it dims as that does.
-@if(spread)
 fn through(transmittance: vec3<f32>, light: Light) -> Light {
-    let rgb = transmittance * light[0];
-    let kept = dot(rgb, LUMINANCE) / max(dot(light[0], LUMINANCE), 1e-20);
-    return Light(rgb, light[1] * kept);
-}
-
-@else
-fn through(transmittance: vec3<f32>, light: Light) -> Light {
-    let rgb = transmittance * light.rgb;
-    if !TILTS {
-        return vec4(rgb, 0.0);
-    }
-    let kept = dot(rgb, LUMINANCE) / max(dot(light.rgb, LUMINANCE), 1e-20);
-    return vec4(rgb, light.w * kept);
+    return weighed(transmittance, found_in(light));
 }

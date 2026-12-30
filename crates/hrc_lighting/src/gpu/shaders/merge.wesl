@@ -4,16 +4,28 @@
 // matching cone one level up. Level 0 is merged by the accumulate pass.
 
 import package::cascade::{HALVED_LEVEL, LEVEL, thread_index, WORKGROUP};
-import package::merging::{Pair, between_rows, merged_pair, params};
-import package::rows::{Beside, beside};
-import package::runs::{Run, cone_stride, pair_place, run_of};
+import package::light::Light;
+import package::merging::{Pair, between_rows, merged_half, merged_pair, params};
+import package::rows::beside;
+import package::runs::{CHUNK, EVENS, Run, cone_stride, pair_place, run_of};
 import package::storage::{StoredLight, store_light};
 
 @group(0) @binding(1) var<storage, read_write> cones_out: array<StoredLight>;
 @group(0) @binding(6) var<storage, read> runs: array<Run>;
 
-/// What each thread merged, for threads between rows to blend.
-var<workgroup> pairs: array<Pair, WORKGROUP>;
+/// Room for it where it's used, and next to none elsewhere: even unused, it
+/// keeps the GPU from running as many groups at once.
+override HALVES: u32 = 1u + (WORKGROUP - 1u) * u32(LEVEL + 1u == HALVED_LEVEL);
+
+/// Where odd rows only blend, the pairs of the even ones: the low cone from the
+/// thread that has the row, and the high one from the thread `EVENS` further
+/// on, which has the row after and would have nothing to do until they're done.
+var<workgroup> halves: array<Light, HALVES>;
+
+/// The pair of the even row that thread `thread` has.
+fn halves_of(thread: u32) -> Pair {
+    return Pair(halves[thread], halves[thread + EVENS]);
+}
 
 fn store(slot: u32, merged: Pair) {
     cones_out[slot] = store_light(merged.low);
@@ -34,22 +46,35 @@ fn main(
     let j = pair.way;
     if LEVEL + 1u == HALVED_LEVEL {
         let between = between_rows(p);
-        if used && !between {
-            let merged = merged_pair(p, j);
-            pairs[here] = merged;
-            store(pair.slot, merged);
+        let blended = ((p.x >> LEVEL) & 1) == 0;
+        if !blended {
+            if used {
+                store(pair.slot, merged_pair(p, j));
+            }
+        } else if between {
+            if pair.has_before {
+                halves[here] = merged_half(p - vec2(0, 1), j, true);
+            }
+        } else if used {
+            halves[here] = merged_half(p, j, false);
         }
         workgroupBarrier();
+        if used && blended && !between {
+            store(pair.slot, halves_of(here));
+        }
         if used && between {
             // Runs start on even rows, and groups hold an even number, so the
             // row before is always here. The row after isn't for the last
             // thread.
             let rows = beside(p);
-            let low = pairs[here - 1u];
+            let before = here - EVENS;
+            let low = halves_of(before);
             var high = low;
             if rows.high.y > p.y {
-                if here + 1u < WORKGROUP && pair.after {
-                    high = pairs[here + 1u];
+                // The next thread's, or from the last, the next run's first.
+                let next = select(before, here, (here + 1u) % CHUNK == 0u) + 1u;
+                if next < WORKGROUP && pair.after {
+                    high = halves_of(next);
                 } else {
                     high = merged_pair(rows.high, j);
                 }

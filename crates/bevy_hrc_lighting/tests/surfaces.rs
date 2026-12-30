@@ -1069,6 +1069,37 @@ fn each_lamp_casts_its_own_shadow() {
     assert!(right.z < 0.1 * right.x, "blue's shadow: {right}");
 }
 
+/// A lamp of one colour casts the shadow a white one does: the channels it
+/// has no light in don't count as light from all over.
+#[test]
+fn shadows_fall_the_same_whatever_the_colour() {
+    let by = |light: Vec3| {
+        let mut scene = open();
+        // Well off the middle of the quadrant it shines from.
+        scene.fill_circle(Vec2::new(58.0, 17.0), 2.0, Material::lamp(light));
+        let block = |world: &mut World| {
+            world.spawn(thing(30..34, 30..34, 1.0));
+        };
+        left_by_shadows(&scene, None, block, |_| {})
+    };
+    let Some(white) = by(Vec3::splat(8.0)) else {
+        return;
+    };
+    let deepest = white.iter().flatten().fold(1.0f32, |a, &b| a.min(b));
+    assert!(deepest < 0.3, "there's a shadow: {deepest}");
+    for colour in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let one = by(colour * 8.0).unwrap();
+        let most = white
+            .iter()
+            .flatten()
+            .zip(one.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        println!("{colour}: {most:.3} from white's at most");
+        assert!(most < 0.05, "{colour}: {most}");
+    }
+}
+
 /// With `Settings::spread`, a long lamp's shadows are softer than a small
 /// one's as far away, whatever `shadow_softness` says; without, they're alike.
 #[test]
@@ -1138,6 +1169,51 @@ fn the_sun_casts_crisp_shadows() {
         // Pixels of one are between those of the other.
         let near = (31..33).any(|x| (turned[i][x] - row[i]).abs() < 0.3);
         assert!(near, "{i}: {} turned, {} not", turned[i][31], row[i]);
+    }
+}
+
+/// Shadows are only looked for in tiles that something's could reach. Those
+/// of something small reach all the way whichever way they fall, and across
+/// however many tiles.
+#[test]
+fn small_things_cast_whole_shadows() {
+    let mut scene = open();
+    let last = SIZE as i32 - 1;
+    for i in 0..=last {
+        for cell in [(i, 0), (i, last), (0, i), (last, i)] {
+            scene.set_open(cell.into(), true);
+        }
+    }
+    // Each in the corner towards the sun, and just off a tile's edge.
+    for (angle, x, y) in [(0.6, 49, 47), (2.3, 15, 47), (-2.5, 17, 15), (-0.8, 47, 15)] {
+        let toward = Vec2::from_angle(angle);
+        let sun = Some(Sun {
+            angle,
+            light: Vec3::splat(4.0),
+            bounce: 0.0,
+        });
+        let block = |world: &mut World| {
+            world.spawn(thing(x..x + 3, y..y + 3, 1.0));
+        };
+        let Some(left) = left_by_shadows(&scene, sun, block, |_| {}) else {
+            return;
+        };
+        // How much is left this far along its middle.
+        let along = |distance: f32| {
+            let at = Vec2::new(x as f32, y as f32) + 1.0 - toward * distance;
+            left[at.y.round() as usize][at.x.round() as usize]
+        };
+        let lefts: Vec<f32> = (0..38).map(|d| along(d as f32)).collect();
+        println!("{angle}: {lefts:.2?}");
+        // 32 pixels, from somewhere on it.
+        assert!(
+            lefts[4..30].iter().all(|&l| l < 0.5),
+            "{angle}: {lefts:.2?}"
+        );
+        assert!(
+            lefts[36..].iter().all(|&l| l > 0.95),
+            "{angle}: {lefts:.2?}"
+        );
     }
 }
 

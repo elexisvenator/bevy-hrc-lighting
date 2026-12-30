@@ -18,7 +18,7 @@
 // negative where it's a dim one.
 
 import package::cascade::{BLUR, DIRECTIONAL, HEIGHT, Params, WIDTH, inside, span_count, span_first, thread_index, wrapped, WORKGROUP};
-import package::light::{Light, LUMINANCE, MOST_SINE, colour_of, dark, spread_of, tilt_of};
+import package::light::{Found, Light, LUMINANCE, MOST_SINE, colour_of, dark, found_in, weighed};
 import package::scene::{absorption, sunlit};
 import package::storage::{StoredLight, load_light};
 import package::wedges::pack_light;
@@ -87,15 +87,15 @@ fn at(cell: vec2<i32>, q: u32) -> Light {
     if q == 4u {
         let x = u32(cell.x);
         let y = u32(cell.y);
-        return load_light(fluence[y * WIDTH + x])
-            + load_light(fluence[WIDTH * HEIGHT + x * HEIGHT + y]);
+        return weighed(vec3(1.0), load_light(fluence[y * WIDTH + x]))
+            + weighed(vec3(1.0), load_light(fluence[WIDTH * HEIGHT + x * HEIGHT + y]));
     }
     if any(cell < held.cells[q].xy) || any(cell > held.cells[q].zw) {
         return dark();
     }
     let kept = vec2<u32>(wrapped(cell, held.origin.xy, vec2(i32(WIDTH), i32(HEIGHT))));
     let within = select(kept.y * WIDTH + kept.x, kept.x * HEIGHT + kept.y, q % 2u == 0u);
-    return load_light(fluence[q * WIDTH * HEIGHT + within]);
+    return weighed(vec3(1.0), load_light(fluence[q * WIDTH * HEIGHT + within]));
 }
 
 /// Threads cover tiles of TILE × TILE cells, so each group of threads reads
@@ -120,6 +120,23 @@ fn blurred(cell: vec2<i32>, q: u32, use_neighbour: array<bool, 4>, weight: f32) 
     @if(!spread) return sum / weight;
     // A matrix has no division.
     @if(spread) return sum * (1.0 / weight);
+}
+
+/// The average sine of what's found by slope, and how far round it the sines
+/// are, as a standard deviation: those of two lamps with the same average
+/// slope and spread, as far to either side of it, or the near one at the
+/// quadrant's edge.
+@if(spread)
+fn sines_of(found: Found) -> vec2<f32> {
+    let varied = max(found.square - found.at * found.at, 1e-8);
+    let near = abs(found.at);
+    let more = min(sqrt(varied), max(1.0 - near, 1e-4));
+    let less = varied / more;
+    let slopes = near + vec2(more, -less);
+    let sines = slopes * inverseSqrt(1.0 + slopes * slopes);
+    let share = less / (more + less);
+    let sine = mix(sines.y, sines.x, share);
+    return vec2(select(-sine, sine, found.at >= 0.0), sqrt(share * (1.0 - share)) * (sines.x - sines.y));
 }
 
 /// The luminance of all the light at `cell`, the sun's too.
@@ -221,8 +238,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     if directional {
         for (var q = 0u; q < 4u; q++) {
             let light = blurred(cell, q, use_neighbour, weight);
-            quarters[q] = vec4(colour_of(light), tilt_of(light));
-            @if(spread) spreads[q] = spread_of(light);
+            let found = found_in(light);
+            @if(!spread) let sine = found.at * inverseSqrt(1.0 + found.at * found.at);
+            @if(spread) let ways = sines_of(found);
+            @if(spread) let sine = ways.x;
+            @if(spread) spreads[q] = ways.y;
+            quarters[q] = vec4(colour_of(light), dot(colour_of(light), LUMINANCE) * sine);
             value += quarters[q].rgb;
         }
     } else {

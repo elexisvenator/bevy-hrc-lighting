@@ -653,14 +653,24 @@ const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// with walls and without.
 const HEIGHTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
+/// The format of how high the highest thing in each tile stands: with walls
+/// and without.
+const TALLEST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+
+/// The format of what may be near each tile: `Nearby` in `composite.wesl`.
+const NEARBY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
 /// The shadows' textures: how much of each quadrant's light gets past.
 const SHADOWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// What's found from the heights of things for one grid, before the
-/// composite, each at half the viewport's resolution. Each pair is what's
+/// composite. `tallest` and `nearby` have a texel per tile ([`nearby_tile`]),
+/// and the rest are at half the viewport's resolution. Each pair is what's
 /// first found, then that softened.
 struct FromHeights {
     heights: CachedTexture,
+    tallest: CachedTexture,
+    nearby: CachedTexture,
     occlusion: Option<[CachedTexture; 2]>,
     shadows: Option<[CachedTexture; 2]>,
 }
@@ -668,6 +678,8 @@ struct FromHeights {
 /// The pipelines that fill [`FromHeights`].
 struct FromHeightsPipelines {
     heights: wgpu::RenderPipeline,
+    tallest: wgpu::RenderPipeline,
+    nearby: wgpu::RenderPipeline,
     occlusion: [wgpu::RenderPipeline; 2],
     shadows: [wgpu::RenderPipeline; 2],
 }
@@ -681,19 +693,90 @@ struct CompositePipelines {
     by_format: HashMap<wgpu::TextureFormat, [wgpu::RenderPipeline; 2]>,
     /// The passes before it, for ambient occlusion and shadows.
     from_heights: Option<FromHeightsPipelines>,
+    /// `texels` in `composite.wesl`.
+    texels: Option<wgpu::Sampler>,
 }
 
-/// A full-screen pass running the composite shader's `entry`, its layout
-/// made from what that uses.
+/// The composite shader's uniform, its map of light's directions (the only
+/// one of integers), and its sampler. Every other binding is a texture of
+/// floats.
+const UNIFORM: u32 = 0;
+const DIRECTIONS: u32 = 7;
+const TEXELS: u32 = 19;
+
+/// The textures that each of the composite shader's passes reads. The rest of
+/// a pass's bindings are the same for all: the uniform and the sampler.
+const FRAGMENT_READS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18];
+const HEIGHTS_READS: &[u32] = &[2, 8];
+const TALLEST_READS: &[u32] = &[8, 14];
+const NEARBY_READS: &[u32] = &[18];
+const OCCLUDE_READS: &[u32] = &[2, 8, 14, 18];
+const SOFTEN_READS: &[u32] = &[2, 8, 13, 18];
+const CAST_SHADOWS_READS: &[u32] = &[2, 7, 8, 12, 14, 15, 17, 18];
+const SOFTEN_SHADOWS_READS: &[u32] = &[8, 16, 18];
+
+/// The layout of a pass that reads the textures at `reads`. None of them need
+/// be filterable, which 32-bit floats often aren't ([`Storage::F32`]): a
+/// layout made from the shader would ask for it, for `texels`' sake.
+fn pass_layout(device: &wgpu::Device, reads: &[u32]) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty,
+        count: None,
+    };
+    let mut entries = vec![
+        entry(
+            UNIFORM,
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        ),
+        entry(
+            TEXELS,
+            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+        ),
+    ];
+    entries.extend(reads.iter().map(|&binding| {
+        let sample_type = if binding == DIRECTIONS {
+            wgpu::TextureSampleType::Uint
+        } else {
+            wgpu::TextureSampleType::Float { filterable: false }
+        };
+        entry(
+            binding,
+            wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+        )
+    }));
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("hrc composite"),
+        entries: &entries,
+    })
+}
+
+/// A full-screen pass running the composite shader's `entry`, which reads the
+/// textures at `reads`.
 fn full_screen(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     entry: &str,
+    reads: &[u32],
     target: wgpu::ColorTargetState,
 ) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("hrc composite"),
+        bind_group_layouts: &[Some(&pass_layout(device, reads))],
+        immediate_size: 0,
+    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("hrc composite"),
-        layout: None,
+        layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some("vertex"),
@@ -730,16 +813,26 @@ fn prepare_pipelines(
             .get_or_insert_with(|| shaders::module(device, "hrc composite", shaders::COMPOSITE))
             .clone();
         pipelines.from_heights.get_or_insert_with(|| {
-            let pass = |entry, format: wgpu::TextureFormat| {
-                full_screen(device, &shader, entry, format.into())
+            let pass = |entry, reads, format: wgpu::TextureFormat| {
+                full_screen(device, &shader, entry, reads, format.into())
             };
             FromHeightsPipelines {
-                heights: pass("heights", HEIGHTS_FORMAT),
-                occlusion: ["occlude", "soften"].map(|entry| pass(entry, OCCLUSION_FORMAT)),
-                shadows: ["cast_shadows", "soften_shadows"]
-                    .map(|entry| pass(entry, SHADOWS_FORMAT)),
+                heights: pass("heights", HEIGHTS_READS, HEIGHTS_FORMAT),
+                tallest: pass("tallest", TALLEST_READS, TALLEST_FORMAT),
+                nearby: pass("nearby", NEARBY_READS, NEARBY_FORMAT),
+                occlusion: [
+                    pass("occlude", OCCLUDE_READS, OCCLUSION_FORMAT),
+                    pass("soften", SOFTEN_READS, OCCLUSION_FORMAT),
+                ],
+                shadows: [
+                    pass("cast_shadows", CAST_SHADOWS_READS, SHADOWS_FORMAT),
+                    pass("soften_shadows", SOFTEN_SHADOWS_READS, SHADOWS_FORMAT),
+                ],
             }
         });
+        pipelines
+            .texels
+            .get_or_insert_with(|| device.create_sampler(&wgpu::SamplerDescriptor::default()));
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
@@ -751,7 +844,7 @@ fn prepare_pipelines(
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
             };
-            full_screen(device, &shader, "fragment", target)
+            full_screen(device, &shader, "fragment", FRAGMENT_READS, target)
         };
         let pipelines_for_format = [
             pipeline(None),
@@ -786,8 +879,9 @@ fn composite(
     if settings.view == LightView::Unlit {
         return;
     }
-    let (Some(from_heights_pipelines), Some(pipelines)) = (
+    let (Some(from_heights_pipelines), Some(texels), Some(pipelines)) = (
         &pipelines.from_heights,
+        &pipelines.texels,
         pipelines.by_format.get(&target.main_texture_format()),
     ) else {
         return;
@@ -831,23 +925,24 @@ fn composite(
             .is_some_and(|s| s.shadows > 0.0 && s.height > 0.0 && s.shadow_length > 0.0);
     let from_heights: Vec<Option<FromHeights>> = passes
         .iter()
-        .map(|&((_, gpu), _)| {
+        .map(|&((grid, gpu), _)| {
             let casts = casts && gpu.settings.directional;
-            let mut half = |format| {
+            let mut texture = |across, format| {
                 let size = extracted.viewport.zw();
-                textures.get(&device, half_texture(size, format))
+                textures.get(&device, texture_across(size, across, format))
             };
+            let tile = nearby_tile(extracted, settings, grid.sun.is_some());
             (occludes || casts).then(|| FromHeights {
-                heights: half(HEIGHTS_FORMAT),
-                occlusion: occludes.then(|| [OCCLUSION_FORMAT; 2].map(&mut half)),
-                shadows: casts.then(|| [SHADOWS_FORMAT; 2].map(&mut half)),
+                tallest: texture(tile, TALLEST_FORMAT),
+                nearby: texture(tile, NEARBY_FORMAT),
+                heights: texture(2, HEIGHTS_FORMAT),
+                occlusion: occludes.then(|| [OCCLUSION_FORMAT; 2].map(|format| texture(2, format))),
+                shadows: casts.then(|| [SHADOWS_FORMAT; 2].map(|format| texture(2, format))),
             })
         })
         .collect();
     let device = device.wgpu_device();
     let post = target.post_process_write();
-    // Pipelines with layouts made from their shaders can't share bind
-    // groups: each pass's is made for its own.
     let (uniforms, groups): (Vec<_>, Vec<_>) = passes
         .iter()
         .zip(pipelines)
@@ -861,6 +956,7 @@ fn composite(
             };
             let occlusion = softened(|f| &f.occlusion);
             let shadows = softened(|f| &f.shadows);
+            let nearby = from_heights.as_ref().map(|f| &f.nearby.default_view);
             // Without a glow image (or before it's on the GPU), any texture
             // fills the binding and the shader ignores it.
             let glow = grid
@@ -946,6 +1042,16 @@ fn composite(
                             shadows.map_or(inputs.emission, |view| view),
                         ),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 18,
+                        resource: wgpu::BindingResource::TextureView(
+                            nearby.map_or(inputs.emission, |view| view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: TEXELS,
+                        resource: wgpu::BindingResource::Sampler(texels),
+                    },
                 ],
             });
             (uniform, group)
@@ -964,6 +1070,7 @@ fn composite(
                 device,
                 ctx.command_encoder(),
                 from_heights_pipelines,
+                texels,
                 uniform,
                 grid,
                 gpu,
@@ -997,14 +1104,48 @@ fn composite(
     span.end(ctx.command_encoder());
 }
 
-/// A texture for ambient occlusion or shadows in a viewport of `size` pixels:
-/// half as many each way.
-fn half_texture(size: UVec2, format: wgpu::TextureFormat) -> wgpu::TextureDescriptor<'static> {
+/// Pixels per world unit in `view`, from how far clip space's x moves per
+/// unit.
+fn pixels_per_unit(view: &ExtractedView) -> f32 {
+    clip_from_world(view).x_axis.truncate().length() * view.viewport.as_vec4().z / 2.0
+}
+
+/// How many pixels across the tiles are that `nearby` in `composite.wesl`
+/// looks round for what could shade each: a power of two, so that nothing
+/// shades a pixel from more than [`TILES_AWAY`] tiles off.
+fn nearby_tile(view: &ExtractedView, settings: &RadianceCascades2d, sunlit: bool) -> u32 {
+    /// Fewer, larger tiles are quicker to look round but rule out less.
+    const TILES_AWAY: f32 = 8.0;
+    /// `1.0 + MOST_TURN` and `NEARBY_MARGIN` in the shader.
+    const MOST_LENGTH: f32 = 1.6;
+    const MARGIN: f32 = 8.0;
+    let shading = settings.shading.unwrap_or_default();
+    let mut length = shading.shadow_length * MOST_LENGTH;
+    if sunlit {
+        length = length.max(shading.sun_shadow_length);
+    }
+    let reach = (shading.height * length).max(shading.occlusion_radius);
+    let reach = reach * pixels_per_unit(view) + MARGIN;
+    let mut tile = 16;
+    // Zoomed in far, one tile covers any viewport.
+    while reach > TILES_AWAY * tile as f32 && tile < 1 << 14 {
+        tile *= 2;
+    }
+    tile
+}
+
+/// A texture for ambient occlusion or shadows in a viewport of `size` pixels,
+/// each of its texels `across` pixels wide.
+fn texture_across(
+    size: UVec2,
+    across: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureDescriptor<'static> {
     wgpu::TextureDescriptor {
         label: Some("hrc from heights"),
         size: wgpu::Extent3d {
-            width: size.x.div_ceil(2).max(1),
-            height: size.y.div_ceil(2).max(1),
+            width: size.x.div_ceil(across).max(1),
+            height: size.y.div_ceil(across).max(1),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -1032,6 +1173,7 @@ fn encode_from_heights(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     pipelines: &FromHeightsPipelines,
+    texels: &wgpu::Sampler,
     uniform: &wgpu::Buffer,
     grid: &ExtractedGrid,
     gpu: &GridGpu,
@@ -1041,10 +1183,16 @@ fn encode_from_heights(
     let mut run = |pipeline: &wgpu::RenderPipeline,
                    from: &[(u32, &wgpu::TextureView)],
                    to: &CachedTexture| {
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniform.as_entire_binding(),
-        }];
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: UNIFORM,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: TEXELS,
+                resource: wgpu::BindingResource::Sampler(texels),
+            },
+        ];
         entries.extend(from.iter().map(|&(binding, view)| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
@@ -1075,11 +1223,15 @@ fn encode_from_heights(
     let normals = (8, normals.map_or(&gpu.output, |image| &*image.texture_view));
     let heights = (14, &*textures.heights.default_view);
     run(&pipelines.heights, &[light, normals], &textures.heights);
+    run(&pipelines.tallest, &[normals, heights], &textures.tallest);
+    let tallest = (18, &*textures.tallest.default_view);
+    run(&pipelines.nearby, &[tallest], &textures.nearby);
+    let nearby = (18, &*textures.nearby.default_view);
     if let Some([gathered, softened]) = &textures.occlusion {
         let [occlude, soften] = &pipelines.occlusion;
-        run(occlude, &[light, normals, heights], gathered);
+        run(occlude, &[light, normals, heights, nearby], gathered);
         let gathered = (13, &*gathered.default_view);
-        run(soften, &[light, normals, gathered], softened);
+        run(soften, &[light, normals, gathered, nearby], softened);
     }
     if let Some([cast, softened]) = &textures.shadows {
         let [cast_shadows, soften] = &pipelines.shadows;
@@ -1087,6 +1239,7 @@ fn encode_from_heights(
             light,
             normals,
             heights,
+            nearby,
             (7, gpu.engine.direction_view()),
             (12, gpu.engine.tilt_view()),
             (15, sunlit_view(grid, gpu)),
@@ -1094,7 +1247,8 @@ fn encode_from_heights(
             (17, gpu.engine.spread_view().unwrap_or(&gpu.output)),
         ];
         run(cast_shadows, &from, cast);
-        run(soften, &[normals, (16, &*cast.default_view)], softened);
+        let cast = (16, &*cast.default_view);
+        run(soften, &[normals, cast, nearby], softened);
     }
 }
 
@@ -1231,8 +1385,7 @@ fn composite_uniform(
     ] {
         bytes.extend(word.to_le_bytes());
     }
-    // Pixels per world unit, from how far clip space's x moves per unit.
-    let pixels = clip_from_world.x_axis.truncate().length() * viewport.z / 2.0;
+    let pixels = pixels_per_unit(view);
     let cells_per_pixel = 1.0 / (pixels * grid.cell_size);
     for f in [
         shading.light_height,
@@ -1261,7 +1414,7 @@ fn composite_uniform(
     .chain([
         grid.sun.map_or(0.0, |s| s.angle.cos()),
         grid.sun.map_or(0.0, |s| s.angle.sin()),
-        0.0,
+        nearby_tile(view, settings, grid.sun.is_some()) as f32,
         0.0,
     ]) {
         bytes.extend(f.to_le_bytes());

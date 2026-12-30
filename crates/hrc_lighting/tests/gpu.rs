@@ -821,9 +821,11 @@ fn light_spreads_as_wide_as_its_lamp() {
     }
 }
 
-/// Keeping how far light spreads changes neither the light nor its directions:
-/// but for rounding in full floats, and packed, it's as close to those as half floats
-/// are without it.
+/// Keeping how far light spreads doesn't change the light: in full floats, but
+/// for rounding, and packed, it's as close to that as half floats are without
+/// it. It does change directions a little, where light comes from all over:
+/// the average of the sines is less than the sine of the average, and only
+/// how far light spreads says by how much.
 #[test]
 fn spread_leaves_the_light_alone() {
     let Some(gpu) = gpu() else { return };
@@ -869,15 +871,21 @@ fn spread_leaves_the_light_alone() {
                 })
                 .fold(0.0, f32::max)
         };
-        let [full, half, packed] =
-            [spread, half, packed].map(|l| [apart(&plain.0, &l.0, 3), apart(&plain.1, &l.1, 4)]);
+        let [full, half, packed] = [(plain, spread), (plain, half), (spread, packed)]
+            .map(|(a, b)| [apart(&a.0, &b.0, 3), apart(&a.1, &b.1, 4)]);
         println!("{name}: full floats {full:?}, half {half:?}, packed {packed:?}");
         assert!(full[0] < 1e-5, "{name}: {full:?}");
-        // Tilts from opposite ways cancel, which leaves more of the rounding.
-        assert!(full[1] < 2e-4, "{name}: {full:?}");
-        for (half, packed) in half.into_iter().zip(packed) {
-            assert!(packed < half + 1e-3, "{name}: {packed}, not {half}");
-        }
+        assert!(full[1] < 0.1, "{name}: {full:?}");
+        assert!(
+            packed[0] < half[0] + 1e-3,
+            "{name}: {packed:?}, not {half:?}"
+        );
+        // Packed with the spread, where light comes from has 8 bits.
+        let steps = 1.0 / 254.0;
+        assert!(
+            packed[1] < half[1] + steps,
+            "{name}: {packed:?}, not {half:?}"
+        );
     }
 }
 
@@ -893,7 +901,8 @@ fn suns() -> Vec<Sun> {
         .collect()
 }
 
-/// The sun pass writes the CPU's visibility and bounce, cell for cell.
+/// What the sun adds to the scene is the CPU's visibility and bounce, cell for
+/// cell.
 #[test]
 fn sun_pass_matches_cpu() {
     let Some(gpu) = gpu() else { return };
@@ -908,7 +917,7 @@ fn sun_pass_matches_cpu() {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             engine.encode_quadrant(&mut encoder, &textures.inputs(), Quadrant::ALL[0]);
             gpu.queue.submit([encoder.finish()]);
-            let g = gpu.read_texture(engine.sunlit_texture());
+            let g = gpu.read_texture(engine.emission_texture());
             let seen = sun::visibility(&scene, s.angle);
             let bounced = sun::with_bounce(&scene, &s, &seen);
             for (i, (texel, &v)) in g.as_chunks::<4>().0.iter().zip(&seen).enumerate() {

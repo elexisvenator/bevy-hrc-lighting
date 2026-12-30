@@ -5,17 +5,20 @@
 // edge, starting at 1 where the line's first cell is open space and 0 where
 // it isn't.
 //
-// One workgroup per line, each thread taking a chunk of it: first every
-// thread multiplies up its chunk's transmittance, then each starts from the
-// product of the chunks before its own and walks its chunk again, writing.
-// A line is up to `steps` cells long, so one thread per line would leave
-// most of the GPU idle.
+// Each workgroup takes `LINES` neighbouring lines and splits each into
+// `CHUNKS` chunks, a thread to a chunk: first every thread multiplies up its
+// chunk's transmittance, then each starts from the product of the chunks
+// before its own and walks its chunk again, writing. A line is up to `steps`
+// cells long, so one thread per line would leave most of the GPU idle; and
+// threads next to each other are on lines next to each other, so what they
+// read is close together, which makes the pass up to twice as fast as with a
+// line to a workgroup.
 //
-// Writes the scene's emission with the sunlit cells' bounce added, and the
-// visibility in alpha. The cascade reads that in place of the emission, and
-// the resolve pass adds the sun's light times the visibility.
+// Writes only the visibility: `prepare.wesl` adds what sunlit cells send on to
+// the emission, which would take this pass twice as long, its threads being
+// all over the grid.
 
-import package::scene::{absorption_and_open, emission};
+import package::scene::absorption_and_open;
 
 struct SunParams {
     /// Steps per line: the grid's side along the major axis.
@@ -44,20 +47,19 @@ struct SunParams {
 
 @group(0) @binding(0) var<uniform> sun: SunParams;
 
-@if(f16)
-@group(0) @binding(1) var lit: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(1) var lit: texture_storage_2d<r32float, write>;
 
-@else
-@group(0) @binding(1) var lit: texture_storage_2d<rgba32float, write>;
-
-const THREADS: u32 = 64u;
+/// `SUN_LINES` in `engine.rs`.
+const LINES: u32 = 8u;
+const CHUNKS: u32 = 32u;
+const THREADS: u32 = 256u; // LINES * CHUNKS
 /// Marks a line with no cell in the grid.
 const NONE: u32 = 0xffffffffu;
 
 /// Each chunk's transmittance.
 var<workgroup> chunks: array<f32, THREADS>;
 /// The first step at which the line is in the grid.
-var<workgroup> entry: atomic<u32>;
+var<workgroup> entry: array<atomic<u32>, LINES>;
 
 /// The cell `line` is in at step `k`, with `.z` 0 where that's outside the
 /// grid.
@@ -74,47 +76,63 @@ fn cell_at(line: u32, k: i32) -> vec3<i32> {
     return vec3(minor, major, inside);
 }
 
+/// The steps at which `line` can be in the grid: the first, and one past the
+/// last. Up to a step too many at either end.
+fn steps_in_grid(line: u32) -> vec2<i32> {
+    let start = f32(sun.first + i32(line));
+    let steps = f32(sun.steps);
+    // Never quite 0, so there's always something to divide by.
+    let slope = select(sun.slope, 1e-6, abs(sun.slope) < 1e-6);
+    let a = (-1.0 - start) / slope;
+    let b = (f32(sun.across) - start) / slope;
+    return vec2<i32>(clamp(vec2(floor(min(a, b)), ceil(max(a, b)) + 1.0), vec2(0.0), vec2(steps)));
+}
+
 fn transmittance(a: vec4<f32>) -> f32 {
     return exp(-((a.r + a.g + a.b) / 3.0 * sun.step));
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(THREADS)
 fn main(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(num_workgroups) groups: vec3<u32>,
     @builtin(local_invocation_index) t: u32,
 ) {
-    let line = group.y * groups.x + group.x;
-    if line >= sun.count {
+    let first_line = (group.y * groups.x + group.x) * LINES;
+    let beside = t % LINES;
+    let line = first_line + beside;
+    let chunk = t / LINES;
+    let live = line < sun.count;
+    if first_line >= sun.count {
         return;
     }
-    if t == 0u {
-        atomicStore(&entry, NONE);
+    if chunk == 0u {
+        atomicStore(&entry[beside], NONE);
     }
     workgroupBarrier();
 
-    let steps = i32(sun.steps);
-    let per = (steps + i32(THREADS) - 1) / i32(THREADS);
-    let start = i32(t) * per;
-    let end = min(start + per, steps);
+    let steps = select(vec2(0), steps_in_grid(line), live);
+    let per = (steps.y - steps.x + i32(CHUNKS) - 1) / i32(CHUNKS);
+    let start = steps.x + i32(chunk) * per;
+    let end = min(start + per, steps.y);
     var product = 1.0;
     for (var k = start; k < end; k++) {
         let c = cell_at(line, k);
         if c.z == 0 {
             continue;
         }
-        atomicMin(&entry, u32(k));
+        atomicMin(&entry[beside], u32(k));
         product *= transmittance(absorption_and_open(c.xy));
     }
     chunks[t] = product;
     workgroupBarrier();
 
-    let first = atomicLoad(&entry);
+    let first = atomicLoad(&entry[beside]);
     if first == NONE {
         return;
     }
     var through = select(0.0, 1.0, absorption_and_open(cell_at(line, i32(first)).xy).a > 0.5);
-    for (var u = 0u; u < t; u++) {
+    for (var u = beside; u < t; u += LINES) {
         through *= chunks[u];
     }
     for (var k = start; k < end; k++) {
@@ -123,11 +141,7 @@ fn main(
             continue;
         }
         let a = absorption_and_open(c.xy);
-        var light = emission(c.xy);
-        if a.a <= 0.5 {
-            light += sun.light.rgb * (sun.bounce * through);
-        }
-        textureStore(lit, c.xy, vec4(light, through));
+        textureStore(lit, c.xy, vec4(through));
         through *= transmittance(a);
     }
 }

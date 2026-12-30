@@ -128,7 +128,7 @@ fn run_with_settings(
         gpu.queue.submit([encoder.finish()]);
     }
     let bounced = if bounce.is_some() {
-        gpu.read_texture(engine.bounced_texture())
+        gpu.read_texture(engine.emission_texture())
     } else {
         Vec::new()
     };
