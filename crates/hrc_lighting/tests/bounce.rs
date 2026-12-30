@@ -265,6 +265,39 @@ fn fog_glows_where_lit() {
     assert_eq!(lit.emitted(floor), Vec3::ZERO);
 }
 
+/// Fog with an albedo scatters light in its hue, as much of its brightest
+/// channel as fog with none does, and shades what's behind it no differently.
+#[test]
+fn coloured_fog_tints_what_it_scatters() {
+    let Some(gpu) = gpu() else { return };
+    let haze = Material::medium(Vec3::splat(0.9));
+    let lamp = Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(4.0)));
+    let fog = Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln()));
+    let blue = fog.with_albedo(Vec3::new(0.1, 0.2, 0.4));
+    let run = |fog, bounce, frames| run(&gpu, &[lamp, fog], bounce, frames);
+    // The lamp itself reflects a little, as walls do.
+    let bounce = Some(Bounce {
+        walls: 0.0,
+        ..Bounce::default()
+    });
+    let (grey, blue_fog) = (run(fog, bounce, 2), run(blue, bounce, 2));
+    let cell = across(20);
+    let (white, tinted) = (grey.emitted(cell), blue_fog.emitted(cell));
+    println!("grey fog emits {white}, blue {tinted}");
+    assert!(white.min_element() > 0.0);
+    let want = white * Vec3::new(0.25, 0.5, 1.0);
+    assert!((tinted - want).abs().max_element() < 1e-3 * want.max_element());
+    // Back beside the lamp, on the fog's side and the other.
+    for cell in [across(10), across(-20)] {
+        let more = |lit: &Lit| lit.at(cell) - run(fog, None, 1).at(cell);
+        let (white, tinted) = (more(&grey), more(&blue_fog));
+        assert!(tinted.x < 0.5 * tinted.z, "{cell}: {tinted}");
+        assert!((tinted.z / white.z - 1.0).abs() < 0.02, "{white} {tinted}");
+    }
+    let shade = |fog| run(fog, None, 1).at(across(40));
+    assert_eq!(shade(fog), shade(blue));
+}
+
 /// Light that shines one way comes back off a wall or out of fog going every
 /// way, so it reaches what the lamp itself doesn't.
 #[test]

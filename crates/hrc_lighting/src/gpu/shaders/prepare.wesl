@@ -30,7 +30,8 @@
 // - Media with scattering s (the emission's alpha) glow with what crosses
 //   them: s × F / 2π, F the cell's fluence, so smoke in a sunbeam shows the
 //   beam. Scattering is at most the absorption, so a medium never gives back
-//   more than it takes.
+//   more than it takes. One with an albedo tints what it scatters: its hue
+//   alone, since s says how much.
 //
 // Floors don't bounce: they aren't in the transport, so light they sent
 // back into the plane would be added rather than moved, and any amount
@@ -86,6 +87,9 @@ const TAU: f32 = 6.2831853;
 /// (see the top).
 const FACE: f32 = 0.55;
 const OPAQUE: f32 = 0.5;
+/// Under this weight, a cell's surface is only that of what lies under a
+/// medium, such as the floor: `LEAST_SURFACE` in `shapes.rs`, and to spare.
+const OWN_SURFACE: f32 = 2.0 / 256.0;
 
 @group(0) @binding(0) var<uniform> params: BounceParams;
 @group(0) @binding(2) var<uniform> frame: BounceFrame;
@@ -192,6 +196,19 @@ fn on_faces(cell: vec2<i32>) -> vec3<f32> {
     return select(vec3(0.0), sum / axes, axes > 0.0);
 }
 
+/// The hue of what a medium scatters: its albedo's, or none.
+fn tint(cell: vec2<i32>) -> vec3<f32> {
+    if (frame.flags & HAS_SURFACE) == 0u {
+        return vec3(1.0);
+    }
+    let s = textureLoad(surface, cell, 0);
+    let most = max(s.r, max(s.g, s.b));
+    if s.a < OWN_SURFACE || most <= 0.0 {
+        return vec3(1.0);
+    }
+    return s.rgb / most;
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let cell = vec2<i32>(id.xy);
@@ -222,7 +239,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let scatter = own.a * params.scatter;
             // Most cells don't, and reading the light takes a while.
             if scatter > 0.0 {
-                emission += scatter * last_light(cell) / TAU;
+                emission += scatter * tint(cell) * last_light(cell) / TAU;
             }
         }
     }

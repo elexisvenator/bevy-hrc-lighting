@@ -21,7 +21,7 @@ use wgpu::{
 
 use super::{Inputs, TAG_FORMAT, shaders};
 use crate::Material;
-use crate::shapes::{GridShape, Placement, footprint};
+use crate::shapes::{GridShape, Placement, ShapeKind, footprint};
 
 /// The format of the textures the painter draws: half floats, which every
 /// adapter can blend.
@@ -505,7 +505,10 @@ fn shape_buffer(device: &Device, capacity: u64) -> Buffer {
 
 /// A shape in `paint.wesl`'s layout.
 fn shape_bytes(shape: &GridShape) -> Vec<u8> {
-    let [p0, p1, p2] = shape.points;
+    let [p0, p1, mut p2] = shape.points;
+    if shape.kind == ShapeKind::Capsule {
+        p2 = Vec2::new(shape.fade, 0.0);
+    }
     let mut bytes = floats(&[p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, shape.radius]);
     // `KIND_BITS` in `paint.wesl`.
     let kind = shape.kind as u32 | shape.tag.bits() << 8;

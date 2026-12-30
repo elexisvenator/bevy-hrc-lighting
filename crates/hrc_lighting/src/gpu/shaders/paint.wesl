@@ -9,6 +9,8 @@ import package::targets::Targets;
 struct Shape {
     p0: vec2<f32>,
     p1: vec2<f32>,
+    /// A triangle's third corner, or how far in from its edge a capsule fades
+    /// in `.x`, 0 for a crisp one.
     p2: vec2<f32>,
     /// A capsule's radius as drawn, in cells.
     radius: f32,
@@ -128,10 +130,18 @@ fn in_triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> bool {
     return (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0);
 }
 
+/// Whether it's a lamp whose edge fades (`Shape::steady`).
+fn fades(s: Shape) -> bool {
+    return kind_of(s) == CAPSULE && s.p2.x > 0.0;
+}
+
 /// How much of the cell centred on `centre` the shape covers.
 fn cover(s: Shape, centre: vec2<f32>) -> f32 {
     if kind_of(s) == CAPSULE {
         let d = distance_to_segment(centre, s.p0, s.p1) - s.radius;
+        if fades(s) {
+            return smoothstep(0.0, 1.0, -d / s.p2.x);
+        }
         return clamp(0.5 - d, 0.0, 1.0);
     }
     // Cells well inside or outside need no counting.
@@ -163,8 +173,9 @@ fn shape_fragment(in: ShapeVaryings) -> Targets {
     var emission = s.emission * c;
     var absorption = s.absorption * c;
     let full = s.absorption.rgb;
-    // A lamp's cover is an alpha (`filling` in `shapes.rs`).
-    if any(s.emission.rgb > vec3(0.0)) && all(full > vec3(0.0)) {
+    // A lamp's cover is an alpha (`filling` in `shapes.rs`), but for one that
+    // fades.
+    if !fades(s) && any(s.emission.rgb > vec3(0.0)) && all(full > vec3(0.0)) {
         let clear = max(exp(-full), vec3(1e-30));
         let alpha = -log(max(1.0 - c * (1.0 - clear), clear));
         let depth = select(alpha, full * c, full < vec3(THIN));

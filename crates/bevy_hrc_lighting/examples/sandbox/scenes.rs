@@ -12,6 +12,7 @@ use crate::lamps::{
 };
 use crate::options::{CELL_SIZES, START_CELL, START_CENTRE, START_ZOOM};
 use crate::sky::Sky;
+use crate::smoke::Cloud;
 use crate::swatches::{Carried, Drive, Finish, HEADLIGHTS, Swatch, TORCH, Walk};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,7 @@ pub struct SceneContents {
     pub labels: Vec<Label>,
     /// Patches of surface with normal maps and the rest.
     pub swatches: Vec<Swatch>,
+    pub clouds: Vec<Cloud>,
 }
 
 impl SceneChoice {
@@ -350,6 +352,7 @@ fn gallery() -> SceneContents {
         lamps,
         labels,
         swatches: Vec::new(),
+        clouds: Vec::new(),
     }
 }
 
@@ -387,6 +390,7 @@ fn demo() -> SceneContents {
         ],
         labels: Vec::new(),
         swatches: Vec::new(),
+        clouds: Vec::new(),
     }
 }
 
@@ -435,6 +439,7 @@ fn u_building() -> SceneContents {
             detail: "planet light through windows   L range   O sky",
         }],
         swatches: Vec::new(),
+        clouds: Vec::new(),
     }
 }
 
@@ -445,6 +450,7 @@ struct Bays {
     lamps: Vec<LampSpec>,
     labels: Vec<Label>,
     swatches: Vec<Swatch>,
+    clouds: Vec<Cloud>,
 }
 
 impl Bays {
@@ -467,6 +473,7 @@ impl Bays {
             lamps: Vec::new(),
             labels: Vec::new(),
             swatches: Vec::new(),
+            clouds: Vec::new(),
         }
     }
 
@@ -518,6 +525,7 @@ impl Bays {
             lamps: self.lamps,
             labels: self.labels,
             swatches: self.swatches,
+            clouds: self.clouds,
         }
     }
 }
@@ -561,8 +569,22 @@ fn materials() -> SceneContents {
             FLOOR,
         );
         b.c.rect(min + v(127, 150), min + v(167, 190), WHITE_WALL);
+        // Low, so the light goes over it.
+        b.swatch(1, 0, v(190, 85), v(220, 115), Finish::BlueBarrel);
         b.lamps
             .push(LampSpec::new(Bays::at(1, 0, 147.0, 90.0), WARM, 16.0));
+        // Smoke lends the room its colour as walls do, with fog on.
+        for (x, y, radius, colour, seed) in [
+            (92.0, 172.0, 105.0, Vec3::new(0.62, 0.2, 0.95), 0.0),
+            (208.0, 196.0, 85.0, Vec3::new(0.1, 0.75, 0.9), 40.0),
+        ] {
+            b.clouds.push(Cloud {
+                at: Bays::at(1, 0, x, y).into(),
+                radius,
+                colour,
+                seed,
+            });
+        }
         b.label(
             1,
             0,
@@ -803,6 +825,7 @@ fn shadows() -> SceneContents {
             ),
         ],
         swatches,
+        clouds: Vec::new(),
     }
 }
 
@@ -953,5 +976,6 @@ fn torches() -> SceneContents {
             label(566.0, 636.0, "Haze, above", "Y fog, with bounce light"),
         ],
         swatches,
+        clouds: Vec::new(),
     }
 }

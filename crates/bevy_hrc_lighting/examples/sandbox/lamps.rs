@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_PI_2;
 use bevy::prelude::*;
 use bevy_hrc_lighting::LightShape;
 use hrc_lighting::Material;
-use hrc_lighting::shapes::Shape;
+use hrc_lighting::shapes::{STEADY_FADE, Shape};
 use hrc_lighting::{Aim, Lobe};
 
 use crate::canvas::canvas_to_world;
@@ -157,6 +157,20 @@ pub struct Lamp {
     home: Vec2,
 }
 
+/// A light that moves, itself or with what carries it.
+#[derive(Component)]
+pub struct Moves;
+
+/// Keeps the light of those that move steady, if that's on.
+pub fn steady_lamps(settings: Res<Settings>, mut lamps: Query<&mut LightShape, With<Moves>>) {
+    for mut lamp in &mut lamps {
+        let fade = if settings.steady { STEADY_FADE } else { 0.0 };
+        if lamp.0.fade != fade {
+            lamp.0.fade = fade;
+        }
+    }
+}
+
 /// Spawns `lamps`, a disc or bar mesh each, white so the light shows it in
 /// its own colour.
 pub fn spawn_lamps(
@@ -179,7 +193,7 @@ pub fn spawn_lamps(
         } else {
             Quat::IDENTITY
         };
-        commands.spawn((
+        let mut lamp = commands.spawn((
             Lamp { spec: *spec, home },
             LightShape(spec.shape()),
             Transform::from_translation(home.extend(1.0))
@@ -191,6 +205,9 @@ pub fn spawn_lamps(
                 Transform::from_rotation(turn),
             )],
         ));
+        if matches!(spec.motion, Motion::Circle { .. } | Motion::Sweep { .. }) {
+            lamp.insert(Moves);
+        }
     }
 }
 

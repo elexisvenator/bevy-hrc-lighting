@@ -15,7 +15,7 @@ use hrc_lighting::shapes::Shape;
 
 use crate::canvas::canvas_to_world;
 use crate::kinds::{CANVAS_CELL, per_unit};
-use crate::lamps::{HEADLIGHT_LOBE, TORCH_LOBE};
+use crate::lamps::{HEADLIGHT_LOBE, Moves, TORCH_LOBE};
 use crate::settings::Settings;
 
 pub const NORMALS_LAYER: usize = 2;
@@ -34,15 +34,16 @@ pub fn light_surfaces() -> LightSurfaces {
 }
 
 /// How the sandbox shades: the defaults, with ambient occlusion strong
-/// enough to see at a glance, light turned towards its lamps if `lean`, and
-/// dirt hiding `dirt_cover` of a surface's glow.
-pub fn shading(lean: bool, dirt_cover: f32, shadows: &Shadows) -> Shading {
+/// enough to see at a glance, what `settings` says, and dirt hiding
+/// `dirt_cover` of a surface's glow.
+pub fn shading(settings: &Settings, dirt_cover: f32) -> Shading {
+    let shadows = &settings.shadows;
     Shading {
         shadows: if shadows.on { SHADOW_STRENGTH } else { 0.0 },
         shadow_length: shadows.length,
         shadow_softness: shadows.softness,
         sun_shadow_length: shadows.sun_length,
-        lean: if lean { 1.0 } else { 0.0 },
+        lean: if settings.lean { 1.0 } else { 0.0 },
         dirt_cover,
         height: 24.0,
         occlusion: 1.0,
@@ -98,6 +99,8 @@ pub enum Finish {
     Console,
     /// Crates, barrels and a pipe with no floor round them: ambient occlusion.
     Crates,
+    /// One of those barrels, in a shiny blue.
+    BlueBarrel,
     /// A cargo rover seen from above, with no floor round it: drive it, and
     /// its shape and the brushing of its steel bed turn with it.
     Rover,
@@ -320,7 +323,7 @@ pub fn spawn_swatches(
                 if let Some(lobe) = light.lobe {
                     shape = shape.aimed(Aim { lobe, angle: 0.0 });
                 }
-                carried.spawn((LightShape(shape), at));
+                carried.spawn((LightShape(shape), at, Moves));
             }
         });
     }
@@ -407,6 +410,7 @@ fn texels(finish: Finish, size: UVec2, grime: bool) -> Vec<Texel> {
         Finish::Console if grime => grimy_console,
         Finish::Console => console,
         Finish::Crates => crates,
+        Finish::BlueBarrel => blue_barrel,
         Finish::Rover => rover,
         Finish::Person(i) => [person::<0>, person::<1>, person::<2>, person::<3>][i % 4],
         Finish::Table => |p, size| standing(p, size, table),
@@ -951,13 +955,27 @@ const CRATES: [(Vec2, Vec2, f32, f32, f32); 6] = [
     ),
 ];
 
-/// Its barrels: centre and radius.
-const BARRELS: [(Vec2, f32); 4] = [
-    (Vec2::new(128.0, -40.0), 27.0),
-    (Vec2::new(186.0, -52.0), 27.0),
-    (Vec2::new(150.0, -95.0), 27.0),
-    (Vec2::new(-172.0, -60.0), 27.0),
+/// Its barrels' centres.
+const BARRELS: [Vec2; 4] = [
+    Vec2::new(128.0, -40.0),
+    Vec2::new(186.0, -52.0),
+    Vec2::new(150.0, -95.0),
+    Vec2::new(-172.0, -60.0),
 ];
+const BARREL_RADIUS: f32 = 27.0;
+const BLUE_PAINT: Vec3 = Vec3::new(0.1, 0.25, 0.8);
+
+/// A barrel `d` from its middle: how high it is there and its colour, `paint`
+/// but for its rim and bung.
+fn barrel_top(d: Vec2, paint: Vec3) -> (f32, Vec3) {
+    let (from, r) = (d.length(), BARREL_RADIUS);
+    // A rolled rim, the lid sunk inside it, and a bung.
+    let bung = d.distance(Vec2::new(9.0, 10.0));
+    let height = 20.0 * smooth(r, r - 3.0, from) - 2.5 * smooth(r - 4.0, r - 6.0, from)
+        + 2.0 * smooth(4.5, 3.0, bung);
+    let bare = from > r - 5.0 || bung < 4.5;
+    (height, if bare { Vec3::splat(0.55) } else { paint })
+}
 
 /// What stands at `d` in the storeroom: how far outside the nearest thing it
 /// is, how high it is there in world units, and the texel but for its normal
@@ -1005,21 +1023,14 @@ fn stores(d: Vec2) -> (f32, f32, Texel) {
         t.rough = 0.85;
         t.metal = 0.0;
     }
-    for (i, (centre, r)) in BARRELS.into_iter().enumerate() {
-        let from = d.distance(centre);
-        outside = outside.min(from - r);
-        if from >= r {
+    for (i, centre) in BARRELS.into_iter().enumerate() {
+        let out = d.distance(centre) - BARREL_RADIUS;
+        outside = outside.min(out);
+        if out >= 0.0 {
             continue;
         }
-        // A rolled rim, the lid sunk inside it, and a bung.
-        let bung = d.distance(centre + Vec2::new(9.0, 10.0));
-        height = 20.0 * smooth(r, r - 3.0, from) - 2.5 * smooth(r - 4.0, r - 6.0, from)
-            + 2.0 * smooth(4.5, 3.0, bung);
-        t.colour = if from > r - 5.0 || bung < 4.5 {
-            Vec3::splat(0.55)
-        } else {
-            [Vec3::new(0.25, 0.42, 0.62), Vec3::new(0.7, 0.32, 0.2)][i % 2]
-        };
+        let paint = [Vec3::new(0.25, 0.42, 0.62), Vec3::new(0.7, 0.32, 0.2)][i % 2];
+        (height, t.colour) = barrel_top(d - centre, paint);
         t.rough = 0.4;
         t.metal = 0.0;
     }
@@ -1029,9 +1040,26 @@ fn stores(d: Vec2) -> (f32, f32, Texel) {
 /// Crates, barrels and a pipe, with no floor round them: things of several
 /// heights, shading the floor, each other and the gaps between them.
 fn crates(p: Vec2, size: Vec2) -> Texel {
-    let d = p - size / 2.0;
-    let (outside, height, t) = stores(d);
-    let high = |d: Vec2| stores(d).1;
+    stood(p - size / 2.0, stores)
+}
+
+fn blue_barrel(p: Vec2, size: Vec2) -> Texel {
+    stood(p - size / 2.0, |d| {
+        let (height, colour) = barrel_top(d, BLUE_PAINT);
+        let t = Texel {
+            colour,
+            rough: 0.2,
+            ..default()
+        };
+        (d.length() - BARREL_RADIUS, height, t)
+    })
+}
+
+/// The texel at `d` of `things`, as `stores` has them, with its normal and
+/// height.
+fn stood(d: Vec2, things: fn(Vec2) -> (f32, f32, Texel)) -> Texel {
+    let (outside, height, t) = things(d);
+    let high = |d: Vec2| things(d).1;
     let slope = Vec2::new(
         high(d + Vec2::X) - high(d - Vec2::X),
         high(d + Vec2::Y) - high(d - Vec2::Y),

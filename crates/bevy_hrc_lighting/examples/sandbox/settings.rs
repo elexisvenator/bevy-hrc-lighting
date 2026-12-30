@@ -55,6 +55,11 @@ pub struct Settings {
     /// Torches, headlights and screens shine one way
     /// (`hrc::Settings::aimed`), all round otherwise.
     pub aimed: bool,
+    /// Lamps that move have edges that fade (`Shape::steady`), so their light
+    /// doesn't shimmer.
+    pub steady: bool,
+    /// The bounce light bay's clouds of coloured smoke.
+    pub smoke: bool,
     /// Index into `CELL_SIZES`.
     pub cell_size: usize,
     /// Whether the grids follow the camera. Only set at the start.
@@ -100,6 +105,8 @@ impl From<&Options> for Settings {
             shadows: options.shadows,
             spread: options.spread,
             aimed: options.aimed,
+            steady: options.steady,
+            smoke: options.smoke,
             cell_size: options.cell,
             follow: options.follow,
             pixels_per_cell: options.pixels_per_cell,
@@ -405,6 +412,28 @@ pub const SECTIONS: &[Section] = &[
                     set: |s, on| s.aimed = on,
                 },
                 shown: |s| s.scene == SceneChoice::Torches,
+            },
+            Setting {
+                name: "Steady lamps",
+                about: "Lamps that move fade at their edges, over a few cells, so their light \
+                        doesn't shimmer. It costs nothing.",
+                keys: Keys::Next(KeyCode::Quote, "'"),
+                control: Control::Switch {
+                    get: |s| s.steady,
+                    set: |s, on| s.steady = on,
+                },
+                shown: |_| true,
+            },
+            Setting {
+                name: "Coloured smoke",
+                about: "Two clouds of smoke in the bounce light room, which light it in \
+                        their colours. Needs bounce light and glowing smoke.",
+                keys: Keys::None,
+                control: Control::Switch {
+                    get: |s| s.smoke,
+                    set: |s, on| s.smoke = on,
+                },
+                shown: |s| s.scene == SceneChoice::Materials,
             },
             Setting {
                 name: "Light range",

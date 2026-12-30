@@ -52,6 +52,10 @@ pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 ///                             all lamps' shadows are as soft
 /// --no-aimed                  torches, headlights and screens shine all
 ///                             round (`;`)
+/// --no-steady                 lamps that move have crisp edges, and their
+///                             light shimmers (`'`)
+/// --no-smoke                  no clouds of coloured smoke in the bounce light
+///                             bay
 /// --no-shadows                people and furniture cast none (`9`)
 /// --shadow-length F           lamps' shadows' length over what casts them's
 ///                             height (1)
@@ -77,6 +81,9 @@ pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 /// --screenshot PATH           save one frame as PNG, print the frame time
 ///                             and exit
 /// --frames N                  frames to run before the screenshot (30)
+/// --shots N                   save N frames in a row, PATH numbered (1)
+/// --step SECONDS              have each frame take this long whatever it
+///                             takes, so pictures come out the same each time
 /// --pan UNITS                 move the camera right this many world units a
 ///                             second (to watch for shimmer)
 /// --sweep SECONDS             zoom in and out by up to 2x and back over this
@@ -102,6 +109,8 @@ pub struct Options {
     pub shadows: Shadows,
     pub spread: bool,
     pub aimed: bool,
+    pub steady: bool,
+    pub smoke: bool,
     pub grime: bool,
     pub dirt_cover: f32,
     pub range: Option<f32>,
@@ -112,6 +121,10 @@ pub struct Options {
     pub vsync: bool,
     pub screenshot: Option<String>,
     pub frames: u32,
+    /// Frames in a row to save.
+    pub shots: u32,
+    /// Seconds each frame counts as, if not how long it takes.
+    pub step: Option<f32>,
     /// Borderless fullscreen at the monitor's own resolution.
     pub fullscreen: bool,
     /// Whether the lamps move and flicker.
@@ -151,6 +164,8 @@ impl Options {
             shadows: Shadows::default(),
             spread: true,
             aimed: true,
+            steady: true,
+            smoke: true,
             grime: false,
             dirt_cover: 1.0,
             range: None,
@@ -161,6 +176,8 @@ impl Options {
             vsync: true,
             screenshot: None,
             frames: 30,
+            shots: 1,
+            step: None,
             fullscreen: false,
             oblong: None,
             animate: true,
@@ -229,7 +246,11 @@ impl Options {
                 "--no-shading" => options.shading = false,
                 "--no-lean" => options.lean = false,
                 "--no-spread" => options.spread = false,
+                "--shots" => options.shots = value().parse().expect("--shots N"),
+                "--step" => options.step = Some(value().parse().expect("--step SECONDS")),
                 "--no-aimed" => options.aimed = false,
+                "--no-steady" => options.steady = false,
+                "--no-smoke" => options.smoke = false,
                 "--no-shadows" => options.shadows.on = false,
                 "--shadow-length" => {
                     options.shadows.length = value().parse().expect("--shadow-length F");

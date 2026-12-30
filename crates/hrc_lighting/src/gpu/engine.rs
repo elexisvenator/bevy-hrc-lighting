@@ -62,7 +62,7 @@ use crate::{EdgeRing, Lobe, Material, Medium, Sun, march};
 
 /// Threads per workgroup in every pass: `WORKGROUP` in
 /// `cascade.wesl`.
-const WORKGROUP: u32 = 256;
+const WORKGROUP: u32 = 128;
 /// Lines of cells each workgroup of the sun pass covers: `LINES` in
 /// `sun.wesl`.
 const SUN_LINES: u32 = 8;

@@ -144,7 +144,7 @@ Measured on an RTX 4060 Laptop GPU running flat out at its power limit of about 
 
 ```
 cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi --zoom 1 \
-    --no-spread --no-aimed --no-shadows \
+    --no-spread --no-aimed --no-shadows --no-smoke \
     --pixels-per-cell 4 --no-vsync --frames 800 --screenshot out.png
 ```
 
@@ -155,7 +155,7 @@ It prints the time of each pass. `cargo run --release -p hrc_lighting --example 
 - Top-down 2D only, and it needs compute shaders, so no WebGL.
 - No mirror reflections: gloss shows on bumps and bevels, not as an image in a puddle.
 - A slight cross shape round lamps, a few percent, which comes with the method.
-- Very small lamps (under about 8 cells) shimmer a little as they move.
+- Very small lamps (under about 8 cells) shimmer as they move unless you make them steady, with `Shape::steady()`.
 - The first time a grid size or setting is used on a machine, its shaders take a few seconds to compile. After that it's milliseconds.
 - Only tested on one NVIDIA GPU, with Vulkan on Windows. It should run wherever wgpu has compute shaders; reports are welcome.
 

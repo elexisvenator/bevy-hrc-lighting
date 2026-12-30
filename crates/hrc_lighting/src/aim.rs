@@ -15,7 +15,8 @@
 //! other, to meet.
 //!
 //! Lamps cost nothing each, as any in the cascade, but every ray is twice the
-//! size. They alias as other small lamps do.
+//! size. Small ones shimmer as they move or turn, as other small lamps do,
+//! unless they're steady ([`Shape::steady`](crate::shapes::Shape::steady)).
 
 use std::f32::consts::{PI, TAU};
 use std::ops::Mul;

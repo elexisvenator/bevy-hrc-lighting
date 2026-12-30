@@ -45,8 +45,8 @@
 //! with `--turns`, what taking turns out of view does instead.
 //!
 //! `--shimmer` measures how unsteady the light is as a lamp moves through a
-//! room by less than a cell a frame, at each cell size; with `--bounce`,
-//! with bounce light too.
+//! room by less than a cell a frame, at each cell size, for a big lamp and a
+//! torch, as they are and steady; with `--bounce`, with bounce light too.
 
 mod scenes;
 
@@ -1041,25 +1041,27 @@ fn turn_lag(gpu: &Headless, settings: Settings) {
 /// point of the floor, how far each frame is from the mean of the frames
 /// before and after, over the point's mean, as an RMS over time; then the
 /// middle and worst twentieth of the points. Smooth change is nearly none
-/// of it.
+/// of it. For a big lamp and for a torch, with crisp edges and
+/// [steady](hrc_lighting::shapes::Shape::steady).
 fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting::Bounce>) {
     use glam::{IVec2, Vec2, Vec3};
     use hrc_lighting::gpu::{Background, Outputs, Painter};
     use hrc_lighting::shapes::{Placement, Shape};
-    use hrc_lighting::{EdgeRing, Material};
+    use hrc_lighting::{Aim, EdgeRing, Lobe, Material};
 
     /// World units across the grid, whatever its cells.
     const WORLD: f32 = 2048.0;
     const ROOM: f32 = 300.0;
     const LAMP: f32 = 16.0;
+    const TORCH: f32 = 2.0;
     const PATH: f32 = 90.0;
     const STEP: f32 = 0.9;
-    const STEPS: usize = 48;
-    /// Frames before the first that's kept, for bounce to settle.
-    const SETTLE: usize = 12;
+    const STEPS: usize = 32;
     /// Points this near the lamp's path are left out.
     const NEAR: f32 = 48.0;
 
+    // Frames before the first that's kept, for bounce to settle.
+    let settle = if bounce.is_some() { 12 } else { 0 };
     let per_unit = |m: Material| Material {
         emission: m.emission / 2.0,
         absorption: m.absorption / 2.0,
@@ -1080,18 +1082,40 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
         (v[v.len() / 2], v[v.len() * 19 / 20])
     };
     println!("\na lamp circling in a room; middle and worst twentieth of points");
-    println!("cell   grid   mean light   unsteady %      main wedge %      its direction °");
-    for cell in [2.0, 4.0, 8.0] {
+    println!(
+        "lamp           cell   grid   mean light   unsteady %      main wedge %      its direction °"
+    );
+    let kinds = [
+        ("big", LAMP, false),
+        ("big, steady", LAMP, true),
+        ("torch", TORCH, false),
+        ("torch, steady", TORCH, true),
+    ];
+    let cells = [2.0, 4.0, 8.0];
+    for ((kind, radius, steady), cell) in kinds
+        .into_iter()
+        .flat_map(|kind| cells.map(|cell| (kind, cell)))
+    {
+        let torch = radius == TORCH;
         let size = UVec2::splat((WORLD / cell) as u32);
         let placement = Placement::centred(Vec2::ZERO, size, cell);
         let settings = Settings {
             directional: true,
+            aimed: settings.aimed || torch,
             ..settings
         };
         let mut engine = HrcEngine::new(&gpu.device, size, settings, gpu.storage);
         engine.set_edge(&gpu.queue, &EdgeRing::dark());
+        engine.set_lobes(
+            &gpu.queue,
+            &[Lobe {
+                half_angle: 0.4,
+                softness: 0.6,
+            }],
+        );
         engine.set_bounce(&gpu.queue, bounce);
         let mut painter = Painter::new(&gpu.device, size);
+        painter.set_aimed(&gpu.device, settings.aimed);
         let output = output_texture(&gpu.device, size, gpu.storage);
         let view = output.create_view(&Default::default());
         let wall = per_unit(Material::wall());
@@ -1117,11 +1141,19 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
         let mut light = vec![Vec::new(); points.len()];
         let mut wedges = vec![Vec::new(); points.len()];
         let mut angles = vec![Vec::new(); points.len()];
-        for frame in 0..SETTLE + STEPS {
+        for frame in 0..settle + STEPS {
             let a = 0.3 + frame as f32 * STEP / PATH;
             let lamp = per_unit(Material::lamp(Vec3::splat(10.0)));
             let mut shapes = walls.clone();
-            shapes.push(Shape::disc(PATH * Vec2::from_angle(a), LAMP, lamp).in_grid(&placement));
+            let mut lamp = Shape::disc(PATH * Vec2::from_angle(a), radius, lamp);
+            if steady {
+                lamp = lamp.steady();
+            }
+            if torch {
+                let angle = -0.35;
+                lamp = lamp.aimed(Aim { lobe: 0, angle });
+            }
+            shapes.push(lamp.in_grid(&placement));
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             painter.paint(
                 &gpu.device,
@@ -1139,7 +1171,7 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
             };
             engine.encode_to(&mut encoder, &painter.inputs(), &outputs);
             gpu.queue.submit([encoder.finish()]);
-            if frame < SETTLE {
+            if frame < settle {
                 continue;
             }
             let lit = gpu.read_texture(&output);
@@ -1152,6 +1184,20 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
             }
         }
         let all: f32 = light.iter().flatten().sum::<f32>() / (light.len() * STEPS) as f32;
+        // Where hardly any gets, how much it changes hardly matters.
+        let enough = |v: &Vec<f32>| v.iter().sum::<f32>() / STEPS as f32 > all / 2.0;
+        let lit: Vec<bool> = light.iter().map(enough).collect();
+        let kept = |v: &mut Vec<Vec<f32>>| {
+            let mut lit = lit.iter();
+            v.retain(|_| *lit.next().unwrap());
+        };
+        for (i, lit) in lit.iter().enumerate().rev() {
+            if !lit {
+                wedges.remove(i);
+                angles.remove(i);
+            }
+        }
+        kept(&mut light);
         let total = spread(light.iter().map(|v| unsteady(v, None)).collect());
         // The wedge with most light, over the whole time.
         let main: Vec<usize> = wedges
@@ -1163,7 +1209,7 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
             .collect();
         let of_main = |i: usize| -> Vec<f32> { wedges[i].iter().map(|w| w[main[i]]).collect() };
         let wedge = spread(
-            (0..points.len())
+            (0..light.len())
                 .map(|i| unsteady(&of_main(i), None))
                 .collect(),
         );
@@ -1175,12 +1221,12 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
                 .collect()
         };
         let direction = spread(
-            (0..points.len())
+            (0..light.len())
                 .map(|i| unsteady(&turn(i), Some(180.0 / std::f32::consts::PI)))
                 .collect(),
         );
         println!(
-            "{cell:>4} {:>6} {all:>12.4} {:>7.2} {:>6.2} {:>9.2} {:>6.2} {:>10.2} {:>6.2}",
+            "{kind:<14} {cell:>4} {:>6} {all:>12.4} {:>7.2} {:>6.2} {:>9.2} {:>6.2} {:>10.2} {:>6.2}",
             show(size),
             total.0 * 100.0,
             total.1 * 100.0,

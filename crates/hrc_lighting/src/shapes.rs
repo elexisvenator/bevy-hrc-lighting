@@ -51,6 +51,11 @@
 //! keep the rule above: a thin diagonal one is made of half covered cells,
 //! and has to stay opaque.
 //!
+//! That's not all that makes a moving lamp's light waver. Rays are two to
+//! four cells apart, so a small lamp, or a crisp edge, falls between them now
+//! and on one then. [`Shape::steady`] has a lamp fade over a few cells
+//! instead, with as much light as before.
+//!
 //! The GPU draws with the same formulas (`paint.wesl`), so [`Painting`]
 //! here is its reference.
 //!
@@ -124,10 +129,16 @@ pub struct Shape {
     /// drawn into 1 m cells with `at_least(1.0)` blocks a cell's width of
     /// light. Triangles ignore it.
     pub min_width: f32,
+    /// How far past its edge a lamp's light fades, in cells (0 for a crisp
+    /// edge): see [`Shape::steady`]. Only capsules that both glow and absorb
+    /// fade.
+    pub fade: f32,
     /// What colour a wall's faces reflect, linear RGB 0 to 1, for bounce
     /// light ([`Bounce`](crate::Bounce)). `None` leaves the colour to what
     /// else covers the cell, or [`Bounce::wall_albedo`](crate::Bounce) if
     /// nothing does. Overlapping shapes average theirs, weighted by cover.
+    /// For a medium that scatters, the hue of the light it does: how much is
+    /// up to `scatter`, so its brightest channel counts as 1.
     pub albedo: Option<Vec3>,
     /// How much of the light crossing it a medium scatters, per world unit
     /// like absorption (and at most it): smoke or fog that glows where light
@@ -157,6 +168,7 @@ impl Shape {
             material,
             open: 0.0,
             min_width: 0.0,
+            fade: 0.0,
             albedo: None,
             scatter: 0.0,
             aim: None,
@@ -170,6 +182,7 @@ impl Shape {
             material,
             open: 0.0,
             min_width: 0.0,
+            fade: 0.0,
             albedo: None,
             scatter: 0.0,
             aim: None,
@@ -187,7 +200,8 @@ impl Shape {
     }
 
     /// The shape scattering `scatter` per world unit of the light crossing
-    /// it (at most its absorption), for glowing fog.
+    /// it (at most its absorption), for glowing fog. With an
+    /// [albedo](Self::with_albedo), in that colour: coloured smoke.
     #[must_use]
     pub fn with_scatter(self, scatter: f32) -> Self {
         Self { scatter, ..self }
@@ -217,10 +231,38 @@ impl Shape {
         }
     }
 
+    /// The lamp with an edge that fades, so its light doesn't shimmer as it
+    /// moves: for torches, headlights and whatever else is carried about. A
+    /// torch two cells across wavers by 4% without it, and 0.2% with.
+    ///
+    /// It gives as much light as before, but from up to [`STEADY_FADE`] cells
+    /// further out, and looks that much bigger and softer itself. Against a
+    /// wall some of that is lost in it, and gets through one thinner than
+    /// that. So leave lamps that stay put as they are.
+    #[must_use]
+    pub fn steady(self) -> Self {
+        Self {
+            fade: STEADY_FADE,
+            ..self
+        }
+    }
+
     /// The shape in the cells of a grid at `placement`: what the CPU and
     /// GPU both draw.
     pub fn in_grid(&self, placement: &Placement) -> GridShape {
         let cell_size = placement.cell_size;
+        let full = Material {
+            emission: self.material.emission * cell_size,
+            absorption: self.material.absorption * cell_size,
+        };
+        if let Outline::Capsule { a, b, radius } = self.outline
+            && self.fade > 0.0
+            && is_lamp(&full)
+        {
+            let ends = [placement.to_grid(a), placement.to_grid(b)];
+            let radius = (radius / cell_size).max(self.min_width / 2.0);
+            return self.fading(ends, radius, full, cell_size);
+        }
         // `width`: how wide a capsule is over how wide it's drawn, on average
         // over every way of looking at it.
         let (kind, points, radius, scale, width) = match self.outline {
@@ -239,6 +281,7 @@ impl Shape {
                     kind: ShapeKind::Capsule,
                     points: [a, b, b],
                     radius: drawn,
+                    fade: 0.0,
                     emission: Vec3::ZERO,
                     absorption: Vec3::ZERO,
                     open: 0.0,
@@ -267,10 +310,6 @@ impl Shape {
             ),
         };
         let per_cell = cell_size * scale;
-        let full = Material {
-            emission: self.material.emission * cell_size,
-            absorption: self.material.absorption * cell_size,
-        };
         let Material {
             emission,
             absorption,
@@ -289,6 +328,7 @@ impl Shape {
             kind,
             points,
             radius,
+            fade: 0.0,
             emission,
             absorption,
             open: self.open * scale,
@@ -300,11 +340,151 @@ impl Shape {
                 a.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0) * scale * weight
             }),
             scatter: self.scatter * per_cell,
-            // The grid's y is down.
-            tag: self
-                .aim
-                .map_or(Tag::NONE, |aim| Tag::new(aim.lobe, -aim.angle)),
+            tag: self.tag(),
         }
+    }
+
+    /// The way it shines in the grid's frame, whose y is down.
+    fn tag(&self) -> Tag {
+        self.aim
+            .map_or(Tag::NONE, |aim| Tag::new(aim.lobe, -aim.angle))
+    }
+
+    /// A capsule lamp whose edge fades, from cell `ends`, of `full` per cell.
+    ///
+    /// Its light fades from `fade` cells inside its edge to as far outside, a
+    /// tiny one's from its middle. And it's only as dense as it takes to look
+    /// as wide as it is, on average over every way of looking at it, so it
+    /// gives as much light and blocks as much: where something is opaque its
+    /// edge is a crisp one, however it fades.
+    fn fading(&self, ends: [Vec2; 2], radius: f32, full: Material, cell_size: f32) -> GridShape {
+        let outer = (radius + self.fade).max(1.5 * self.fade);
+        let mut shape = GridShape {
+            kind: ShapeKind::Capsule,
+            points: [ends[0], ends[1], ends[1]],
+            radius: outer,
+            fade: (2.0 * self.fade).min(outer),
+            emission: Vec3::ZERO,
+            absorption: Vec3::ZERO,
+            open: self.open,
+            albedo: Vec4::ZERO,
+            scatter: 0.0,
+            tag: self.tag(),
+        };
+        let length = ends[0].distance(ends[1]);
+        let area = 2.0 * radius * length + std::f32::consts::PI * radius * radius;
+        // As wide as it is where it's opaque: a convex shape's mean width is
+        // its perimeter over π. Something thin is seen by its area.
+        let solid = length * std::f32::consts::FRAC_2_PI + 2.0 * radius;
+        let views = Views::of(length, outer, |d| faded(outer, shape.fade, d));
+        let density = |full: f32| {
+            let width = solid * -(-full * area / solid.max(1e-6)).exp_m1();
+            views.density_as_wide_as(width)
+        };
+        let first = density(full.absorption.x);
+        let densities = if full.absorption == Vec3::splat(full.absorption.x) {
+            Vec3::splat(first)
+        } else {
+            Vec3::new(
+                first,
+                density(full.absorption.y),
+                density(full.absorption.z),
+            )
+        };
+        let share = densities / full.absorption;
+        shape.emission = full.emission * share;
+        shape.absorption = densities;
+        shape.albedo = self.albedo.map_or(Vec4::ZERO, |a| {
+            let weight = (1.0 - (-densities.min_element()).exp()).max(LEAST_SURFACE);
+            a.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0) * weight
+        });
+        shape.scatter = self.scatter * cell_size * share.min_element();
+        shape
+    }
+}
+
+/// How far past its edge a [steady](Shape::steady) lamp fades, in cells.
+pub const STEADY_FADE: f32 = 2.0;
+
+/// How much of a cell `d` cells from its middle a capsule of `radius` fills,
+/// whose light fades over `fade` cells at its edge. Smoothly at both ends.
+fn faded(radius: f32, fade: f32, d: f32) -> f32 {
+    let u = ((radius - d) / fade).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// How much of a fading capsule lines across it go through, looking at it
+/// from all round.
+struct Views {
+    /// How deep, if it were 1 dense, and how much width each line stands for,
+    /// over that of all of them.
+    lines: [(f32, f32); Self::WAYS * Self::LINES],
+    /// How many of those there are.
+    count: usize,
+}
+
+impl Views {
+    /// Ways of looking at it: enough for a strip light to give within 1% of
+    /// its light.
+    const WAYS: usize = 4;
+    const LINES: usize = 12;
+    const STEPS: usize = 16;
+
+    /// A capsule `length` long, that fills `filled(d)` of what's `d` from its
+    /// middle line, and nothing past `outer`.
+    fn of(length: f32, outer: f32, filled: impl Fn(f32) -> f32) -> Self {
+        let mut lines = [(0.0, 0.0); Self::WAYS * Self::LINES];
+        let half = length / 2.0;
+        // From along it to straight across. A disc looks the same from all.
+        let ways = if length > 0.0 { Self::WAYS } else { 1 };
+        for way in 0..ways {
+            let quarter = (way as f32 + 0.5) / ways as f32;
+            let along = Vec2::from_angle(quarter * std::f32::consts::FRAC_PI_2);
+            let reach = half * along.y + outer;
+            let far = half * along.x + outer;
+            for line in 0..Self::LINES {
+                // One half is as the other.
+                let across = (line as f32 + 0.5) / Self::LINES as f32 * reach;
+                let mut depth = 0.0;
+                for step in 0..Self::STEPS {
+                    let at = ((step as f32 + 0.5) / Self::STEPS as f32 * 2.0 - 1.0) * far;
+                    let p = at * along + across * along.perp();
+                    let d = Vec2::new((p.x.abs() - half).max(0.0), p.y).length();
+                    depth += filled(d);
+                }
+                lines[way * Self::LINES + line] = (
+                    depth * 2.0 * far / Self::STEPS as f32,
+                    2.0 * reach / (Self::LINES * ways) as f32,
+                );
+            }
+        }
+        Self {
+            lines,
+            count: ways * Self::LINES,
+        }
+    }
+
+    /// How dense it is if it looks `width` wide on average.
+    fn density_as_wide_as(&self, width: f32) -> f32 {
+        // Newton's method, from as if it were thin, which is never too dense.
+        // Width grows ever slower with density, so no step goes too far.
+        let lines = &self.lines[..self.count];
+        let thin: f32 = lines.iter().map(|(depth, w)| depth * w).sum();
+        let mut density = width / thin.max(1e-6);
+        for _ in 0..8 {
+            let (mut seen, mut slope) = (0.0, 0.0);
+            for &(depth, w) in lines {
+                let through = (-density * depth).exp();
+                seen += w * (1.0 - through);
+                slope += w * depth * through;
+            }
+            let more = (width - seen) / slope.max(1e-6);
+            density += more;
+            if more < 1e-4 * density {
+                break;
+            }
+        }
+        density
     }
 }
 
@@ -374,6 +554,9 @@ pub struct GridShape {
     pub points: [Vec2; 3],
     /// A capsule's radius as drawn, in cells.
     pub radius: f32,
+    /// How far in from there it fades, in cells, or 0 for a crisp edge
+    /// ([`Shape::steady`]).
+    pub fade: f32,
     /// Per cell, for a cell it covers fully.
     pub emission: Vec3,
     pub absorption: Vec3,
@@ -395,8 +578,11 @@ impl GridShape {
         match self.kind {
             ShapeKind::Capsule => {
                 let [a, b, _] = self.points;
-                let d = distance_to_segment(centre, a, b) - self.radius;
-                (0.5 - d).clamp(0.0, 1.0)
+                let d = distance_to_segment(centre, a, b);
+                if self.fade > 0.0 {
+                    return faded(self.radius, self.fade, d);
+                }
+                (0.5 - (d - self.radius)).clamp(0.0, 1.0)
             }
             ShapeKind::Triangle => {
                 // Cells well inside or outside need no counting.
@@ -426,7 +612,8 @@ impl GridShape {
             emission: self.emission,
             absorption: self.absorption,
         };
-        if is_lamp(&full) {
+        // One that fades isn't dense, and adds up as anything thin does.
+        if self.fade == 0.0 && is_lamp(&full) {
             return filling(&full, Vec3::splat(cover));
         }
         Material {
@@ -805,6 +992,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A steady lamp gives as much light as a crisp one, from tiny to big and
+    /// long: looked at from any way, it's as wide, wherever it falls against
+    /// the cells. Tiny ones hardly vary with that at all.
+    #[test]
+    fn steady_lamps_look_as_wide() {
+        let lamp = Material::lamp(Vec3::splat(3.0));
+        // Down each column and along each row: a disc is as wide both ways.
+        let widths = |p: &Painting| {
+            [false, true].map(|turn| {
+                let depth = |i: i32| -> f32 {
+                    let cell = |j| {
+                        if turn {
+                            IVec2::new(j, i)
+                        } else {
+                            IVec2::new(i, j)
+                        }
+                    };
+                    (0..48).map(|j| p.get(cell(j)).0.absorption.x).sum()
+                };
+                (0..48).map(|i| 1.0 - (-depth(i)).exp()).sum::<f32>()
+            })
+        };
+        for radius in [0.2, 0.5, 1.0, 2.0, 4.0, 12.0] {
+            for offset in [0.0, 0.3, 0.5, 0.8] {
+                let at = Vec2::new(24.0 + offset, -24.0 - offset / 3.0);
+                let p = painted(48, Shape::disc(at, radius, lamp).steady(), &ORIGIN);
+                // The tiniest is too small to be quite opaque.
+                let depth = Material::LAMP_ABSORPTION * std::f32::consts::FRAC_PI_2 * radius;
+                let expected = 2.0 * radius * (1.0 - (-depth).exp());
+                for width in widths(&p) {
+                    let off = width / expected - 1.0;
+                    assert!(off.abs() < 0.01, "radius {radius}, offset {offset}: {off}");
+                }
+                for m in (0..48 * 48).map(|i| p.get(IVec2::new(i % 48, i / 48)).0) {
+                    assert!((m.emission.x - 3.0 * m.absorption.x).abs() < 1e-4);
+                }
+            }
+        }
+        // A strip light, turned: on average as wide as it is.
+        let (radius, length) = (1.5, 14.0);
+        let mean = (0..32).map(|i| {
+            let along = Vec2::from_angle(i as f32 * std::f32::consts::PI / 32.0) * length / 2.0;
+            let at = Vec2::new(24.0, -24.0);
+            let strip = Shape::capsule(at - along, at + along, radius, lamp).steady();
+            widths(&painted(48, strip, &ORIGIN))[0] / 32.0
+        });
+        let mean: f32 = mean.sum();
+        let expected = 2.0 * radius + length * std::f32::consts::FRAC_2_PI;
+        assert!(
+            (mean / expected - 1.0).abs() < 0.03,
+            "{mean}, not {expected}"
+        );
     }
 
     /// Materials are per world unit: a wall a unit thick blocks the same at

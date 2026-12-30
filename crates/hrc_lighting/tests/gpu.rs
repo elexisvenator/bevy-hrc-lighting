@@ -1502,3 +1502,67 @@ fn output_says_what_blocks() {
         assert!(blocks(27, 20) < -7.0, "a glimmer: {}", blocks(27, 20));
     }
 }
+
+/// A torch's light wavers as it moves by less than a cell, falling between
+/// the rays now and on one then, and hardly at all if it's steady.
+#[test]
+fn a_steady_torch_doesnt_shimmer() {
+    use hrc_lighting::Aim;
+    use hrc_lighting::shapes::{Painting, Placement, Shape};
+
+    const STEPS: usize = 12;
+    let Some(gpu) = gpu() else { return };
+    let size = UVec2::splat(128);
+    let lobe = Lobe {
+        half_angle: 0.4,
+        softness: 0.6,
+    };
+    let engine = HrcEngine::new(&gpu.device, size, AIMED, gpu.storage);
+    let placement = Placement {
+        top_left: Vec2::ZERO,
+        cell_size: 1.0,
+    };
+    let (aim, start) = (0.3, Vec2::new(16.3, 40.2));
+    let wavers = |steady: bool| {
+        let frames: Vec<Fluence> = (0..STEPS)
+            .map(|step| {
+                let at = start + Vec2::from_angle(0.6) * step as f32 * 0.25;
+                let lamp = Material::lamp(Vec3::splat(10.0));
+                let mut torch = Shape::disc(at * Vec2::new(1.0, -1.0), 1.0, lamp).aimed(Aim {
+                    lobe: 0,
+                    angle: -aim,
+                });
+                if steady {
+                    torch = torch.steady();
+                }
+                let mut painting = Painting::new(size, Material::EMPTY, 0.0);
+                painting.draw_shape(&torch.in_grid(&placement));
+                let mut scene = painting.scene();
+                scene.set_lobes(vec![lobe]);
+                lit_with(&gpu, &engine, &scene, &EdgeRing::dark())
+            })
+            .collect();
+        // How far each frame is from halfway between the last and the next,
+        // well inside the beam.
+        let (mut off, mut count) = (0.0, 0);
+        for y in 0..size.y {
+            for x in 0..size.x {
+                let from = Vec2::new(x as f32, y as f32) + 0.5 - start;
+                if from.length() < 32.0 || (from.to_angle() - aim).abs() > 0.15 {
+                    continue;
+                }
+                let light = |step: usize| frames[step].get(UVec2::new(x, y)).x;
+                for step in 1..STEPS - 1 {
+                    let between = (light(step - 1) + light(step + 1)) / 2.0;
+                    off += (light(step) / between - 1.0).powi(2);
+                    count += 1;
+                }
+            }
+        }
+        (off / count as f32).sqrt()
+    };
+    let (crisp, steady) = (wavers(false), wavers(true));
+    println!("a torch wavers by {crisp:.4}, and a steady one by {steady:.4}");
+    assert!(steady < 0.002, "{steady}");
+    assert!(steady < crisp / 5.0, "{steady}, not far from {crisp}");
+}

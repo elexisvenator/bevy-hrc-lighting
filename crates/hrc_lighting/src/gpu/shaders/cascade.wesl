@@ -101,9 +101,9 @@ fn span_count(span: u32) -> u32 {
     return span >> 16u;
 }
 
-/// Threads per workgroup in the HRC passes (`WORKGROUP` in the engine). 256
-/// measured the same as 64 and 128 up to 1024², and 4% faster at 2048².
-const WORKGROUP: u32 = 256u;
+/// Threads per workgroup in the HRC passes (`WORKGROUP` in the engine). 256 and
+/// 32 measured 5 and 9% slower at 1024², and 64 1%.
+const WORKGROUP: u32 = 128u;
 
 /// The first level whose probes, for rays and cones, are on every other row
 /// (even ones), as in `rays.rs`, which says why.

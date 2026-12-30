@@ -94,6 +94,28 @@ fn building() -> (Vec<Shape>, Layer) {
         0.08,
         Material::glow(Vec3::new(0.0, 20.0, 5.0)),
     ));
+    // Lamps that move, whose edges fade: a torch, and a strip light.
+    shapes.push(
+        Shape::disc(
+            Vec2::new(3.3, 4.4),
+            0.4,
+            Material::lamp(Vec3::new(9.0, 8.0, 7.0)),
+        )
+        .aimed(Aim {
+            lobe: 3,
+            angle: 2.0,
+        })
+        .steady(),
+    );
+    shapes.push(
+        Shape::line(
+            Vec2::new(-3.1, -1.2),
+            Vec2::new(-1.4, 0.3),
+            1.2,
+            Material::lamp(Vec3::new(1.0, 2.0, 3.0)),
+        )
+        .steady(),
+    );
     let mut smoke = Painting::new(UVec2::new(8, 6), Material::EMPTY, 0.0);
     for y in 0..6 {
         for x in 0..8 {

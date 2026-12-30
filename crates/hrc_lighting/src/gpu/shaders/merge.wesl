@@ -76,7 +76,9 @@ fn main(
                 if next < WORKGROUP && pair.after {
                     high = halves_of(next);
                 } else {
-                    high = merged_pair(rows.high, j);
+                    // As the thread that has it would, to the bit: which
+                    // rows end a group depends on the view.
+                    high = Pair(merged_half(rows.high, j, false), merged_half(rows.high, j, true));
                 }
             }
             store(pair.slot, Pair(

@@ -15,6 +15,7 @@
 //! - [`scenes`]: the pictures it starts from.
 //! - [`lamps`]: lamps that move, flicker and follow the power.
 //! - [`sky`]: light from outside the grid.
+//! - [`smoke`]: clouds of coloured smoke.
 //! - [`settings`]: everything that can be changed while it runs, and keys.
 //! - [`panel`]: the panel of controls for them.
 //!
@@ -34,7 +35,10 @@ mod panel;
 mod scenes;
 mod settings;
 mod sky;
+mod smoke;
 mod swatches;
+
+use std::time::Duration;
 
 use bevy::camera::Hdr;
 use bevy::camera::visibility::RenderLayers;
@@ -48,6 +52,7 @@ use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Capturing, Screenshot, save_to_disk};
 use bevy::sprite::{Anchor, Text2dShadow};
+use bevy::time::TimeUpdateStrategy;
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use bevy_hrc_lighting::{
     GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightLobes,
@@ -57,12 +62,13 @@ use hrc_lighting::Bounce;
 use hrc_lighting::scene::SIDE_STEP;
 
 use canvas::{Canvas, canvas_images, canvas_to_world, write_canvas};
-use lamps::{LOBES, Lamp, animate_lamps, spawn_lamps};
+use lamps::{LOBES, Lamp, animate_lamps, spawn_lamps, steady_lamps};
 use options::{CELL_SIZES, Options, START_ZOOM};
 use panel::{PanelPlugin, PointerOnPanel};
 use scenes::SceneChoice;
 use settings::{Drag, Settings, cell_units};
 use sky::{Sky, grid_sun};
+use smoke::{Smoke, spawn_clouds};
 use swatches::{SwatchSprite, light_surfaces, spawn_swatches};
 
 /// The canvas's side in world units.
@@ -87,8 +93,14 @@ fn main() {
     } else {
         PresentMode::AutoNoVsync
     };
+    let time = options
+        .step
+        .map_or_else(TimeUpdateStrategy::default, |step| {
+            TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(step))
+        });
     App::new()
         .insert_resource(Settings::from(&options))
+        .insert_resource(time)
         .insert_resource(options)
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -125,7 +137,9 @@ fn main() {
                 write_painting,
                 sync_scene,
                 animate_lamps,
+                steady_lamps,
                 swatches::drive,
+                smoke::churn,
                 capture,
             )
                 .chain(),
@@ -259,7 +273,15 @@ fn sync_scene(
     options: Res<Options>,
     settings: Res<Settings>,
     mut canvas: ResMut<Canvas>,
-    old: Query<Entity, Or<(With<Lamp>, With<SceneLabel>, With<SwatchSprite>)>>,
+    old: Query<
+        Entity,
+        Or<(
+            With<Lamp>,
+            With<SceneLabel>,
+            With<SwatchSprite>,
+            With<Smoke>,
+        )>,
+    >,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -279,6 +301,7 @@ fn sync_scene(
         &contents.swatches,
         options.grime,
     );
+    spawn_clouds(&mut commands, &mut images, &contents.clouds);
     for label in contents.labels {
         commands.spawn((
             SceneLabel,
@@ -349,10 +372,19 @@ fn capture(
                 println!("{path}: {ms:.3} ms");
             }
         }
+    }
+    let last = options.frames + options.shots;
+    if (options.frames..last).contains(&*frame) {
+        let path = if options.shots > 1 {
+            let (name, kind) = path.rsplit_once('.').unwrap_or((path, "png"));
+            format!("{name}-{:02}.{kind}", *frame - options.frames)
+        } else {
+            path.clone()
+        };
         commands
             .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path.clone()));
-    } else if *frame > options.frames + 2 && capturing.is_empty() {
+            .observe(save_to_disk(path));
+    } else if *frame > last + 1 && capturing.is_empty() {
         exit.write(AppExit::Success);
     }
 }
@@ -432,7 +464,7 @@ fn apply(
 
     let shading = settings
         .shading
-        .then(|| swatches::shading(settings.lean, options.dirt_cover, &settings.shadows));
+        .then(|| swatches::shading(&settings, options.dirt_cover));
     for mut lit in &mut lit {
         lit.view = settings.view;
         lit.upscale = settings.upscale;
