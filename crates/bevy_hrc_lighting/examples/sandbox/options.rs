@@ -74,7 +74,7 @@ pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 ///                             pixels, a power of two (4)
 /// --no-hud                    hide the text
 /// --no-labels                 hide the scene's labels
-/// --no-vsync                  don't wait for the display (to time frames)
+/// --no-vsync                  don't wait for the display, to time frames (`\`)
 /// --fullscreen                borderless fullscreen at the monitor's resolution
 /// --oblong W:H                light only a band of the canvas shaped like a
 ///                             W:H screen (16:9, 3:2), on an oblong grid

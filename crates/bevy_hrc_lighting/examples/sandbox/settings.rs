@@ -60,6 +60,8 @@ pub struct Settings {
     pub steady: bool,
     /// The bounce light bay's clouds of coloured smoke.
     pub smoke: bool,
+    /// Whether frames come as fast as they can, not at the display's rate.
+    pub uncapped: bool,
     /// Index into `CELL_SIZES`.
     pub cell_size: usize,
     /// Whether the grids follow the camera. Only set at the start.
@@ -107,6 +109,7 @@ impl From<&Options> for Settings {
             aimed: options.aimed,
             steady: options.steady,
             smoke: options.smoke,
+            uncapped: !options.vsync,
             cell_size: options.cell,
             follow: options.follow,
             pixels_per_cell: options.pixels_per_cell,
@@ -566,6 +569,19 @@ pub const SECTIONS: &[Section] = &[
     Section {
         name: "Quality and speed",
         settings: &[
+            Setting {
+                name: "Uncapped frame rate",
+                about: "Draws frames as fast as it can, rather than as often as the \
+                        display shows them. The graph then shows what the settings cost, \
+                        but the picture can tear and the GPU runs flat out.",
+                keys: Keys::Next(KeyCode::Backslash, "\\"),
+                control: Control::Switch {
+                    get: |s| s.uncapped,
+                    set: |s, on| s.uncapped = on,
+                },
+                // Browsers always wait for the display.
+                shown: |_| !cfg!(target_arch = "wasm32"),
+            },
             Setting {
                 name: "Light detail",
                 about: "How fine the light is worked out. Finer has sharper shadows and \

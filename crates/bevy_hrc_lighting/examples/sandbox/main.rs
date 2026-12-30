@@ -18,6 +18,7 @@
 //! - [`smoke`]: clouds of coloured smoke.
 //! - [`settings`]: everything that can be changed while it runs, and keys.
 //! - [`panel`]: the panel of controls for them.
+//! - [`fps`]: its graph of the frame rate.
 //!
 //! A light range (`L`, `--range`) is in metres, at 16 world units a metre,
 //! and turned into cells for the grid's cell size. The panel says what each
@@ -28,6 +29,7 @@
 //! project's web page around it.
 
 mod canvas;
+mod fps;
 mod kinds;
 mod lamps;
 mod options;
@@ -54,6 +56,7 @@ use bevy::render::view::screenshot::{Capturing, Screenshot, save_to_disk};
 use bevy::sprite::{Anchor, Text2dShadow};
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
+use bevy::winit::WinitSettings;
 use bevy_hrc_lighting::{
     GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightLobes,
     LightSurfaceCamera, LightingPlugin, RadianceCascades2d,
@@ -88,11 +91,7 @@ fn main() {
     } else {
         WindowMode::Windowed
     };
-    let present_mode = if options.vsync {
-        PresentMode::AutoVsync
-    } else {
-        PresentMode::AutoNoVsync
-    };
+    let present_mode = present_mode(!options.vsync);
     let time = options
         .step
         .map_or_else(TimeUpdateStrategy::default, |step| {
@@ -130,7 +129,7 @@ fn main() {
             Update,
             (
                 settings::keys,
-                apply.run_if(resource_changed::<Settings>),
+                (apply, cap_frames).run_if(resource_changed::<Settings>),
                 mouse_view,
                 autopilot,
                 canvas::paint,
@@ -145,6 +144,33 @@ fn main() {
                 .chain(),
         )
         .run();
+}
+
+fn present_mode(uncapped: bool) -> PresentMode {
+    if uncapped {
+        PresentMode::AutoNoVsync
+    } else {
+        PresentMode::AutoVsync
+    }
+}
+
+/// Has frames wait for the display, or not.
+fn cap_frames(
+    settings: Res<Settings>,
+    mut window: Single<&mut Window>,
+    mut updates: ResMut<WinitSettings>,
+) {
+    let mode = present_mode(settings.uncapped);
+    if window.present_mode == mode && !settings.is_added() {
+        return;
+    }
+    window.present_mode = mode;
+    // Otherwise it's held to 60 while another window has the focus.
+    *updates = if settings.uncapped {
+        WinitSettings::continuous()
+    } else {
+        WinitSettings::game()
+    };
 }
 
 /// The camera that's lit and painted through.
