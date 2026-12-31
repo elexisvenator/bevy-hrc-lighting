@@ -18,9 +18,9 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use bevy_hrc_lighting::{
-    Aim, Background, GlowImage, LightFollow, LightGrid, LightLayer, LightLobes, LightMask,
-    LightShape, LightView, LightingPlugin, Lobe, RadianceCascades2d, Shading, glow_image,
-    scene_images, write_scene,
+    Aim, Background, GlowImage, LightDirection, LightFollow, LightFollowGrids, LightGrid,
+    LightLayer, LightMask, LightShape, LightShapes, LightSun, LightView, LightingPlugin,
+    RadianceCascades2d, Shading, glow_image, scene_images, write_scene,
 };
 use hrc_lighting::gpu::Headless;
 use hrc_lighting::shapes::Shape;
@@ -537,8 +537,8 @@ fn grids_follow_the_camera_and_crossfade_on_zoom() {
     }
     let grids = |app: &mut App| {
         let world = app.world_mut();
-        let follow = world.get::<LightFollow>(camera).unwrap().clone();
-        let [shown, other] = follow.grids().expect("no grids yet");
+        let grids = world.get::<LightFollowGrids>(camera).expect("no grids yet");
+        let (shown, other) = (grids.shown(), grids.other());
         let lit = world.get::<RadianceCascades2d>(camera).unwrap().clone();
         assert_eq!(lit.grid, shown);
         let grid = |e: Entity| {
@@ -568,11 +568,7 @@ fn grids_follow_the_camera_and_crossfade_on_zoom() {
     assert!((0.5..=1.0).contains(&weight), "weight {weight}");
     assert_eq!(
         from,
-        app.world()
-            .get::<LightFollow>(camera)
-            .unwrap()
-            .grids()
-            .unwrap()[1]
+        app.world().get::<LightFollowGrids>(camera).unwrap().other()
     );
     let mut weights = vec![weight];
     for _ in 0..6 {
@@ -663,7 +659,7 @@ fn unlit_view_shows_the_image_as_drawn() {
 /// Uniform light at ½ on the white sprite, with a light mask covering the
 /// left half and half a pixel more: the left is lit, the right shows as
 /// drawn, and the pixel the mask's edge crosses is lit halfway, smoothed by
-/// MSAA.
+/// MSAA. Without the mask again, all of it is lit.
 #[test]
 fn light_mask_lights_only_its_pixels() {
     let Some((_gpu, mut app, target)) = lit_app() else {
@@ -680,7 +676,7 @@ fn light_mask_lights_only_its_pixels() {
         Transform::from_xyz(-h + width / 2.0, 0.0, 0.0),
         RenderLayers::layer(1),
     ));
-    spawn_camera(
+    let camera = spawn_camera(
         world,
         &target,
         (
@@ -703,6 +699,9 @@ fn light_mask_lights_only_its_pixels() {
             }
         }
     }
+    app.world_mut().entity_mut(camera).remove::<LightMask>();
+    let pixels = capture(&mut app, &target);
+    assert!(pixels.iter().flatten().all(|v| (v - 0.5).abs() < 0.03));
 }
 
 /// Lighting only what a camera shows looks the same as lighting everything,
@@ -730,7 +729,7 @@ fn only_seen_looks_the_same() {
             world.spawn(LightShape(shape));
         }
         let mut grid = LightGrid::new(UVec2::ONE, 1.0);
-        grid.settings.directional = true;
+        grid.settings.direction = LightDirection::Mean;
         (grid.only_seen, grid.bounce) = (only_seen, bounce);
         let mut follow = LightFollow::new(grid);
         (follow.pixels_per_cell, follow.fade) = (1.0, 0.0);
@@ -854,6 +853,103 @@ fn still_grids_notice_changes() {
     );
 }
 
+/// A room walled with square tiles on one entity, with its lamp, keeps all
+/// its light in however it's turned; without a few of them, it doesn't. It moves
+/// and hides as one.
+#[test]
+fn rooms_of_tiles_keep_their_light_in() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    let grid = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+    // Tiles of 1.7 cells, 11 along each side.
+    let tile = 1.7;
+    let tiles = || {
+        (0..11)
+            .flat_map(|y| (0..11).map(move |x| IVec2::new(x - 5, y - 5)))
+            .filter(|at| at.abs().max_element() == 5)
+            .map(|at| Shape::rect(at.as_vec2() * tile, Vec2::splat(tile), Material::wall()))
+    };
+    let lamp = Shape::rect(
+        Vec2::ZERO,
+        Vec2::new(4.0, 3.0),
+        Material::lamp(Vec3::splat(8.0)),
+    );
+    let room = world
+        .spawn((LightShapes(tiles().collect()), LightShape(lamp)))
+        .id();
+    // The most light in it, and outside past its corners.
+    let light = |app: &mut App, centre: Vec2| {
+        let pixels = capture(app, &target);
+        let mut most = [0.0_f32; 2];
+        for (y, row) in pixels.iter().enumerate() {
+            for (x, &light) in row.iter().enumerate() {
+                let from = Vec2::new(x as f32 - 31.5, 31.5 - y as f32) - centre;
+                let far = from.length();
+                if far < 6.0 {
+                    most[0] = most[0].max(light);
+                } else if far > 5.5 * tile * std::f32::consts::SQRT_2 + 1.5 {
+                    most[1] = most[1].max(light);
+                }
+            }
+        }
+        most
+    };
+    for turn in [0.0, 0.2, 0.5, std::f32::consts::FRAC_PI_4, 1.1] {
+        let centre = Vec2::new(3.3, -2.6);
+        *app.world_mut().get_mut::<Transform>(room).unwrap() =
+            Transform::from_translation(centre.extend(0.0))
+                .with_rotation(Quat::from_rotation_z(turn));
+        let [inside, outside] = light(&mut app, centre);
+        println!("turned {turn}: {inside} inside, {outside} outside");
+        assert!(inside > 0.5, "turned {turn}: {inside} inside");
+        assert!(outside < 1e-3, "turned {turn}: {outside} outside");
+        // Less three in the middle of a side.
+        let gap = tiles().take(4).chain(tiles().skip(7));
+        *app.world_mut().get_mut::<LightShapes>(room).unwrap() = gap.collect();
+        let [_, outside] = light(&mut app, centre);
+        assert!(outside > 0.02, "turned {turn}: {outside} through the gap");
+        *app.world_mut().get_mut::<LightShapes>(room).unwrap() = tiles().collect();
+    }
+    app.world_mut().entity_mut(room).insert(Visibility::Hidden);
+    assert_eq!(light(&mut app, Vec2::ZERO), [0.0; 2]);
+}
+
+/// The sun, and light from outside the grid, come from the world directions
+/// they're given: with a wall across the view, those from up the screen light
+/// what's above it, and those from down it what's below.
+#[test]
+fn light_from_outside_comes_from_where_it_says() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    let across = Vec2::new(SIZE as f32, 0.0);
+    let wall = Shape::line(-across, across, 4.0, Material::wall());
+    world.spawn(LightShape(wall));
+    let mut grid = LightGrid::new(UVec2::splat(SIZE), 1.0);
+    grid.background = Background::SPACE;
+    let grid = world.spawn(grid).id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+    // Whether it's lit above the wall, and below it.
+    let mut lit = |sun, edge| {
+        let mut grid = app.world_mut().get_mut::<LightGrid>(grid).unwrap();
+        (grid.sun, grid.edge) = (sun, edge);
+        let pixels = capture(&mut app, &target);
+        [10, 53].map(|y| pixels[y][32] > 0.1)
+    };
+    for (towards, wanted) in [(Dir2::Y, [true, false]), (Dir2::NEG_Y, [false, true])] {
+        let sun = LightSun::new(towards, Vec3::splat(3.0));
+        assert_eq!(lit(Some(sun), EdgeRing::dark()), wanted, "sun {towards}");
+        let ring = EdgeRing::from_fn(64, |angle| {
+            Vec3::splat(towards.dot(Vec2::from_angle(angle)).max(0.0).powi(8))
+        });
+        assert_eq!(lit(None, ring), wanted, "edge {towards}");
+    }
+}
+
 /// A shape that shines one way turns with its entity, however it's aimed on
 /// it, once the grid goes by that.
 #[test]
@@ -862,25 +958,19 @@ fn aimed_shapes_turn_with_their_entities() {
         return;
     };
     let world = app.world_mut();
-    world.insert_resource(LightLobes(vec![
-        Lobe {
-            half_angle: 3.0,
-            softness: 0.0,
-        },
-        Lobe {
-            half_angle: 0.4,
-            softness: 0.3,
-        },
-    ]));
     let quarter = std::f32::consts::FRAC_PI_2;
     let lamp = Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(6.0))).aimed(Aim {
-        lobe: 1,
         angle: quarter,
+        half_angle: 0.4,
+        softness: 0.3,
     });
     let holder = world
         .spawn((Transform::default(), Visibility::default()))
-        .with_child(LightShape(lamp))
         .id();
+    let shines = world.spawn((LightShape(lamp), ChildOf(holder))).id();
+    // Another beam, far off the grid.
+    let far = Shape::disc(Vec2::X * 1e4, 2.0, lamp.material).aimed(Aim::default());
+    world.spawn(LightShape(far));
     let grid = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
     spawn_camera(world, &target, RadianceCascades2d::new(grid));
     // Which of right of the middle, up, left and down from it are lit.
@@ -901,7 +991,8 @@ fn aimed_shapes_turn_with_their_entities() {
     let mirrored = turned.with_scale(Vec3::new(1.0, -1.0, 1.0));
     *app.world_mut().get_mut::<Transform>(holder).unwrap() = mirrored;
     assert_eq!(around(&mut app), [true, false, false, false]);
-    // On a grid that's otherwise still.
-    app.world_mut().resource_mut::<LightLobes>().0.clear();
-    assert_eq!(around(&mut app), [true; 4]);
+    // Its beam widens, on a grid that's otherwise still.
+    let mut lamp = app.world_mut().get_mut::<LightShape>(shines).unwrap();
+    lamp.0.aim.as_mut().unwrap().half_angle = 2.0;
+    assert_eq!(around(&mut app), [true, true, false, true]);
 }

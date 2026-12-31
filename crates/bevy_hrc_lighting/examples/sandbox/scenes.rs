@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use crate::FINE;
 use crate::kinds::*;
 use crate::lamps::{
-    BLUE, COOL, CYAN, GREEN, LampSpec, Motion, PINK, Power, RED, SCREEN_LOBE, WARM,
+    BLUE, COOL, CYAN, GREEN, LampSpec, Motion, PINK, Power, RED, SCREEN_BEAM, WARM,
 };
 use crate::options::{CELL_SIZES, START_CELL, START_CENTRE, START_ZOOM};
 use crate::sky::Sky;
@@ -866,7 +866,7 @@ fn torches() -> SceneContents {
         lamps.push(
             LampSpec::new((353.0, y as f32), colour, 5.0)
                 .strip(12.0, 3.0)
-                .facing(SCREEN_LOBE, FRAC_PI_2 + turn),
+                .facing(SCREEN_BEAM, FRAC_PI_2 + turn),
         );
     }
 

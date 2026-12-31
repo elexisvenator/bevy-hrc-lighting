@@ -64,7 +64,7 @@ pub struct LitSprite {
 }
 
 impl LitSprite {
-    fn image(&self, map: SurfaceMap) -> Option<&Handle<Image>> {
+    pub(super) fn image(&self, map: SurfaceMap) -> Option<&Handle<Image>> {
         match map {
             SurfaceMap::Normals => self.normals.as_ref(),
             SurfaceMap::Material => self.material.as_ref(),

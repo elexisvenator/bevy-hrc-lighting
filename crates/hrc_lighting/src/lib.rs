@@ -28,7 +28,7 @@ pub mod scene;
 pub mod shapes;
 pub mod sun;
 
-pub use aim::{Aim, Lobe, Tag};
+pub use aim::{Aim, Lobe, Lobes, Tag};
 pub use edge::EdgeRing;
 pub use fluence::Fluence;
 pub use gpu::Bounce;

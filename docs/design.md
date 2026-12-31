@@ -34,6 +34,7 @@ crates/bevy_hrc_lighting/    the Bevy plugin
   src/surfaces.rs            LightSurfaces: normal maps and the rest
   src/lit_sprite.rs          LitSprite: a sprite with surface maps
   src/mask.rs                LightMask: which pixels are lit
+  src/checks.rs              warnings about settings that do nothing
   src/render.rs              the render world: engines, and the composite pass
 ```
 
@@ -63,9 +64,9 @@ Tests that need a GPU skip themselves without one.
 
 ### Light direction
 
-With `Settings::directional` the four quadrants are kept apart: the light from each 90° wedge in its own colour, and where in the wedge it comes from on average (its *tilt*). A lone lamp's direction is good to about 3°. Bounce light and surface shading both read it.
+With `Settings::direction` at `LightDirection::Mean` the four quadrants are kept apart: the light from each 90° wedge in its own colour, and where in the wedge it comes from on average (its *tilt*). A lone lamp's direction is good to about 3°. Bounce light and surface shading both read it.
 
-`Settings::spread` also keeps how far round that direction each quadrant's light spreads: the average of the sine squared, merged through the cascade like the tilt. From it, a lamp of radius 6 cells looks 7 wide at any distance and one of 16 looks 17; the cascade blurs small ones, so one of 2 looks 4. A cone still takes 8 bytes: the direction and the spread have 8 bits each, where the direction alone has 16. That puts the direction about 0.1° off in most cells and 3 to 4° in the worst of a thousand. It's a build of the shaders of its own, so without it nothing is worked out or stored for it.
+`LightDirection::MeanAndSpread` also keeps how far round that direction each quadrant's light spreads: the average of the sine squared, merged through the cascade like the tilt. From it, a lamp of radius 6 cells looks 7 wide at any distance and one of 16 looks 17; the cascade blurs small ones, so one of 2 looks 4. A cone still takes 8 bytes: the direction and the spread have 8 bits each, where the direction alone has 16. That puts the direction about 0.1° off in most cells and 3 to 4° in the worst of a thousand. It's a build of the shaders of its own, so without it nothing is worked out or stored for it.
 
 ### Bounce light
 
@@ -81,7 +82,7 @@ Each line stands for a strip of light a cell wide, which walls cut narrower from
 
 Lamps in the cascade can be aimed, for any number of screens, spotlights and torches at next to no cost each. (A few with a pass of their own were tried too, and taken out: see [beams](beams.md).)
 
-Off by default (`Settings::aimed`). A shape with an `Aim` shines one way, by one of up to 256 lobes (`LightLobes` in Bevy): how wide it spreads and over how much of that it fades. A narrow one is a torch, and a wide one that fades all the way is a screen, brightest from straight ahead and dark from the side.
+Off by default (`Settings::aimed`). A shape with an `Aim` shines one way, and says how wide it spreads and over how much of that it fades. Each grid makes a table of those from the shapes on it, up to 256 different ones (`Lobes`), and past that a shape gets the one most like its own. A narrow one is a torch, and a wide one that fades all the way is a screen, brightest from straight ahead and dark from the side.
 
 Cells emit the same all round, and rays are bent paths joined from short ones in a few directions. So testing a lamp's direction as a ray picks its light up goes wrong: rays going the wrong way are turned later, and in the worst cells outside the edge as much as three quarters of the lamp's light gets in. Instead the light keeps a tag, its lobe and one of 4096 ways it shines, while rays are joined. It's weighed by them only where a cone gathers it. By then a ray's direction is known to about a cell at whatever distance the light has come from, and those cells get 1 to 3½%.
 
@@ -186,7 +187,7 @@ It costs under 0.01 ms on the GPU in the sandbox's torches scene, and 2 bytes a 
 - **A cell shines one way at most:** where shapes that are aimed overlap others, the last aimed one's way goes for all of the cell's light.
 - **Lamps in the same quadrant share a highlight,** in their mixed colour, seen from any one surface.
 - **Ambient occlusion only knows what's on screen,** apart from walls.
-- **Low things only cast shadows while they're on screen,** and lamps in the same quadrant share one. With `Settings::spread` that's a wide, faint one, as if from one lamp as wide as they're apart, so in a corridor lined with lamps shadows are fainter than they should be.
+- **Low things only cast shadows while they're on screen,** and lamps in the same quadrant share one. With `LightDirection::MeanAndSpread` that's a wide, faint one, as if from one lamp as wide as they're apart, so in a corridor lined with lamps shadows are fainter than they should be.
 - **The edge of a sunbeam is as soft as the grid's cells are wide,** so a low thing's shadow can be crisper than the beam it's in.
 - **Where cells are wider than the walls,** the shade beside them can be out by part of a cell.
 - **Changing a grid's size or settings compiles shaders,** which can take seconds the first time on a machine. The driver's cache makes it about 30 ms after that.

@@ -8,13 +8,13 @@
 //!
 //! Every test skips, with a message, when there is no GPU adapter.
 
-use glam::{IVec2, UVec2, Vec2, Vec3};
+use glam::{Affine2, IVec2, UVec2, Vec2, Vec3};
 use hrc_lighting::gpu::paint::FORMAT;
 use hrc_lighting::gpu::textures::{fluence_from_rgba, output_texture};
 use hrc_lighting::gpu::{Background, GpuLayer, Headless, HrcEngine, Painter, Storage};
 use hrc_lighting::reference::hrc::{self, Settings};
 use hrc_lighting::shapes::{Layer, Painting, Placement, Shape};
-use hrc_lighting::{Aim, EdgeRing, Lobe, Material, Tag};
+use hrc_lighting::{Aim, EdgeRing, Lobe, Lobes, Material, Tag};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 fn gpu() -> Option<Headless> {
@@ -29,7 +29,8 @@ fn gpu() -> Option<Headless> {
 /// A small building in the open, in world units around the origin: a hull of
 /// two triangles closing open space, walls a quarter unit thick (drawn at
 /// least a cell wide), a window, lamps big and small, a strip light, and a
-/// cloud of smoke as a layer.
+/// cloud of smoke as a layer. And rectangles: a square lamp, a thin wall, a
+/// pane of glass squashed askew, and a polygon of haze with a dent.
 fn building() -> (Vec<Shape>, Layer) {
     let (a, b, c, d) = (
         Vec2::new(-11.3, 7.1),
@@ -64,7 +65,8 @@ fn building() -> (Vec<Shape>, Layer) {
             Material::lamp(Vec3::new(4.0, 3.0, 2.0)),
         )
         .aimed(Aim {
-            lobe: 0,
+            half_angle: 0.5,
+            softness: 0.4,
             angle: -0.6,
         }),
     );
@@ -79,7 +81,8 @@ fn building() -> (Vec<Shape>, Layer) {
             Material::lamp(Vec3::new(1.0, 1.0, 5.0)),
         )
         .aimed(Aim {
-            lobe: 200,
+            half_angle: 1.5,
+            softness: 1.0,
             angle: 3.9,
         }),
     );
@@ -94,6 +97,62 @@ fn building() -> (Vec<Shape>, Layer) {
         0.08,
         Material::glow(Vec3::new(0.0, 20.0, 5.0)),
     ));
+    let glass = Material::medium(Vec3::new(0.5, 0.7, 0.9));
+    let turned = |shape: Shape, x, y, angle| {
+        shape.transformed(Affine2::from_angle_translation(angle, Vec2::new(x, y)))
+    };
+    shapes.extend([
+        turned(
+            Shape::rect(
+                Vec2::ZERO,
+                Vec2::new(1.7, 1.1),
+                Material::lamp(Vec3::new(3.0, 5.0, 2.0)),
+            )
+            .aimed(Aim {
+                half_angle: 0.3,
+                softness: 0.0,
+                angle: 0.2,
+            }),
+            8.4,
+            4.2,
+            0.5,
+        ),
+        turned(
+            Shape::rect(Vec2::ZERO, Vec2::new(5.0, 0.2), wall),
+            5.2,
+            -5.4,
+            -0.3,
+        ),
+        turned(
+            Shape::rect(
+                Vec2::ZERO,
+                Vec2::new(0.3, 0.2),
+                Material::lamp(Vec3::splat(6.0)),
+            ),
+            -4.0,
+            -3.1,
+            0.0,
+        ),
+        turned(
+            Shape::rect(Vec2::ZERO, Vec2::new(2.0, 1.5), glass),
+            0.0,
+            0.0,
+            0.7,
+        )
+        .transformed(Affine2::from_scale_angle_translation(
+            Vec2::new(1.6, 0.5),
+            0.0,
+            Vec2::new(-8.0, -2.0),
+        )),
+    ]);
+    let dented = [
+        (-4.0, 6.0),
+        (-1.0, 6.0),
+        (-1.0, 3.0),
+        (-2.5, 4.5),
+        (-4.0, 3.0),
+    ];
+    shapes.extend(Shape::polygon(&dented.map(Vec2::from), glass));
     // Lamps that move, whose edges fade: a torch, and a strip light.
     shapes.push(
         Shape::disc(
@@ -102,7 +161,8 @@ fn building() -> (Vec<Shape>, Layer) {
             Material::lamp(Vec3::new(9.0, 8.0, 7.0)),
         )
         .aimed(Aim {
-            lobe: 3,
+            half_angle: 0.8,
+            softness: 0.2,
             angle: 2.0,
         })
         .steady(),
@@ -124,7 +184,8 @@ fn building() -> (Vec<Shape>, Layer) {
             Material::lamp(Vec3::new(5.0, 6.0, 9.0)),
         )
         .aimed(Aim {
-            lobe: 4,
+            half_angle: 2.5,
+            softness: 0.5,
             angle: 0.5,
         })
         .steady(),
@@ -216,10 +277,24 @@ fn layer_textures(gpu: &Headless, layer: &Layer) -> (wgpu::Texture, wgpu::Textur
     )
 }
 
+/// How many lobes there are before the building's.
+const OTHER_LOBES: u8 = 199;
+
 /// Draws the building at `placement` on the GPU, and the same on the CPU.
-fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, Painting) {
+fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, Painting, Lobes) {
     let (shapes, layer) = building();
-    let in_grid: Vec<_> = shapes.iter().map(|s| s.in_grid(placement)).collect();
+    // The shapes' come after a lot of others.
+    let mut lobes = Lobes::default();
+    for i in 0..OTHER_LOBES {
+        lobes.place(Lobe {
+            half_angle: 1.0 + 0.01 * f32::from(i),
+            softness: 0.123,
+        });
+    }
+    let in_grid: Vec<_> = shapes
+        .iter()
+        .map(|s| s.in_grid(placement, &mut lobes))
+        .collect();
 
     let mut cpu = Painting::new(size, Material::EMPTY, 1.0);
     cpu.draw_layer(&layer, placement);
@@ -250,7 +325,7 @@ fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, P
         &in_grid,
     );
     gpu.queue.submit([encoder.finish()]);
-    (painter, cpu)
+    (painter, cpu, lobes)
 }
 
 #[test]
@@ -258,13 +333,13 @@ fn gpu_paints_what_the_cpu_does() {
     let Some(gpu) = gpu() else { return };
     let mut worst: f32 = 0.0;
     for (size, placement) in placements() {
-        let (painter, cpu) = paint_both(&gpu, size, &placement);
+        let (painter, cpu, _) = paint_both(&gpu, size, &placement);
         let emission = gpu.read_texture(painter.emission());
         let absorption = gpu.read_texture(painter.absorption());
         let tags = gpu.read_tags(painter.tags().expect("drawn"));
         let wanted: Vec<u32> = cpu.tags().iter().map(|tag| tag.bits()).collect();
         assert_eq!(tags, wanted, "{size} at {placement:?}");
-        for lobe in [0, 200] {
+        for lobe in [OTHER_LOBES, OTHER_LOBES + 1] {
             let of_lobe = |tag: &&Tag| tag.is_aimed() && tag.lobe() == lobe;
             assert!(cpu.tags().iter().filter(of_lobe).count() > 1, "{lobe}");
         }
@@ -308,12 +383,9 @@ fn painted_building_lights_like_the_cpu() {
     let ring = EdgeRing::from_fn(64, |a| Vec3::new(0.5, 0.4, 0.3) * a.cos().max(0.0));
     let mut worst: f32 = 0.0;
     for (size, placement) in placements() {
-        let (painter, cpu) = paint_both(&gpu, size, &placement);
+        let (painter, cpu, lobes) = paint_both(&gpu, size, &placement);
         let mut scene = cpu.scene();
-        scene.set_lobes(vec![Lobe {
-            half_angle: 0.5,
-            softness: 0.4,
-        }]);
+        scene.set_lobes(lobes.as_slice().to_vec());
         let output = output_texture(&gpu.device, size, Storage::F32);
         let view = output.create_view(&Default::default());
         let engine = HrcEngine::new(

@@ -36,7 +36,7 @@ pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 ///                             light from outside (each scene has its own);
 ///                             sun-ring is the sun in the edge ring, to compare
 /// --sun                       the same as --sky sun
-/// --sun-angle DEGREES         towards the sun, clockwise from screen right
+/// --sun-angle DEGREES         towards the sun, anticlockwise from screen right
 ///                             (200: left and a little up)
 /// --no-bounce                 sunlit floors don't light their rooms
 /// --gi                        bounce light off walls (`G`)

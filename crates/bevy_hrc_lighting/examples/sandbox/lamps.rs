@@ -5,10 +5,9 @@
 use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
-use bevy_hrc_lighting::LightShape;
+use bevy_hrc_lighting::{Aim, LightShape};
 use hrc_lighting::Material;
 use hrc_lighting::shapes::{STEADY_FADE, Shape};
-use hrc_lighting::{Aim, Lobe};
 
 use crate::canvas::canvas_to_world;
 use crate::kinds::per_unit;
@@ -17,27 +16,24 @@ use crate::settings::Settings;
 /// Lamp radius in world units unless a scene says otherwise.
 pub const LAMP_RADIUS: f32 = 16.0;
 
-/// How the lights that shine one way spread, for `LightLobes`.
-pub const LOBES: [Lobe; 3] = [
-    // A torch.
-    Lobe {
-        half_angle: 0.4,
-        softness: 0.6,
-    },
-    // A headlight.
-    Lobe {
-        half_angle: 0.42,
-        softness: 0.7,
-    },
-    // A screen: brightest from straight ahead, and gone from the side.
-    Lobe {
-        half_angle: 1.5,
-        softness: 1.0,
-    },
-];
-pub const TORCH_LOBE: u8 = 0;
-pub const HEADLIGHT_LOBE: u8 = 1;
-pub const SCREEN_LOBE: u8 = 2;
+/// A torch's beam.
+pub const TORCH_BEAM: Aim = Aim {
+    angle: 0.0,
+    half_angle: 0.4,
+    softness: 0.6,
+};
+/// A headlight's.
+pub const HEADLIGHT_BEAM: Aim = Aim {
+    angle: 0.0,
+    half_angle: 0.42,
+    softness: 0.7,
+};
+/// A screen: brightest from straight ahead, and gone from the side.
+pub const SCREEN_BEAM: Aim = Aim {
+    angle: 0.0,
+    half_angle: 1.5,
+    softness: 1.0,
+};
 
 /// A lamp a scene places.
 #[derive(Clone, Copy, Debug)]
@@ -53,9 +49,9 @@ pub struct LampSpec {
     pub half_length: f32,
     /// How far it's turned, radians anticlockwise.
     pub turn: f32,
-    /// Which of the [`LOBES`] it shines as, across its length (up, before
-    /// it's turned), if not all round.
-    pub lobe: Option<u8>,
+    /// Its beam, across its length (up, before it's turned), if it doesn't
+    /// shine all round.
+    pub beam: Option<Aim>,
     pub motion: Motion,
     pub power: Power,
 }
@@ -69,7 +65,7 @@ impl LampSpec {
             radius: LAMP_RADIUS,
             half_length: 0.0,
             turn: 0.0,
-            lobe: None,
+            beam: None,
             motion: Motion::Still,
             power: Power::Always,
         }
@@ -94,9 +90,9 @@ impl LampSpec {
 
     /// Shining one way: a strip's across it, `turn` radians anticlockwise
     /// from up.
-    pub fn facing(self, lobe: u8, turn: f32) -> Self {
+    pub fn facing(self, beam: Aim, turn: f32) -> Self {
         Self {
-            lobe: Some(lobe),
+            beam: Some(beam),
             turn,
             ..self
         }
@@ -106,9 +102,9 @@ impl LampSpec {
         let half = Vec2::new(self.half_length, 0.0);
         let material = per_unit(Material::lamp(self.radiance));
         Shape {
-            aim: self.lobe.map(|lobe| Aim {
-                lobe,
+            aim: self.beam.map(|beam| Aim {
                 angle: FRAC_PI_2,
+                ..beam
             }),
             ..Shape::capsule(-half, half, self.radius, material)
         }

@@ -18,9 +18,10 @@ use super::{LightView, RadianceCascades2d};
 
 pub(super) fn build(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<LightSurfaceImages>::default())
+        .add_observer(remove_surface_cameras)
         .add_systems(
             PostUpdate,
-            (add_surface_cameras, fit_surfaces)
+            (update_surface_cameras, fit_surfaces)
                 .chain()
                 .before(CameraUpdateSystems),
         );
@@ -55,6 +56,9 @@ pub(super) fn build(app: &mut App) {
 ///   [`unlit_space`](super::RadianceCascades2d::unlit_space) leaves pixels
 ///   unlit, so what covers a glowing thing (a wall, say) needs to cover it
 ///   on this map too, in black.
+///
+/// Maps can come, go and change layers at any time, and all go with the
+/// component.
 #[derive(Component, Clone, Debug, Default)]
 pub struct LightSurfaces {
     pub normals: Option<RenderLayers>,
@@ -129,6 +133,23 @@ pub(super) fn drawn_image(format: TextureFormat) -> Image {
     }
 }
 
+/// Makes `image` the size of `camera`'s viewport.
+pub(super) fn fit_image(images: &mut Assets<Image>, image: &Handle<Image>, camera: &Camera) {
+    // A minimised window has a zero viewport, which no texture can have:
+    // keep the last size until it's back.
+    if let Some(size) = camera.physical_viewport_size()
+        && size.min_element() > 0
+        && images.get(image).is_some_and(|i| i.size() != size)
+        && let Some(mut image) = images.get_mut(image)
+    {
+        image.resize(Extent3d {
+            width: size.x,
+            height: size.y,
+            depth_or_array_layers: 1,
+        });
+    }
+}
+
 /// Gives a camera that draws into an image the scale factor of the lit
 /// `camera`'s target, as an image has none of its own: on a screen scaled
 /// to 150%, say, it would see half as much again. Whether it changed, when
@@ -144,20 +165,42 @@ pub(super) fn match_scale(camera: &Camera, target: &mut Mut<RenderTarget>) -> bo
     true
 }
 
-/// Gives each camera with new [`LightSurfaces`] its images and the cameras
-/// that draw them. Images are a pixel until [`fit_surfaces`] knows the
-/// viewport.
-fn add_surface_cameras(
+/// Gives each camera with new or changed [`LightSurfaces`] an image and a
+/// camera to draw it for each map that it has, and takes away those of maps
+/// that it no longer has. Images are a pixel until [`fit_surfaces`] knows
+/// the viewport.
+fn update_surface_cameras(
     mut commands: Commands,
-    cameras: Query<(Entity, &Camera, &LightSurfaces), Without<LightSurfaceImages>>,
+    cameras: Query<(
+        Entity,
+        &Camera,
+        Ref<LightSurfaces>,
+        Option<&LightSurfaceImages>,
+        Option<&Children>,
+    )>,
+    maps: Query<&LightSurfaceCamera>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    for (entity, camera, surfaces) in &cameras {
-        let mut handles: [Option<Handle<Image>>; 4] = Default::default();
+    for (entity, camera, surfaces, had, children) in &cameras {
+        if had.is_some() && !surfaces.is_changed() {
+            continue;
+        }
+        let mut handles = had.map_or_else(Default::default, |had| had.0.clone());
         for map in SurfaceMap::ALL {
-            let Some(layers) = map.layers(surfaces) else {
+            let children = children.into_iter().flatten().copied();
+            let mut drawn_by =
+                children.filter(|&child| maps.get(child).is_ok_and(|camera| camera.0 == map));
+            let Some(layers) = map.layers(&surfaces) else {
+                handles[map.index()] = None;
+                for child in drawn_by {
+                    commands.entity(child).try_despawn();
+                }
                 continue;
             };
+            if handles[map.index()].is_some() && drawn_by.next().is_some() {
+                // `fit_surfaces` sees to its layers.
+                continue;
+            }
             let image = images.add(drawn_image(map.format()));
             handles[map.index()] = Some(image.clone());
             commands.spawn((
@@ -179,6 +222,23 @@ fn add_surface_cameras(
         }
         commands.entity(entity).insert(LightSurfaceImages(handles));
     }
+}
+
+/// Takes the images, and the cameras that draw them, off a camera that no
+/// longer has [`LightSurfaces`]. (A despawned one takes its children along.)
+fn remove_surface_cameras(
+    removed: On<Remove<LightSurfaces>>,
+    mut commands: Commands,
+    cameras: Query<&Children>,
+    maps: Query<(), With<LightSurfaceCamera>>,
+) {
+    let entity = removed.entity;
+    for child in cameras.get(entity).into_iter().flatten().copied() {
+        if maps.contains(child) {
+            commands.entity(child).try_despawn();
+        }
+    }
+    commands.entity(entity).try_remove::<LightSurfaceImages>();
 }
 
 /// Keeps each map's image the size of its camera's viewport, and its
@@ -208,22 +268,8 @@ fn fit_surfaces(
     for (camera, projection, surfaces, LightSurfaceImages(handles), children, lit) in &cameras {
         let used = camera.is_active
             && lit.is_some_and(|lit| lit.view == LightView::Lit && lit.shading.is_some());
-        // A minimised window has a zero viewport, which no texture can have:
-        // keep the last size until it's back.
-        if let Some(size) = camera.physical_viewport_size()
-            && size.min_element() > 0
-        {
-            for image in handles.iter().flatten() {
-                if images.get(image).is_some_and(|i| i.size() != size)
-                    && let Some(mut image) = images.get_mut(image)
-                {
-                    image.resize(Extent3d {
-                        width: size.x,
-                        height: size.y,
-                        depth_or_array_layers: 1,
-                    });
-                }
-            }
+        for image in handles.iter().flatten() {
+            fit_image(&mut images, image, camera);
         }
         for &child in children {
             let Ok((
@@ -252,5 +298,102 @@ fn fit_surfaces(
                 *layers = wanted.clone();
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use bevy::camera::Viewport;
+
+    use super::*;
+
+    /// An app with images and what `build` adds, and no GPU.
+    pub(crate) fn app(build: fn(&mut App)) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        build(&mut app);
+        app
+    }
+
+    /// A lit camera that shows a viewport of `size` pixels, one a world
+    /// unit.
+    pub(crate) fn camera(app: &mut App, size: UVec2) -> Entity {
+        let camera = app
+            .world_mut()
+            .spawn((Camera2d, RadianceCascades2d::default()))
+            .id();
+        resize(app, camera, size);
+        camera
+    }
+
+    /// Changes a camera's viewport to `size` and steps the app.
+    pub(crate) fn resize(app: &mut App, camera: Entity, size: UVec2) {
+        let mut camera = app.world_mut().entity_mut(camera);
+        camera.get_mut::<Camera>().unwrap().viewport = Some(Viewport {
+            physical_size: size,
+            ..default()
+        });
+        let half = size.as_vec2() / 2.0;
+        *camera.get_mut::<Projection>().unwrap() =
+            Projection::Orthographic(OrthographicProjection {
+                area: Rect::from_corners(-half, half),
+                ..OrthographicProjection::default_2d()
+            });
+        app.update();
+    }
+
+    /// The maps that `camera` has images for, and those drawn by a camera.
+    fn maps(app: &mut App, camera: Entity) -> [Vec<SurfaceMap>; 2] {
+        let images = app.world().get::<LightSurfaceImages>(camera);
+        let has = |map: &SurfaceMap| images.is_some_and(|i| i.0[map.index()].is_some());
+        let images = SurfaceMap::ALL.into_iter().filter(has).collect();
+        let mut cameras = app.world_mut().query::<&LightSurfaceCamera>();
+        let drawn: Vec<SurfaceMap> = cameras.iter(app.world()).map(|camera| camera.0).collect();
+        let sorted = SurfaceMap::ALL.into_iter();
+        let sorted = sorted.flat_map(|map| drawn.iter().copied().filter(move |&d| d == map));
+        [images, sorted.collect()]
+    }
+
+    #[test]
+    fn maps_come_and_go_as_asked() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(40));
+        let layer = |n| Some(RenderLayers::layer(n));
+        app.world_mut().entity_mut(camera).insert(LightSurfaces {
+            normals: layer(1),
+            ..default()
+        });
+        app.update();
+        let only = |map| [vec![map], vec![map]];
+        assert_eq!(maps(&mut app, camera), only(SurfaceMap::Normals));
+        let kept = app.world().get::<LightSurfaceImages>(camera).unwrap().0[0].clone();
+
+        // One more.
+        let world = app.world_mut();
+        world.get_mut::<LightSurfaces>(camera).unwrap().emissive = layer(2);
+        app.update();
+        let both = vec![SurfaceMap::Normals, SurfaceMap::Emissive];
+        assert_eq!(maps(&mut app, camera), [both.clone(), both]);
+        let images = app.world().get::<LightSurfaceImages>(camera).unwrap();
+        assert_eq!(images.0[0], kept, "normals were made again");
+
+        // One less.
+        let world = app.world_mut();
+        world.get_mut::<LightSurfaces>(camera).unwrap().normals = None;
+        app.update();
+        assert_eq!(maps(&mut app, camera), only(SurfaceMap::Emissive));
+
+        // Others in their place, then none at all.
+        app.world_mut().entity_mut(camera).insert(LightSurfaces {
+            material: layer(3),
+            ..default()
+        });
+        app.update();
+        assert_eq!(maps(&mut app, camera), only(SurfaceMap::Material));
+        app.world_mut().entity_mut(camera).remove::<LightSurfaces>();
+        app.update();
+        assert_eq!(maps(&mut app, camera), [vec![], vec![]]);
+        assert!(!app.world().entity(camera).contains::<LightSurfaceImages>());
     }
 }

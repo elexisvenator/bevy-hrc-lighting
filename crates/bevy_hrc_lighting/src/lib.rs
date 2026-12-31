@@ -4,7 +4,7 @@
 //! - A [`LightGrid`] is a rectangle of lighting cells placed in the world.
 //!   Every frame, on Bevy's own device and before any camera renders, the
 //!   plugin draws its emission and absorption from the world's
-//!   [`LightShape`]s and [`LightLayer`]s over its background
+//!   [`LightShape`]s, [`LightShapes`] and [`LightLayer`]s over its background
 //!   ([`Painter`](hrc_lighting::gpu::Painter)), then lights it with
 //!   [`HrcEngine`](hrc_lighting::gpu::HrcEngine).
 //! - [`LightFollow`] keeps a camera lit by grids that follow it, with a
@@ -21,10 +21,15 @@
 //! size without anything being redrawn on the CPU. Every grid draws every
 //! shape and layer that falls inside it.
 //!
-//! Grid cell `(x, y)` is row `y` from the top: the grid's `+y` points down
-//! the screen, as in the crate's PNG dumps, so [`EdgeRing`] angles turn
-//! clockwise on screen. The light itself doesn't care, being the same in
-//! every direction.
+//! Most features are off until asked for, and some need more than one thing
+//! set. If one does nothing for want of another, a warning says what's
+//! missing, once for each kind.
+//!
+//! Directions and angles are the world's, as elsewhere in Bevy: `+y` is up,
+//! and angles turn anticlockwise from `+x`. That goes for [`LightSun`],
+//! [`Aim`] and [`EdgeRing`]. Only cells count downwards: grid cell `(x, y)`
+//! is row `y` from the top, as in an image, and so it is in a [`Scene`]. (The
+//! engine, [`hrc_lighting`], has its angles that way round too.)
 //!
 //! [`Core2dSystems::EarlyPostProcess`]: bevy::core_pipeline::Core2dSystems
 
@@ -33,6 +38,7 @@
 #[doc = include_str!("../README.md")]
 struct Readme;
 
+mod checks;
 mod follow;
 mod lit_sprite;
 mod mask;
@@ -45,13 +51,13 @@ use bevy::render::RenderApp;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-pub use follow::{LightFollow, follow_cell_size, follow_centre, follow_size};
+pub use follow::{LightFollow, LightFollowGrids, follow_cell_size, follow_centre, follow_size};
 pub use hrc_lighting;
 pub use hrc_lighting::gpu::Background;
-pub use hrc_lighting::reference::hrc::{Quadrant, Settings};
+pub use hrc_lighting::reference::hrc::{LightDirection, Quadrant, Settings};
 pub use hrc_lighting::shapes::Shape;
 use hrc_lighting::shapes::{Painting, Placement};
-pub use hrc_lighting::{Aim, Bounce, EdgeRing, Lobe, Material, Scene, Sun};
+pub use hrc_lighting::{Aim, Bounce, EdgeRing, Material, Scene};
 pub use lit_sprite::{LitSprite, LitSpriteMap, TurnedMap};
 pub use mask::{LightMask, LightMaskCamera, LightMaskImage};
 pub use surfaces::{LightSurfaceCamera, LightSurfaceImages, LightSurfaces, SurfaceMap};
@@ -62,12 +68,12 @@ pub struct LightingPlugin;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ExtractComponentPlugin::<RadianceCascades2d>::default())
-            .init_resource::<LightLobes>();
+        app.add_plugins(ExtractComponentPlugin::<RadianceCascades2d>::default());
         follow::build(app);
         mask::build(app);
         surfaces::build(app);
         lit_sprite::build(app);
+        checks::build(app);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render::build(render_app);
         }
@@ -97,14 +103,13 @@ pub struct LightGrid {
     pub glow: Option<GlowImage>,
     /// Near field and blur. Changing them rebuilds the engine.
     pub settings: Settings,
-    /// Light from outside the grid.
+    /// Light from outside the grid, by the world direction it comes from:
+    /// angle 0 is `+x`, and π/2 is `+y`, up the screen.
     pub edge: EdgeRing,
-    /// Direct sunlight, in the grid's frame (`+y` down the screen, so
-    /// angles turn clockwise), or none. It reaches cells through the open
-    /// space nearest them towards the sun: see [`Sun`].
-    pub sun: Option<Sun>,
+    /// Direct sunlight, or none.
+    pub sun: Option<LightSun>,
     /// Light bounced off walls and media from frame to frame, or
-    /// none: see [`Bounce`]. Best with [`Settings::directional`]; albedo
+    /// none: see [`Bounce`]. Best with [`Settings::direction`]; albedo
     /// comes from shapes' [`albedo`](Shape::albedo) and
     /// [`LightLayerSurface`]s, scattering from shapes'
     /// [`scatter`](Shape::scatter) and layers' emission alpha.
@@ -114,7 +119,7 @@ pub struct LightGrid {
     /// [`bounce`](Self::bounce) the rest is lit too, but from one of four
     /// directions a frame, in turn, so light that bounces into view lags a
     /// few frames behind lamps out of view. Bounce needs
-    /// [`Settings::directional`] for it: without, everything is lit. On by
+    /// [`Settings::direction`] for it: without, everything is lit. On by
     /// default.
     pub only_seen: bool,
     /// Debug: light from one quadrant only.
@@ -157,6 +162,54 @@ impl LightGrid {
     }
 }
 
+/// Direct sunlight on a [`LightGrid`]. It comes in where there's open space
+/// at the grid's edge towards the sun, and walls, glass and smoke shade what's
+/// behind them: see [`sun`](hrc_lighting::sun).
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::{Background, LightGrid, LightSun};
+/// # let mut grid = LightGrid::new(UVec2::splat(64), 1.0);
+/// grid.background = Background::SPACE;
+/// // High on the left.
+/// grid.sun = Some(LightSun::new(Dir2::NORTH_WEST, Vec3::splat(6.0)));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightSun {
+    /// The way towards the sun, in the world: [`Dir2::Y`] for one at the top
+    /// of the screen, whose shadows fall down it. [`Dir2::from_angle`] makes
+    /// one from an angle.
+    pub towards: Dir2,
+    /// The fluence a cell in full sun gets from it, RGB: the sun's radiance
+    /// times its angular width.
+    pub light: Vec3,
+    /// Light that sunlit cells send back out, as emission per cell crossed
+    /// (per world unit with [`LightFollow`]) per unit of the sun's fluence
+    /// they get: the floor's bounce, which then spreads round the room. 0 for
+    /// none. Open space sends none, having nothing to scatter off.
+    pub bounce: f32,
+}
+
+impl LightSun {
+    /// A sun that way, whose light the floor doesn't bounce.
+    pub fn new(towards: Dir2, light: Vec3) -> Self {
+        Self {
+            towards,
+            light,
+            bounce: 0.0,
+        }
+    }
+
+    /// As the engine has it, in the frame of a grid, whose `+y` is down.
+    fn in_grid(self) -> hrc_lighting::Sun {
+        hrc_lighting::Sun {
+            angle: (-self.towards.y).atan2(self.towards.x),
+            light: self.light,
+            bounce: self.bounce,
+        }
+    }
+}
+
 /// An image of what the scene shows of itself, over a world rectangle,
 /// row 0 at the top: a float image of any size, sampled bilinearly.
 /// [`glow_image`] makes one.
@@ -171,22 +224,63 @@ pub struct GlowImage {
 /// points move, turn and scale with the entity's `GlobalTransform` (a
 /// capsule's radius scales by the mean of x and y). Hidden entities aren't
 /// drawn. Change it every frame if you like: shapes are sent to the GPU
-/// every frame anyway.
+/// every frame anyway. For several on one entity, see [`LightShapes`].
 ///
-/// With [`Shape::aim`] its light shines one way, which turns with the entity
-/// too: for screens, spotlights and torches, as many as you like (see
-/// [`LightLobes`]).
+/// With an [`Aim`] its light shines one way, which turns with the entity
+/// too: for screens, spotlights and torches, as many as you like. The grid
+/// needs [`Settings::aimed`] to go by it; without, it shines all round. See
+/// [`aim`](hrc_lighting::aim) for how it works and what it can't do.
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::{Aim, LightGrid, LightShape, Material, Shape};
+/// # let mut grid = LightGrid::new(UVec2::splat(64), 1.0);
+/// grid.settings.aimed = true;
+/// let bulb = Shape::disc(Vec2::ZERO, 4.0, Material::lamp(Vec3::splat(20.0)));
+/// // A torch, which shines the way its entity faces.
+/// let torch = LightShape(bulb.aimed(Aim::default()));
+/// // A spotlight pointing down, twice as wide.
+/// let spotlight = LightShape(bulb.aimed(Aim {
+///     angle: -90_f32.to_radians(),
+///     half_angle: 0.8,
+///     ..default()
+/// }));
+/// ```
+///
+/// On one grid at a time there's room for 256 sorts of beam, by how wide and
+/// soft they are; past that, lamps get the one most like theirs.
 #[derive(Component, Clone, Copy, Debug)]
 #[require(Transform, Visibility)]
 pub struct LightShape(pub Shape);
 
-/// The sorts of light that shine one way, at most [`Lobe::MOST`]: how wide
-/// each spreads, for [`Aim::lobe`] to pick from. Grids need
-/// [`Settings::aimed`] to go by them; without it, or with a lobe that isn't
-/// here, light shines all round. See [`aim`](hrc_lighting::aim) for how it
-/// works and what it can't do.
-#[derive(Resource, Clone, Debug, Default, PartialEq)]
-pub struct LightLobes(pub Vec<Lobe>);
+/// Any number of shapes in one entity's frame, each as a [`LightShape`] is:
+/// a room, the walls of a tilemap, a ship. It can have a [`LightShape`] too.
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::{LightShapes, Material, Shape};
+/// // A wall with a window in it.
+/// let wall = |x| Shape::rect(Vec2::new(x, 0.0), Vec2::new(40.0, 8.0), Material::wall());
+/// let glass = Material::medium(Vec3::new(0.7, 0.9, 1.0));
+/// let window = Shape::rect(Vec2::ZERO, Vec2::new(20.0, 4.0), glass);
+/// let walls = LightShapes(vec![wall(-30.0), window, wall(30.0)]);
+///
+/// // An L-shaped room, closed to the space around it.
+/// let corners = [(0., 0.), (90., 0.), (90., 40.), (40., 40.), (40., 80.), (0., 80.)];
+/// let room: LightShapes = Shape::polygon(&corners.map(Vec2::from), Material::EMPTY)
+///     .into_iter()
+///     .map(|shape| shape.with_open(-1.0))
+///     .collect();
+/// ```
+#[derive(Component, Clone, Debug, Default)]
+#[require(Transform, Visibility)]
+pub struct LightShapes(pub Vec<Shape>);
+
+impl FromIterator<Shape> for LightShapes {
+    fn from_iter<I: IntoIterator<Item = Shape>>(shapes: I) -> Self {
+        Self(shapes.into_iter().collect())
+    }
+}
 
 /// An image of materials per world unit stretched over a rectangle `size`
 /// world units, centred on the entity (rotation and scale are ignored):
@@ -266,7 +360,7 @@ pub struct RadianceCascades2d {
     pub crossfade: Option<(Entity, f32)>,
     /// Shades each pixel by what it's made of, from the camera's
     /// [`LightSurfaces`] and the grid's light direction (with
-    /// [`Settings::directional`]), or not (`None`): every pixel lit as a
+    /// [`Settings::direction`]), or not (`None`): every pixel lit as a
     /// flat matte floor, as without surfaces.
     pub shading: Option<Shading>,
 }
@@ -322,14 +416,14 @@ pub struct Shading {
     /// walls or on anything as high, and only where the view shows what casts
     /// them. Each quadrant's light casts its own, so lamps on opposite sides
     /// make two fainter shadows; lamps sharing a quadrant make one between
-    /// them. Needs [`Settings::directional`].
+    /// them. Needs [`Settings::direction`].
     pub shadows: f32,
     /// How long lamps' shadows are for each unit what casts them is high,
     /// above 0. The same however far the lamp is.
     pub shadow_length: f32,
     /// How soft lamps' shadows get away from what casts them: about half the
     /// angle a lamp is taken to fill, in radians. Only without
-    /// [`Settings::spread`], with which each shadow is as soft as its light is
+    /// [`LightDirection::MeanAndSpread`], with which each shadow is as soft as its light is
     /// wide. Then the light doesn't say how wide its lamps are, so it's the
     /// same for all, but softer for a quadrant that looks lit by walls (with
     /// [`LightGrid::bounce`]).

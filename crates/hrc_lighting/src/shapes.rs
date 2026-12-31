@@ -9,8 +9,8 @@
 //! - a **background**: what fills every cell first (empty space, open or
 //!   not);
 //! - **shapes** ([`Shape`]): capsules (walls, lamps, conduits; a disc is a
-//!   capsule of no length) and triangles (rooms, hull fills, anything a
-//!   polygon covers);
+//!   capsule of no length), rectangles (square walls, tiles, screens) and
+//!   triangles (rooms, hull fills, anything a polygon covers);
 //! - **layers** ([`Layer`]): images stretched over a rectangle of the world
 //!   (smoke and gas from a simulation, or a painted canvas).
 //!
@@ -37,9 +37,13 @@
 //!   than a cell still adds exactly its own light. A capsule can also be
 //!   given a least width in cells ([`Shape::at_least`]): walls must stay
 //!   opaque however far the camera zooms out.
+//! - **Rectangles** are covered by how much of a cell's width lies between
+//!   each pair of sides, one times the other. That's exact where they're
+//!   square to the grid, so tiles side by side leave no gap and don't
+//!   overlap. Thin ones are drawn a cell wide and thinned, as capsules are.
 //! - **Triangles** count 4 × 4 points in each cell. Triangles that share an
 //!   edge split its cells between them, so a polygon cut into triangles
-//!   covers each cell once.
+//!   ([`Shape::polygon`]) covers each cell once.
 //!
 //! Lamps are the exception: a cell one half covers shows half its light and
 //! blocks half of what crosses it, rather than holding half its material.
@@ -67,10 +71,10 @@
 //! [`Scene::set_open`]). Space is usually the background (`open` 1), and
 //! the hull's fills close it again with `open` −1.
 
-use glam::{IVec2, UVec2, Vec2, Vec3, Vec4};
+use glam::{Affine2, IVec2, UVec2, Vec2, Vec3, Vec4};
 
 use crate::sun::{how_open, step_transmittance};
-use crate::{Aim, Material, Scene, Tag};
+use crate::{Aim, Lobes, Material, Scene, Tag};
 
 /// Where a grid sits in the world: its top left corner and its cell size,
 /// in world units. The world's `+y` is up and the grid's is down (row 0 at
@@ -109,12 +113,17 @@ impl Placement {
 
 /// The outline of a [`Shape`], in world units.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Outline {
     /// Every point within `radius` of the segment from `a` to `b`: a wall, a
     /// strip light, or a disc when `a` is `b`.
     Capsule { a: Vec2, b: Vec2, radius: f32 },
     /// A triangle, either way round.
     Triangle([Vec2; 3]),
+    /// A rectangle at any angle, or one that's been squashed askew: three of
+    /// its corners in order, either way round. The fourth is across from the
+    /// second.
+    Parallelogram([Vec2; 3]),
 }
 
 /// Something that lights or blocks light: an outline and what fills it.
@@ -126,10 +135,10 @@ pub struct Shape {
     /// Added to each covered cell's openness, times its cover: 1 marks open
     /// space, −1 closes it, 0 leaves it.
     pub open: f32,
-    /// The least width a capsule is drawn at, in cells (0 for none). It
-    /// widens the capsule itself, not only how it's drawn: a 10 cm wall
-    /// drawn into 1 m cells with `at_least(1.0)` blocks a cell's width of
-    /// light. Triangles ignore it.
+    /// The least width a capsule or rectangle is drawn at, in cells (0 for
+    /// none). It widens the shape itself, not only how it's drawn: a 10 cm
+    /// wall drawn into 1 m cells with `at_least(1.0)` blocks a cell's width
+    /// of light. Triangles ignore it.
     pub min_width: f32,
     /// How far past its edge a lamp's light fades, in cells (0 for a crisp
     /// edge): see [`Shape::steady`]. Only capsules that both glow and absorb
@@ -165,22 +174,43 @@ impl Shape {
 
     /// Every point within `radius` of the segment from `a` to `b`.
     pub fn capsule(a: Vec2, b: Vec2, radius: f32, material: Material) -> Self {
-        Self {
-            outline: Outline::Capsule { a, b, radius },
-            material,
-            open: 0.0,
-            min_width: 0.0,
-            fade: 0.0,
-            albedo: None,
-            scatter: 0.0,
-            aim: None,
-        }
+        Self::new(Outline::Capsule { a, b, radius }, material)
+    }
+
+    /// A rectangle of `size` around `centre`, with square corners.
+    pub fn rect(centre: Vec2, size: Vec2, material: Material) -> Self {
+        let half = size / 2.0;
+        let corners = [
+            centre - half,
+            centre + Vec2::new(half.x, -half.y),
+            centre + half,
+        ];
+        Self::new(Outline::Parallelogram(corners), material)
     }
 
     /// A triangle.
     pub fn triangle(points: [Vec2; 3], material: Material) -> Self {
+        Self::new(Outline::Triangle(points), material)
+    }
+
+    /// What `points` go round, either way, cut into triangles: rooms, hulls
+    /// and anything else with corners, dents and all. Its outline mustn't
+    /// cross itself, or what it covers may come out wrong.
+    ///
+    /// Together the triangles cover each cell once. Those of a lamp are a
+    /// little less solid along the cuts, which its light hardly shows (by 2%
+    /// in it, and up to 9% right beside a corner); [`Shape::rect`] has none.
+    pub fn polygon(points: &[Vec2], material: Material) -> Vec<Self> {
+        triangles(points)
+            .into_iter()
+            .map(|points| Self::triangle(points, material))
+            .collect()
+    }
+
+    /// `outline` filled with `material`.
+    pub fn new(outline: Outline, material: Material) -> Self {
         Self {
-            outline: Outline::Triangle(points),
+            outline,
             material,
             open: 0.0,
             min_width: 0.0,
@@ -224,6 +254,34 @@ impl Shape {
         Self { open, ..self }
     }
 
+    /// The shape moved, turned and scaled by `by`, and the way it shines with
+    /// it. A capsule's radius scales by the mean of x and y.
+    #[must_use]
+    pub fn transformed(&self, by: Affine2) -> Self {
+        let point = |p: Vec2| by.transform_point2(p);
+        let outline = match self.outline {
+            Outline::Capsule { a, b, radius } => {
+                let scale = by.matrix2.x_axis.length() + by.matrix2.y_axis.length();
+                Outline::Capsule {
+                    a: point(a),
+                    b: point(b),
+                    radius: radius * scale / 2.0,
+                }
+            }
+            Outline::Triangle(points) => Outline::Triangle(points.map(point)),
+            Outline::Parallelogram(points) => Outline::Parallelogram(points.map(point)),
+        };
+        let aim = self.aim.map(|aim| Aim {
+            angle: by.transform_vector2(Vec2::from_angle(aim.angle)).to_angle(),
+            ..aim
+        });
+        Self {
+            outline,
+            aim,
+            ..*self
+        }
+    }
+
     /// The shape drawn at least `cells` wide.
     #[must_use]
     pub fn at_least(self, cells: f32) -> Self {
@@ -240,7 +298,8 @@ impl Shape {
     /// It gives as much light as before, but from up to [`STEADY_FADE`] cells
     /// further out, and looks that much bigger and softer itself. Walls hide
     /// what would be behind them, so it's dimmer right beside one, by up to a
-    /// quarter for a torch. So leave lamps that stay put as they are.
+    /// quarter for a torch. So leave lamps that stay put as they are. Only
+    /// discs and lines fade: it does nothing to the rest.
     #[must_use]
     pub fn steady(self) -> Self {
         Self {
@@ -250,8 +309,34 @@ impl Shape {
     }
 
     /// The shape in the cells of a grid at `placement`: what the CPU and
-    /// GPU both draw.
-    pub fn in_grid(&self, placement: &Placement) -> GridShape {
+    /// GPU both draw. How it spreads, if it's aimed, goes in the grid's
+    /// `lobes`, for the engine ([`Scene::set_lobes`] on the CPU).
+    pub fn in_grid(&self, placement: &Placement, lobes: &mut Lobes) -> GridShape {
+        self.fit(placement, lobes, |_| true).expect("wanted")
+    }
+
+    /// The same, or `None` if none of it is on a grid of `size` cells, which
+    /// takes next to no time to tell.
+    pub fn on_grid(
+        &self,
+        placement: &Placement,
+        size: UVec2,
+        lobes: &mut Lobes,
+    ) -> Option<GridShape> {
+        self.fit(placement, lobes, |shape| {
+            let (min, max) = shape.cells();
+            max.cmpge(IVec2::ZERO).all() && min.cmplt(size.as_ivec2()).all()
+        })
+    }
+
+    /// The shape in a grid's cells, unless it isn't `wanted`, going by its
+    /// outline.
+    fn fit(
+        &self,
+        placement: &Placement,
+        lobes: &mut Lobes,
+        wanted: impl Fn(&GridShape) -> bool,
+    ) -> Option<GridShape> {
         let cell_size = placement.cell_size;
         let full = Material {
             emission: self.material.emission * cell_size,
@@ -261,55 +346,70 @@ impl Shape {
             && self.fade > 0.0
             && is_lamp(&full)
         {
-            let ends = [placement.to_grid(a), placement.to_grid(b)];
+            let (a, b) = (placement.to_grid(a), placement.to_grid(b));
             let radius = (radius / cell_size).max(self.min_width / 2.0);
-            return self.fading(ends, radius, full, cell_size);
+            let outer = (radius + self.fade).max(1.5 * self.fade);
+            let mut shape = GridShape::bare(ShapeKind::Capsule, [a, b, b], outer);
+            return wanted(&shape).then(|| {
+                shape.tag = self.tag(lobes);
+                self.fading(shape, radius, full, cell_size)
+            });
         }
-        // `width`: how wide a capsule is over how wide it's drawn, on average
+        // `width`: how wide a shape is over how wide it's drawn, on average
         // over every way of looking at it.
-        let (kind, points, radius, scale, width) = match self.outline {
+        let (bare, scale, width) = match self.outline {
             Outline::Capsule { a, b, radius } => {
                 let (a, b) = (placement.to_grid(a), placement.to_grid(b));
                 let length = a.distance(b);
                 let radius = (radius / cell_size).max(self.min_width / 2.0);
                 let drawn = radius.max(MIN_CAPSULE_RADIUS);
+                let bare = GridShape::bare(ShapeKind::Capsule, [a, b, b], drawn);
+                if !wanted(&bare) {
+                    return None;
+                }
                 // The capsule's true area over the sum of its cells' cover,
                 // so thin ones add only what they cover. Small ones sum it
                 // (it depends on where they fall against the cells by up to
                 // 15% for the smallest); bigger ones use the sum over the
                 // plane, which it comes close to.
                 let area = 2.0 * radius * length + std::f32::consts::PI * radius * radius;
-                let unscaled = GridShape {
-                    kind: ShapeKind::Capsule,
-                    points: [a, b, b],
-                    radius: drawn,
-                    fade: 0.0,
-                    emission: Vec3::ZERO,
-                    absorption: Vec3::ZERO,
-                    open: 0.0,
-                    albedo: Vec4::ZERO,
-                    scatter: 0.0,
-                    tag: Tag::NONE,
-                };
-                let (min, max) = unscaled.cells();
-                let cells = (max - min + 1).as_uvec2();
-                let covered = if cells.x * cells.y <= SUMMED_CELLS {
-                    unscaled.total_cover()
-                } else {
-                    capsule_cover_integral(length, drawn)
-                };
+                let covered = bare
+                    .total_cover()
+                    .unwrap_or_else(|| capsule_cover_integral(length, drawn));
                 // A convex shape's mean width is its perimeter over π.
                 let round = |radius: f32| length + std::f32::consts::PI * radius;
                 let width = round(radius) / round(drawn);
-                (ShapeKind::Capsule, [a, b, b], drawn, area / covered, width)
+                (bare, area / covered, width)
             }
-            Outline::Triangle(points) => (
-                ShapeKind::Triangle,
-                points.map(|p| placement.to_grid(p)),
-                0.0,
-                1.0,
-                1.0,
-            ),
+            Outline::Triangle(points) => {
+                let points = points.map(|p| placement.to_grid(p));
+                let bare = GridShape::bare(ShapeKind::Triangle, points, 0.0);
+                if !wanted(&bare) {
+                    return None;
+                }
+                (bare, 1.0, 1.0)
+            }
+            Outline::Parallelogram(points) => {
+                let sides = Sides::of(points.map(|p| placement.to_grid(p)));
+                let sides = sides.at_least(self.min_width);
+                // Thin ones are drawn a cell wide and thinned, as capsules.
+                let drawn = sides.at_least(2.0 * MIN_CAPSULE_RADIUS);
+                let bare = GridShape::bare(ShapeKind::Parallelogram, drawn.corners(), 0.0);
+                if !wanted(&bare) {
+                    return None;
+                }
+                let (scale, width) = if drawn == sides {
+                    (1.0, 1.0)
+                } else {
+                    // Its cells' cover comes to its area, exactly if it's
+                    // square to the grid.
+                    let summed = (!drawn.square_to_grid()).then(|| bare.total_cover());
+                    let covered = summed.flatten().unwrap_or(drawn.area());
+                    let round = |sides: &Sides| sides.lengths.element_sum();
+                    (sides.area() / covered, round(&sides) / round(&drawn))
+                };
+                (bare, scale, width)
+            }
         };
         let per_cell = cell_size * scale;
         let Material {
@@ -326,11 +426,7 @@ impl Shape {
                 absorption: full.absorption * scale,
             }
         };
-        GridShape {
-            kind,
-            points,
-            radius,
-            fade: 0.0,
+        Some(GridShape {
             emission,
             absorption,
             open: self.open * scale,
@@ -342,38 +438,37 @@ impl Shape {
                 a.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0) * scale * weight
             }),
             scatter: self.scatter * per_cell,
-            tag: self.tag(),
-        }
+            tag: self.tag(lobes),
+            ..bare
+        })
     }
 
     /// The way it shines in the grid's frame, whose y is down.
-    fn tag(&self) -> Tag {
-        self.aim
-            .map_or(Tag::NONE, |aim| Tag::new(aim.lobe, -aim.angle))
+    fn tag(&self, lobes: &mut Lobes) -> Tag {
+        self.aim.map_or(Tag::NONE, |aim| {
+            Tag::new(lobes.place(aim.lobe()), -aim.angle)
+        })
     }
 
-    /// A capsule lamp whose edge fades, from cell `ends`, of `full` per cell.
+    /// A capsule lamp whose edge fades, `radius` cells wide either side and drawn
+    /// as `shape`, of `full` per cell.
     ///
     /// Its light fades from `fade` cells inside its edge to as far outside, a
     /// tiny one's from its middle. And it's only as dense as it takes to look
     /// as wide as it is, on average over every way of looking at it, so it
     /// gives as much light and blocks as much: where something is opaque its
     /// edge is a crisp one, however it fades.
-    fn fading(&self, ends: [Vec2; 2], radius: f32, full: Material, cell_size: f32) -> GridShape {
-        let outer = (radius + self.fade).max(1.5 * self.fade);
-        let mut shape = GridShape {
-            kind: ShapeKind::Capsule,
-            points: [ends[0], ends[1], ends[1]],
-            radius: outer,
-            fade: (2.0 * self.fade).min(outer),
-            emission: Vec3::ZERO,
-            absorption: Vec3::ZERO,
-            open: self.open,
-            albedo: Vec4::ZERO,
-            scatter: 0.0,
-            tag: self.tag(),
-        };
-        let length = ends[0].distance(ends[1]);
+    fn fading(
+        &self,
+        mut shape: GridShape,
+        radius: f32,
+        full: Material,
+        cell_size: f32,
+    ) -> GridShape {
+        let outer = shape.radius;
+        shape.fade = (2.0 * self.fade).min(outer);
+        shape.open = self.open;
+        let length = shape.points[0].distance(shape.points[1]);
         let area = 2.0 * radius * length + std::f32::consts::PI * radius * radius;
         // As wide as it is where it's opaque: a convex shape's mean width is
         // its perimeter over π. Something thin is seen by its area.
@@ -402,6 +497,111 @@ impl Shape {
         });
         shape.scatter = self.scatter * cell_size * share.min_element();
         shape
+    }
+}
+
+/// What `points` go round, cut into triangles by taking corners off it that
+/// have nothing else in them.
+fn triangles(points: &[Vec2]) -> Vec<[Vec2; 3]> {
+    let mut left = points.to_vec();
+    left.dedup();
+    while left.len() > 1 && left.first() == left.last() {
+        left.pop();
+    }
+    let area: f32 = (0..left.len())
+        .map(|i| (left[i] - left[0]).perp_dot(left[(i + 1) % left.len()] - left[0]))
+        .sum();
+    let mut cut = Vec::with_capacity(left.len().saturating_sub(2));
+    while left.len() >= 3 {
+        let n = left.len();
+        let corner = |i: usize| [left[(i + n - 1) % n], left[i], left[(i + 1) % n]];
+        // How far it sticks out: under 0 for a dent, 0 for no corner at all.
+        let out = |i: usize| {
+            let [a, b, c] = corner(i);
+            (b - a).perp_dot(c - b) * area.signum()
+        };
+        let empty = |i: usize| {
+            let [a, b, c] = corner(i);
+            left.iter()
+                .all(|&p| p == a || p == b || p == c || !touches_triangle(p, [a, b, c]))
+        };
+        // One that crosses itself can have none: then any that sticks out.
+        let next = (0..n)
+            .find(|&i| out(i) > 0.0 && empty(i))
+            .or_else(|| (0..n).find(|&i| out(i) == 0.0))
+            .or_else(|| (0..n).find(|&i| out(i) > 0.0))
+            .unwrap_or(0);
+        if out(next) > 0.0 {
+            cut.push(corner(next));
+        }
+        left.remove(next);
+    }
+    cut
+}
+
+/// A parallelogram by its middle and the way and length of its sides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sides {
+    centre: Vec2,
+    ways: [Vec2; 2],
+    lengths: Vec2,
+}
+
+impl Sides {
+    /// From three corners. One with no width gets some way to grow.
+    fn of([a, b, c]: [Vec2; 3]) -> Self {
+        let (u, v) = (b - a, c - b);
+        let mut lengths = Vec2::new(u.length(), v.length());
+        let mut ways = match (u.try_normalize(), v.try_normalize()) {
+            (Some(u), Some(v)) => [u, v],
+            (Some(u), None) => [u, u.perp()],
+            (None, Some(v)) => [v.perp(), v],
+            (None, None) => [Vec2::X, Vec2::Y],
+        };
+        if ways[0].perp_dot(ways[1]).abs() < 1e-3 {
+            // Squashed flat: a line.
+            ways[1] = ways[0].perp();
+            lengths = Vec2::new(lengths.x.max(lengths.y), 0.0);
+        }
+        Self {
+            centre: (a + c) / 2.0,
+            ways,
+            lengths,
+        }
+    }
+
+    /// Its width along a side over the side's length.
+    fn squareness(&self) -> f32 {
+        self.ways[0].perp_dot(self.ways[1]).abs()
+    }
+
+    /// The same, `width` wide at least, both ways.
+    fn at_least(&self, width: f32) -> Self {
+        Self {
+            lengths: self.lengths.max(Vec2::splat(width / self.squareness())),
+            ..*self
+        }
+    }
+
+    fn area(&self) -> f32 {
+        self.lengths.x * self.lengths.y * self.squareness()
+    }
+
+    /// Three corners in order.
+    fn corners(&self) -> [Vec2; 3] {
+        let u = self.ways[0] * self.lengths.x / 2.0;
+        let v = self.ways[1] * self.lengths.y / 2.0;
+        [
+            self.centre - u - v,
+            self.centre + u - v,
+            self.centre + u + v,
+        ]
+    }
+
+    /// Whether its sides run along the grid's rows and columns, as near as
+    /// turns by quarters come.
+    fn square_to_grid(&self) -> bool {
+        self.ways.iter().all(|way| way.abs().min_element() < 1e-5)
     }
 }
 
@@ -589,7 +789,7 @@ const LEAST_SURFACE: f32 = 1.0 / 256.0;
 /// cover is smooth.
 const MIN_CAPSULE_RADIUS: f32 = 0.5;
 /// Capsules within this many cells (their bounds) have their cover summed.
-const SUMMED_CELLS: u32 = 256;
+const SUMMED_CELLS: f32 = 256.0;
 /// Points per side counted in each cell for triangles.
 const TRIANGLE_SAMPLES: u32 = 4;
 /// A cell whose centre is this far inside a triangle has every point
@@ -608,14 +808,16 @@ fn capsule_cover_integral(length: f32, radius: f32) -> f32 {
 pub enum ShapeKind {
     Capsule = 0,
     Triangle = 1,
+    Parallelogram = 2,
 }
 
 /// A [`Shape`] in grid cells, ready to draw: points in cells, materials per
-/// cell with the capsule's thinning applied.
+/// cell with the thinning of thin ones applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridShape {
     pub kind: ShapeKind,
-    /// A capsule's ends are the first two; a triangle's corners all three.
+    /// A capsule's ends are the first two; a triangle's corners all three, and
+    /// three of a parallelogram's in order, at least a cell across.
     pub points: [Vec2; 3],
     /// A capsule's radius as drawn, in cells.
     pub radius: f32,
@@ -637,6 +839,22 @@ pub struct GridShape {
 }
 
 impl GridShape {
+    /// Its outline with nothing in it.
+    fn bare(kind: ShapeKind, points: [Vec2; 3], radius: f32) -> Self {
+        Self {
+            kind,
+            points,
+            radius,
+            fade: 0.0,
+            emission: Vec3::ZERO,
+            absorption: Vec3::ZERO,
+            open: 0.0,
+            albedo: Vec4::ZERO,
+            scatter: 0.0,
+            tag: Tag::NONE,
+        }
+    }
+
     /// How much of the cell centred on `centre` (in cells) the shape covers,
     /// 0 to 1. What walls hide of one that fades isn't left out.
     pub fn cover(&self, centre: Vec2) -> f32 {
@@ -650,8 +868,14 @@ impl GridShape {
                 (0.5 - (d - self.radius)).clamp(0.0, 1.0)
             }
             ShapeKind::Triangle => {
+                let Some(edges) = edges(centre, self.points) else {
+                    return 0.0;
+                };
                 // Cells well inside or outside need no counting.
-                let depth = depth_in_triangle(centre, self.points);
+                let depth = edges
+                    .iter()
+                    .map(|e| e.at * e.way / e.along.length().max(1e-12))
+                    .fold(f32::INFINITY, f32::min);
                 if depth >= SURE {
                     return 1.0;
                 }
@@ -663,10 +887,23 @@ impl GridShape {
                 for j in 0..n {
                     for i in 0..n {
                         let offset = (Vec2::new(i as f32, j as f32) + 0.5) / n as f32 - 0.5;
-                        inside += u32::from(in_triangle(centre + offset, self.points));
+                        inside += u32::from(edges.iter().all(|e| e.within(offset)));
                     }
                 }
                 inside as f32 / (n * n) as f32
+            }
+            ShapeKind::Parallelogram => {
+                let [a, b, c] = self.points;
+                let (u, v) = (b - a, c - b);
+                let area = u.perp_dot(v).abs();
+                let from = centre - (a + c) / 2.0;
+                // How much of a cell's width is between each pair of sides.
+                let between = |side: Vec2| {
+                    let length = side.length().max(1e-12);
+                    let (half, off) = (area / 2.0, side.perp_dot(from).abs());
+                    ((half - off) / length + 0.5).clamp(0.0, 1.0)
+                };
+                between(u) * between(v)
             }
         }
     }
@@ -687,25 +924,42 @@ impl GridShape {
         }
     }
 
-    /// The sum of its cover over every cell, unclipped.
-    fn total_cover(&self) -> f32 {
+    /// The sum of its cover over every cell, unclipped, unless that's more
+    /// than [`SUMMED_CELLS`].
+    fn total_cover(&self) -> Option<f32> {
         let (min, max) = self.cells();
+        let across = (max - min + 1).as_vec2();
+        if across.x * across.y > SUMMED_CELLS {
+            return None;
+        }
         let mut sum = 0.0;
         for y in min.y..=max.y {
             for x in min.x..=max.x {
                 sum += self.cover(IVec2::new(x, y).as_vec2() + 0.5);
             }
         }
-        sum
+        Some(sum)
     }
 
     /// The smallest and largest cell it can cover, before clipping to a
     /// grid.
     pub fn cells(&self) -> (IVec2, IVec2) {
         let [a, b, c] = self.points;
-        let reach = self.radius + 0.5;
-        let min = a.min(b).min(c) - reach;
-        let max = a.max(b).max(c) + reach;
+        let (min, max) = if self.kind == ShapeKind::Parallelogram {
+            // Its sides half a cell further out.
+            let sides = Sides::of(self.points);
+            let more = 1.0 / sides.squareness();
+            let [a, b, c] = Sides {
+                lengths: sides.lengths + more,
+                ..sides
+            }
+            .corners();
+            let d = a + c - b;
+            (a.min(b).min(c).min(d), a.max(b).max(c).max(d))
+        } else {
+            let reach = self.radius + 0.5;
+            (a.min(b).min(c) - reach, a.max(b).max(c) + reach)
+        };
         (min.floor().as_ivec2(), max.floor().as_ivec2())
     }
 }
@@ -725,26 +979,42 @@ fn nearest_on_segment(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
     a + ba * h
 }
 
-/// How far `p` is inside the triangle (negative outside): the least of its
-/// distances to the edges' lines, either way round.
-fn depth_in_triangle(p: Vec2, [a, b, c]: [Vec2; 3]) -> f32 {
-    let area = (b - a).perp_dot(c - a);
-    // As WGSL's `sign`: 0 for a flat triangle, which is then counted.
-    let turn = if area == 0.0 { 0.0 } else { area.signum() };
-    let edge = |from: Vec2, to: Vec2| {
-        let along = to - from;
-        along.perp_dot(p - from) / along.length().max(1e-12)
-    };
-    let (d0, d1, d2) = (edge(a, b), edge(b, c), edge(c, a));
-    turn * if turn > 0.0 {
-        d0.min(d1).min(d2)
-    } else {
-        d0.max(d1).max(d2)
+/// A side of a triangle as seen from a point.
+struct Edge {
+    /// How far the point is to its left, times its length.
+    at: f32,
+    along: Vec2,
+    /// 1 if the inside is what's to its left, or on it, −1 if it's the rest.
+    way: f32,
+}
+
+impl Edge {
+    /// Whether what's `offset` from the point is on the inside.
+    fn within(&self, offset: Vec2) -> bool {
+        (self.at + self.along.perp_dot(offset) >= 0.0) == (self.way > 0.0)
     }
 }
 
-/// Whether `p` is inside the triangle (or on its edge), either way round.
-fn in_triangle(p: Vec2, [a, b, c]: [Vec2; 3]) -> bool {
+/// A triangle's sides as seen from `p`, either way round, or none if it's
+/// flat. Two that share one have the same line for it, whichever way each goes
+/// along it, so what's right on it is in just one of them.
+fn edges(p: Vec2, [a, b, c]: [Vec2; 3]) -> Option<[Edge; 3]> {
+    let turn = (b - a).perp_dot(c - a);
+    let edge = |(from, to): (Vec2, Vec2)| {
+        let swap = (from.x, from.y) > (to.x, to.y);
+        let (start, end) = if swap { (to, from) } else { (from, to) };
+        let along = end - start;
+        Edge {
+            at: along.perp_dot(p - start),
+            along,
+            way: if (turn > 0.0) != swap { 1.0 } else { -1.0 },
+        }
+    };
+    (turn != 0.0).then(|| [(a, b), (b, c), (c, a)].map(edge))
+}
+
+/// Whether `p` is inside the triangle or on its edge, either way round.
+fn touches_triangle(p: Vec2, [a, b, c]: [Vec2; 3]) -> bool {
     let edge = |from: Vec2, to: Vec2| (to - from).perp_dot(p - from);
     let (e0, e1, e2) = (edge(a, b), edge(b, c), edge(c, a));
     (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0)
@@ -1012,7 +1282,7 @@ mod tests {
 
     fn painted(size: u32, shape: Shape, placement: &Placement) -> Painting {
         let mut p = Painting::new(UVec2::splat(size), Material::EMPTY, 0.0);
-        p.draw_shape(&shape.in_grid(placement));
+        p.draw_shape(&shape.in_grid(placement, &mut Lobes::default()));
         p
     }
 
@@ -1204,8 +1474,8 @@ mod tests {
             Vec2::new(2.3, -11.2),
         );
         let mut p = Painting::new(UVec2::splat(16), Material::EMPTY, 0.0);
-        p.draw_shape(&Shape::triangle([a, b, c], fill).in_grid(&ORIGIN));
-        p.draw_shape(&Shape::triangle([a, c, d], fill).in_grid(&ORIGIN));
+        p.draw_shape(&Shape::triangle([a, b, c], fill).in_grid(&ORIGIN, &mut Lobes::default()));
+        p.draw_shape(&Shape::triangle([a, c, d], fill).in_grid(&ORIGIN, &mut Lobes::default()));
         for y in 4..10 {
             for x in 4..12 {
                 let e = p.get(IVec2::new(x, y)).0.emission.x;
@@ -1215,6 +1485,267 @@ mod tests {
         let area = (13.7 - 2.3) * (11.2 - 2.6);
         // Counting 4 × 4 points rounds each edge cell to a sixteenth.
         assert!((total(&p) / area - 1.0).abs() < 0.04);
+    }
+
+    /// Rectangles square to the grid cover just what's in them, thin ones
+    /// too, so tiles side by side cover each cell once.
+    #[test]
+    fn rectangles_cover_what_they_do() {
+        let glow = Material::glow(Vec3::ONE);
+        let paint = |shapes: &[Shape]| {
+            let mut p = Painting::new(UVec2::splat(16), Material::EMPTY, 0.0);
+            let shapes: Vec<_> = shapes
+                .iter()
+                .map(|s| s.in_grid(&ORIGIN, &mut Lobes::default()))
+                .collect();
+            p.draw_shapes(&shapes);
+            p
+        };
+        let at = |p: &Painting, x, y| p.get(IVec2::new(x, y)).0.emission.x;
+        // From 2.25 to 6.75 across and 3 to 5.5 down.
+        let p = paint(&[Shape::rect(
+            Vec2::new(4.5, -4.25),
+            Vec2::new(4.5, 2.5),
+            glow,
+        )]);
+        for (cell, cover) in [
+            ((1, 4), 0.0),
+            ((2, 4), 0.75),
+            ((4, 4), 1.0),
+            ((6, 5), 0.375),
+        ] {
+            let e = at(&p, cell.0, cell.1);
+            assert!((e - cover).abs() < 1e-5, "{cell:?}: {e}");
+        }
+        assert!((total(&p) - 4.5 * 2.5).abs() < 1e-4);
+
+        // Tiles of 1.3 cells, nine of them.
+        let tiles: Vec<_> = (0..9)
+            .map(|i| {
+                let place = Vec2::new((i % 3) as f32, -((i / 3) as f32));
+                Shape::rect(Vec2::new(3.4, -3.7) + place * 1.3, Vec2::splat(1.3), glow)
+            })
+            .collect();
+        let whole = Shape::rect(Vec2::new(4.7, -5.0), Vec2::splat(3.9), glow);
+        let (tiles, whole) = (paint(&tiles), paint(&[whole]));
+        for (a, b) in tiles.emission().iter().zip(whole.emission()) {
+            assert!((a.x - b.x).abs() < 1e-4, "{a} in tiles, {b} whole");
+        }
+    }
+
+    /// At any angle, of any width and wherever it falls, a rectangle adds up
+    /// to its area, and one that's been squashed askew does too.
+    #[test]
+    fn rectangles_add_their_own_area() {
+        let glow = Material::glow(Vec3::ONE);
+        for size in [
+            Vec2::new(6.0, 4.0),
+            Vec2::new(8.0, 0.3),
+            Vec2::new(0.2, 0.4),
+        ] {
+            for k in 0..40 {
+                let turn = k as f32 * 0.37;
+                let at = Vec2::new(8.0 + (k as f32 * 0.618).fract(), -8.3);
+                let squash = Affine2::from_scale(Vec2::new(1.0, 1.0 - 0.01 * k as f32));
+                let by = Affine2::from_translation(at) * squash * Affine2::from_angle(turn);
+                let shape = Shape::rect(Vec2::ZERO, size, glow).transformed(by);
+                let p = painted(17, shape, &ORIGIN);
+                let area = size.x * size.y * (1.0 - 0.01 * k as f32);
+                let off = total(&p) / area - 1.0;
+                assert!(off.abs() < 0.03, "{size} turned {turn}: {off}");
+            }
+        }
+    }
+
+    /// A thin wall a cell wide at least is solid however it's turned, and one
+    /// of no width at all is too.
+    #[test]
+    fn thin_rectangles_can_be_kept_solid() {
+        for height in [0.1, 0.0] {
+            for k in 0..16 {
+                let turn = k as f32 * 0.2;
+                let wall = Shape::rect(Vec2::ZERO, Vec2::new(30.0, height), Material::wall())
+                    .at_least(1.0)
+                    .transformed(Affine2::from_angle_translation(turn, Vec2::new(8.0, -8.0)));
+                let p = painted(16, wall, &ORIGIN);
+                // Across it, through the middle.
+                let across = Vec2::from_angle(turn).perp();
+                let depth: f32 = (-30..=30)
+                    .map(|i| {
+                        let cell = ORIGIN.to_grid(Vec2::new(8.0, -8.0) + across * i as f32 * 0.1);
+                        p.get(cell.floor().as_ivec2()).0.absorption.x * 0.1
+                    })
+                    .sum();
+                assert!(depth > 100.0, "{height} high, turned {turn}: {depth}");
+            }
+        }
+    }
+
+    /// Whether `p` is within what `points` go round: by how many of its sides
+    /// are to one side of it.
+    fn within_polygon(p: Vec2, points: &[Vec2]) -> bool {
+        let sides = (0..points.len()).map(|i| (points[i], points[(i + 1) % points.len()]));
+        let crossed = sides.filter(|(a, b)| {
+            (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)
+        });
+        crossed.count() % 2 == 1
+    }
+
+    /// A polygon's triangles cover all that's in it once and nothing else,
+    /// dents, spikes and corners on straight sides and all, either way round.
+    #[test]
+    fn polygons_cover_what_they_go_round() {
+        let hash = |k: usize| {
+            (k as f32 * 78.233)
+                .sin()
+                .mul_add(43_758.547, 0.0)
+                .fract()
+                .abs()
+        };
+        let of = |points: &[(f32, f32)]| points.iter().map(|&p| p.into()).collect::<Vec<Vec2>>();
+        let mut polygons = vec![
+            of(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)]),
+            // An L, with a corner on a straight side and the first one twice.
+            of(&[
+                (0.0, 0.0),
+                (4.0, 0.0),
+                (8.0, 0.0),
+                (8.0, 3.0),
+                (3.0, 3.0),
+                (3.0, 8.0),
+                (0.0, 8.0),
+                (0.0, 0.0),
+            ]),
+            // A comb.
+            of(&[
+                (0.0, 0.0),
+                (9.0, 0.0),
+                (9.0, 7.0),
+                (7.0, 7.0),
+                (7.0, 1.0),
+                (5.0, 1.0),
+                (5.0, 7.0),
+                (3.0, 7.0),
+                (3.0, 1.0),
+                (1.0, 1.0),
+                (1.0, 7.0),
+                (0.0, 7.0),
+            ]),
+            // A ring, cut through where it goes in and out again.
+            of(&[
+                (0.0, 0.0),
+                (9.0, 0.0),
+                (9.0, 9.0),
+                (0.0, 9.0),
+                (0.0, 0.0),
+                (3.0, 3.0),
+                (3.0, 6.0),
+                (6.0, 6.0),
+                (6.0, 3.0),
+                (3.0, 3.0),
+            ]),
+        ];
+        // Stars.
+        polygons.extend((0..60).map(|k| {
+            let n = 3 + k % 17;
+            (0..n)
+                .map(|i| {
+                    let way = Vec2::from_angle(i as f32 / n as f32 * std::f32::consts::TAU);
+                    5.0 + way * (0.5 + 4.5 * hash(k * 31 + i))
+                })
+                .collect()
+        }));
+        for (k, points) in polygons.iter().enumerate() {
+            for reversed in [false, true] {
+                let mut points = points.clone();
+                if reversed {
+                    points.reverse();
+                }
+                let cut = triangles(&points);
+                // Off the corners' own lines, where either answer would do.
+                for i in 0..10_000 {
+                    let p = Vec2::new((i % 100) as f32, (i / 100) as f32) * 0.1 + 0.0531;
+                    let p = p + Vec2::new(0.0, 0.0071);
+                    let within = |t: &&[Vec2; 3]| {
+                        edges(p, **t).is_some_and(|e| e.iter().all(|e| e.within(Vec2::ZERO)))
+                    };
+                    let covered = cut.iter().filter(within).count();
+                    let wanted = usize::from(within_polygon(p, &points));
+                    assert_eq!(covered, wanted, "polygon {k} at {p}: {points:?}");
+                }
+            }
+        }
+        // Not enough to go round anything.
+        assert!(triangles(&[]).is_empty());
+        assert!(triangles(&of(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)])).is_empty());
+        // One that crosses itself comes to an end.
+        triangles(&of(&[(0.0, 0.0), (4.0, 4.0), (4.0, 0.0), (0.0, 4.0)]));
+    }
+
+    /// Where the cut goes right through the points that are counted, they're
+    /// in one of the triangles and not both.
+    #[test]
+    fn a_square_cut_corner_to_corner_is_even() {
+        let corners = [(2.0, -2.0), (10.0, -2.0), (10.0, -10.0), (2.0, -10.0)].map(Vec2::from);
+        let glow = Material::glow(Vec3::ONE);
+        let mut p = Painting::new(UVec2::splat(12), Material::EMPTY, 0.0);
+        for shape in Shape::polygon(&corners, glow) {
+            p.draw_shape(&shape.in_grid(&ORIGIN, &mut Lobes::default()));
+        }
+        assert!((total(&p) - 64.0).abs() < 1e-4, "{}", total(&p));
+        assert!(p.emission().iter().all(|e| e.x == 0.0 || e.x == 1.0));
+    }
+
+    /// A lamp that's a rectangle is as solid right across.
+    #[test]
+    fn square_lamps_are_even() {
+        let lamp = Material::lamp(Vec3::ONE);
+        let shape = Shape::rect(Vec2::new(6.0, -6.0), Vec2::splat(8.0), lamp);
+        let p = painted(12, shape, &ORIGIN);
+        for cell in p.absorption() {
+            assert!(cell.x == 0.0 || (cell.x - 8.0).abs() < 1e-3, "{cell}");
+        }
+    }
+
+    /// What's off the grid is left out without working it out, and the rest is
+    /// the same, lamps' beams and all.
+    #[test]
+    fn only_what_reaches_the_grid_is_on_it() {
+        let lamp = Material::lamp(Vec3::ONE);
+        let size = UVec2::splat(16);
+        let beam = Aim {
+            half_angle: 1.0,
+            ..Aim::default()
+        };
+        let shapes = [
+            Shape::disc(Vec2::ZERO, 0.4, lamp).aimed(Aim::default()),
+            Shape::disc(Vec2::ZERO, 1.0, lamp).steady().aimed(beam),
+            Shape::rect(Vec2::ZERO, Vec2::new(4.0, 0.2), Material::wall()),
+            Shape::rect(Vec2::ZERO, Vec2::new(3.0, 2.0), lamp),
+            Shape::triangle([Vec2::ZERO, Vec2::X, Vec2::Y], lamp),
+        ];
+        for shape in shapes {
+            let (mut on, mut off) = (0, 0);
+            for i in 0..400 {
+                let at =
+                    Vec2::new((i % 20) as f32, -((i / 20) as f32)) * 1.37 - Vec2::new(5.1, -5.3);
+                let shape = shape.transformed(Affine2::from_angle_translation(i as f32, at));
+                let (mut some, mut all) = (Lobes::default(), Lobes::default());
+                let whole = shape.in_grid(&ORIGIN, &mut all);
+                match shape.on_grid(&ORIGIN, size, &mut some) {
+                    Some(fitted) => {
+                        assert_eq!((fitted, some), (whole, all));
+                        on += 1;
+                    }
+                    None => {
+                        assert!(some.as_slice().is_empty());
+                        assert_eq!(total(&painted(16, shape, &ORIGIN)), 0.0, "{shape:?}");
+                        off += 1;
+                    }
+                }
+            }
+            assert!(on > 50 && off > 50, "{on} on it and {off} off it");
+        }
     }
 
     /// Space as the background, a hull fill closing it.
@@ -1229,7 +1760,7 @@ mod tests {
         p.draw_shape(
             &Shape::triangle(hull, Material::EMPTY)
                 .with_open(-1.0)
-                .in_grid(&ORIGIN),
+                .in_grid(&ORIGIN, &mut Lobes::default()),
         );
         let scene = p.scene();
         assert!(!scene.open(IVec2::new(5, 5)));

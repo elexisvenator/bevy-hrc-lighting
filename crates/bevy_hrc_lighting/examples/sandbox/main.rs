@@ -58,14 +58,14 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use bevy::winit::WinitSettings;
 use bevy_hrc_lighting::{
-    GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightLobes,
+    GlowImage, LightDirection, LightFollow, LightGrid, LightLayer, LightLayerSurface,
     LightSurfaceCamera, LightingPlugin, RadianceCascades2d,
 };
 use hrc_lighting::Bounce;
 use hrc_lighting::scene::SIDE_STEP;
 
 use canvas::{Canvas, canvas_images, canvas_to_world, write_canvas};
-use lamps::{LOBES, Lamp, animate_lamps, spawn_lamps, steady_lamps};
+use lamps::{Lamp, animate_lamps, spawn_lamps, steady_lamps};
 use options::{CELL_SIZES, Options, START_ZOOM};
 use panel::{PanelPlugin, PointerOnPanel};
 use scenes::SceneChoice;
@@ -123,7 +123,6 @@ fn main() {
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
         ))
         .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(LightLobes(LOBES.to_vec()))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -215,8 +214,6 @@ fn setup(
         min: Vec2::splat(-WORLD / 2.0),
         max: Vec2::splat(WORLD / 2.0),
     });
-    // Where light comes from, for bounce light and surface shading.
-    grid.settings.directional = true;
     let (grid, follow) = if settings.follow {
         (Entity::PLACEHOLDER, Some(LightFollow::new(grid)))
     } else {
@@ -526,7 +523,12 @@ fn set_grid(
     grid.settings.range = range;
     grid.settings.blur = settings.blur;
     grid.settings.near_field = settings.near_field;
-    grid.settings.spread = settings.spread;
+    // Where light comes from, for bounce light and surface shading.
+    grid.settings.direction = if settings.spread {
+        LightDirection::MeanAndSpread
+    } else {
+        LightDirection::Mean
+    };
     // Only where there's light for it: rays take twice the memory.
     grid.settings.aimed = settings.aimed && settings.scene == SceneChoice::Torches;
     if new_sky {

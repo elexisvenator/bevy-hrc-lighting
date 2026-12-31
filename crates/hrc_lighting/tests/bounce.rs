@@ -10,17 +10,11 @@
 use glam::{IVec2, UVec2, Vec2, Vec3};
 use hrc_lighting::gpu::textures::output_texture;
 use hrc_lighting::gpu::{Background, Bounce, Headless, HrcEngine, Outputs, Painter, Storage};
-use hrc_lighting::reference::hrc::Settings;
+use hrc_lighting::reference::hrc::{LightDirection, Settings};
 use hrc_lighting::shapes::{Placement, Shape};
-use hrc_lighting::{Aim, EdgeRing, Lobe, Material};
+use hrc_lighting::{Aim, EdgeRing, Lobes, Material};
 
 const SIZE: u32 = 128;
-
-/// The one lobe aimed shapes have here: a torch's.
-const TORCH: Lobe = Lobe {
-    half_angle: 0.4,
-    softness: 0.6,
-};
 
 fn gpu() -> Option<Headless> {
     let gpu = Headless::new();
@@ -95,18 +89,22 @@ fn run_with_settings(
 ) -> Lit {
     let size = UVec2::splat(SIZE);
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..settings
     };
     let mut engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
     engine.set_edge(&gpu.queue, &EdgeRing::dark());
     engine.set_bounce(&gpu.queue, bounce);
-    engine.set_lobes(&gpu.queue, &[TORCH]);
     let mut painter = Painter::new(&gpu.device, size);
     painter.set_aimed(&gpu.device, settings.aimed);
     let output = output_texture(&gpu.device, size, Storage::F32);
     let view = output.create_view(&Default::default());
-    let in_grid: Vec<_> = shapes.iter().map(|s| s.in_grid(&placement())).collect();
+    let mut lobes = Lobes::default();
+    let in_grid: Vec<_> = shapes
+        .iter()
+        .map(|s| s.in_grid(&placement(), &mut lobes))
+        .collect();
+    engine.set_lobes(&gpu.queue, lobes.as_slice());
     for _ in 0..frames {
         set_view(&mut engine);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -305,10 +303,7 @@ fn aimed_light_bounces_all_round() {
     let Some(gpu) = gpu() else { return };
     let mut shapes = room(Vec3::new(0.9, 0.1, 0.1));
     let lamp = shapes.pop().expect("the room's lamp");
-    shapes.push(lamp.aimed(Aim {
-        lobe: 0,
-        angle: 0.0,
-    }));
+    shapes.push(lamp.aimed(Aim::default()));
     let haze = Material::medium(Vec3::splat(0.9));
     shapes.push(Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln())));
     let settings = Settings {
@@ -355,7 +350,7 @@ fn direction_says_where_light_comes_from() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(SIZE);
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..Settings::default()
     };
     let engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
@@ -366,7 +361,8 @@ fn direction_says_where_light_comes_from() {
     // A lamp right of the middle in the world (+x), and one above it (world
     // +y, grid −y).
     for (lamp, want) in [(Vec2::new(20.0, 0.0), 0), (Vec2::new(0.0, 20.0), 3)] {
-        let shapes = [Shape::disc(lamp, 2.0, Material::lamp(Vec3::ONE)).in_grid(&placement())];
+        let shapes = [Shape::disc(lamp, 2.0, Material::lamp(Vec3::ONE))
+            .in_grid(&placement(), &mut Lobes::default())];
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         painter.paint(
             &gpu.device,

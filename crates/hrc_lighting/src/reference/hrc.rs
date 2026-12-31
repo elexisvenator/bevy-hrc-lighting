@@ -35,6 +35,23 @@ use crate::{EdgeRing, Fluence, Scene, march};
 use cones::{Cones, Cut};
 use rays::{centre, ray_angle, ray_levels};
 
+/// How much an engine keeps of where each cell's light comes from. Each
+/// takes a little more time and memory than the one before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LightDirection {
+    /// Nothing: only how much light there is.
+    #[default]
+    None,
+    /// Each quadrant's light apart, and where in it that comes from on
+    /// average: in the engine's direction and tilt textures (see
+    /// [`HrcEngine`](crate::gpu::HrcEngine)).
+    Mean,
+    /// As [`Mean`](Self::Mean), and how far each quadrant's light spreads
+    /// round there, in the engine's spread texture: for shadows as soft as
+    /// their lamps are wide. The engine runs shaders of their own for it.
+    MeanAndSpread,
+}
+
 /// Choices beyond the paper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -54,18 +71,10 @@ pub struct Settings {
     /// `2^stop` and [`reach`](Self::reach) cells away, depending on where
     /// a cell sits between the cascade's columns.
     pub range: Option<u32>,
-    /// GPU only: keep each quadrant's light apart, so the engine's
-    /// direction texture says where each cell's light comes from (see
-    /// [`HrcEngine`](crate::gpu::HrcEngine)). The total is the same either
-    /// way; the CPU reference ignores this.
-    pub directional: bool,
-    /// GPU only, and only with [`directional`](Self::directional): also keep
-    /// how far each quadrant's light spreads round where it comes from, in the
-    /// engine's spread texture, for shadows as soft as their lamps are wide.
-    /// The light and its directions are the same either way, but for
-    /// rounding. Without it, the engine runs other shaders, which do nothing
-    /// for it.
-    pub spread: bool,
+    /// GPU only: how much to keep of where each cell's light comes from. The
+    /// light itself is the same whichever it is, but for rounding; the CPU
+    /// reference ignores this.
+    pub direction: LightDirection,
     /// GPU only: light that shines one way ([`aim`](crate::aim)) does.
     /// Without it, its lamps shine all round. Rays take twice the memory for
     /// it, whether there is any or not. The CPU reference always goes by the
@@ -83,10 +92,14 @@ impl Settings {
         }
     }
 
-    /// Whether the engine keeps how far light spreads: [`spread`](Self::spread)
-    /// counts only with [`directional`](Self::directional).
+    /// Whether the engine keeps where light comes from.
+    pub fn directional(self) -> bool {
+        self.direction != LightDirection::None
+    }
+
+    /// Whether the engine keeps how far light spreads, too.
     pub fn spreads(self) -> bool {
-        self.directional && self.spread
+        self.direction == LightDirection::MeanAndSpread
     }
 
     /// With a range, how close a lamp must be to light every cell it would
@@ -118,8 +131,7 @@ impl Default for Settings {
             blur: true,
             near_field: true,
             range: None,
-            directional: false,
-            spread: false,
+            direction: LightDirection::None,
             aimed: false,
         }
     }
@@ -331,8 +343,7 @@ mod tests {
         blur: false,
         near_field: false,
         range: None,
-        directional: false,
-        spread: false,
+        direction: LightDirection::None,
         aimed: false,
     };
     const UNBLURRED_NEAR: Settings = Settings {

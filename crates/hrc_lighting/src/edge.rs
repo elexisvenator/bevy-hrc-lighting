@@ -45,6 +45,15 @@ impl EdgeRing {
         }
     }
 
+    /// The same light in a frame whose `y` points the other way, where
+    /// angles turn the other way too.
+    pub fn mirrored(&self) -> Self {
+        let n = self.bins.len();
+        Self {
+            bins: (0..n).map(|i| self.bins[(n - i) % n]).collect(),
+        }
+    }
+
     /// The bins, bin `i` centred on angle `i · 2π / n`.
     pub fn bins(&self) -> &[Vec3] {
         &self.bins
@@ -129,6 +138,20 @@ mod tests {
         let ring = EdgeRing::uniform(Vec3::splat(2.0));
         for k in 0..10 {
             assert_eq!(ring.radiance(k as f32 * 0.9 - 3.0), Vec3::splat(2.0));
+        }
+    }
+
+    #[test]
+    fn mirrored_turns_the_other_way() {
+        for n in [0, 1, 2, 5, 8] {
+            let ring = EdgeRing::from_fn(n, |a| Vec3::new(a, a.sin(), 1.0));
+            let mirrored = ring.mirrored();
+            for k in 0..20 {
+                let angle = k as f32 * 0.37 - 3.0;
+                let off = ring.radiance(angle) - mirrored.radiance(-angle);
+                assert!(off.abs().max_element() < 1e-4, "{n} bins at {angle}: {off}");
+            }
+            assert_eq!(mirrored.mirrored(), ring);
         }
     }
 

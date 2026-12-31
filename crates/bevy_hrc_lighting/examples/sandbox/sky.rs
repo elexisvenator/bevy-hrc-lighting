@@ -1,7 +1,7 @@
 //! Light from outside the grid: the edge ring and the sun pass.
 
 use bevy::prelude::*;
-use hrc_lighting::{EdgeRing, Sun};
+use bevy_hrc_lighting::{EdgeRing, LightSun};
 
 use crate::UNITS_PER_METRE;
 use crate::settings::Settings;
@@ -54,15 +54,14 @@ const SUN_BRIGHTNESS: f32 = 3.0 * std::f32::consts::TAU;
 /// The floor's bounce: emission per metre crossed per unit of the sun's
 /// fluence, turned into per cell for each cell size.
 const BOUNCE_PER_METRE: f32 = 0.015;
-/// Towards the sun at the start: the left of the screen, 20° above it
-/// (angles turn clockwise on screen; see the plugin's docs).
-pub const START_SUN_ANGLE: f32 = std::f32::consts::PI + 0.35;
+/// Towards the sun at the start: the left of the screen, 20° above it.
+pub const START_SUN_ANGLE: f32 = std::f32::consts::PI - 0.35;
 
 /// The sun a grid of `cell_size` world units gets (1 for a follow's, whose
 /// bounce is per world unit): none unless the sky has one.
-pub fn grid_sun(settings: &Settings, cell_size: f32) -> Option<Sun> {
-    settings.sky.sun().then(|| Sun {
-        angle: settings.sun_angle,
+pub fn grid_sun(settings: &Settings, cell_size: f32) -> Option<LightSun> {
+    settings.sky.sun().then(|| LightSun {
+        towards: Dir2::from_angle(settings.sun_angle),
         light: SUN_LIGHT * SUN_BRIGHTNESS,
         bounce: if settings.sun_bounce {
             BOUNCE_PER_METRE * cell_size / UNITS_PER_METRE

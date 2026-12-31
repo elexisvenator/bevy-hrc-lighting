@@ -8,14 +8,15 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::render_resource::{Extent3d, TextureFormat};
+use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::DebandDither;
 
-use super::surfaces::{drawn_image, match_scale};
+use super::surfaces::{drawn_image, fit_image, match_scale};
 use super::{LightView, RadianceCascades2d};
 
 pub(super) fn build(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<LightMaskImage>::default())
+        .add_observer(remove_mask_camera)
         .add_systems(
             PostUpdate,
             (add_mask_cameras, fit_masks)
@@ -33,7 +34,8 @@ pub(super) fn build(app: &mut App) {
 /// The plugin gives the camera a child camera that renders `layers` from
 /// the same view, cleared to black, into a [`LightMaskImage`] the size of
 /// the camera's viewport, just before the camera itself renders. Draw only
-/// the mask on `layers`, and keep the camera's own layers off it.
+/// the mask on `layers`, and keep the camera's own layers off it. Without
+/// the component the whole view is lit again.
 #[derive(Component, Clone, Debug)]
 pub struct LightMask {
     pub layers: RenderLayers,
@@ -80,6 +82,23 @@ fn add_mask_cameras(
     }
 }
 
+/// Takes the image, and the camera that renders it, off a camera that no
+/// longer has a [`LightMask`]. (A despawned one takes its children along.)
+fn remove_mask_camera(
+    removed: On<Remove<LightMask>>,
+    mut commands: Commands,
+    cameras: Query<&Children>,
+    masks: Query<(), With<LightMaskCamera>>,
+) {
+    let entity = removed.entity;
+    for child in cameras.get(entity).into_iter().flatten().copied() {
+        if masks.contains(child) {
+            commands.entity(child).try_despawn();
+        }
+    }
+    commands.entity(entity).try_remove::<LightMaskImage>();
+}
+
 /// Keeps each mask's image the size of its camera's viewport, and its
 /// camera's scale, projection, layers and order in step with the lit camera's. The
 /// camera rests while its view isn't shown lit.
@@ -108,16 +127,7 @@ fn fit_masks(
 ) {
     for (camera, projection, mask, LightMaskImage(image), children, lit) in &cameras {
         let used = camera.is_active && lit.is_some_and(|lit| lit.view == LightView::Lit);
-        if let Some(size) = camera.physical_viewport_size()
-            && images.get(image).is_some_and(|i| i.size() != size)
-            && let Some(mut image) = images.get_mut(image)
-        {
-            image.resize(Extent3d {
-                width: size.x,
-                height: size.y,
-                depth_or_array_layers: 1,
-            });
-        }
+        fit_image(&mut images, image, camera);
         for &child in children {
             let Ok((mut mask_camera, mut target, mut mask_projection, mut layers)) =
                 masks.get_mut(child)
@@ -138,5 +148,79 @@ fn fit_masks(
                 *layers = mask.layers.clone();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::surfaces::tests::{app, camera, resize};
+    use super::*;
+
+    fn mask(layer: usize) -> LightMask {
+        LightMask {
+            layers: RenderLayers::layer(layer),
+        }
+    }
+
+    /// The layers that each mask camera draws.
+    fn drawn(app: &mut App) -> Vec<RenderLayers> {
+        let mut masks = app
+            .world_mut()
+            .query_filtered::<&RenderLayers, With<LightMaskCamera>>();
+        masks.iter(app.world()).cloned().collect()
+    }
+
+    fn image_size(app: &App, camera: Entity) -> UVec2 {
+        let LightMaskImage(image) = app.world().get(camera).expect("no image");
+        app.world()
+            .resource::<Assets<Image>>()
+            .get(image)
+            .unwrap()
+            .size()
+    }
+
+    /// A minimised window has a zero viewport. wgpu refuses a texture of
+    /// that size, and Bevy quits.
+    #[test]
+    fn masks_keep_their_size_while_minimised() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::new(40, 30));
+        app.world_mut().entity_mut(camera).insert(mask(1));
+        app.update();
+        assert_eq!(image_size(&app, camera), UVec2::new(40, 30));
+        for minimised in [UVec2::ZERO, UVec2::new(40, 0)] {
+            resize(&mut app, camera, minimised);
+            assert_eq!(image_size(&app, camera), UVec2::new(40, 30));
+        }
+        resize(&mut app, camera, UVec2::new(50, 30));
+        assert_eq!(image_size(&app, camera), UVec2::new(50, 30));
+    }
+
+    #[test]
+    fn masks_come_and_go_with_their_component() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(40));
+        app.world_mut().entity_mut(camera).insert(mask(1));
+        app.update();
+        app.world_mut().entity_mut(camera).insert(mask(2));
+        app.update();
+        assert_eq!(drawn(&mut app), [RenderLayers::layer(2)]);
+        app.world_mut().entity_mut(camera).remove::<LightMask>();
+        app.update();
+        assert_eq!(drawn(&mut app), []);
+        assert!(!app.world().entity(camera).contains::<LightMaskImage>());
+        // Taken off and put back in one frame.
+        app.world_mut().entity_mut(camera).insert(mask(1));
+        app.update();
+        let mut commands = app.world_mut().commands();
+        commands
+            .entity(camera)
+            .remove::<LightMask>()
+            .insert(mask(3));
+        app.update();
+        assert_eq!(drawn(&mut app), [RenderLayers::layer(3)]);
+        assert_eq!(image_size(&app, camera), UVec2::splat(40));
+        app.world_mut().despawn(camera);
+        assert_eq!(drawn(&mut app), []);
     }
 }

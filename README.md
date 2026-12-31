@@ -47,7 +47,8 @@ The idea and the algorithm are theirs. This project has no connection with them,
 
 **In Bevy**
 - Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
-- Give a shape an `Aim` and it shines one way, turning with its entity: any number of screens, spotlights and torches (with `Settings::aimed`)
+- Discs, lines, rectangles and polygons, at any angle, one to an entity or a whole tilemap on one (`LightShapes`)
+- Give a shape an `Aim` and it shines one way, as wide and soft as you say, turning with its entity: any number of screens, spotlights and torches (with `Settings::aimed`)
 - Images as light sources and blockers, for simulated smoke or painted maps (`LightLayer`)
 - Grids that follow the camera and change resolution as it zooms (`LightFollow`)
 - Masks for what's lit and what's left as drawn (`LightMask`)
@@ -108,12 +109,13 @@ fn setup(mut commands: Commands) {
 }
 ```
 
-For bounce light, set `grid.settings.directional = true` and `grid.bounce = Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`.
+For bounce light, set `grid.settings.direction = LightDirection::Mean` and `grid.bounce = Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`. If something does nothing for want of another setting, a warning in the log says which.
 
 Then look at the examples:
 
 ```
 cargo run -p bevy_hrc_lighting --example minimal
+cargo run -p bevy_hrc_lighting --example tilemap
 cargo run -p bevy_hrc_lighting --example sandbox
 cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi
 ```

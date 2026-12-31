@@ -4,6 +4,7 @@
 
 use bevy::core_pipeline::Core2dSystems;
 use bevy::core_pipeline::schedule::{Core2d, camera_driver};
+use bevy::math::Affine2;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
@@ -21,21 +22,20 @@ use hrc_lighting::gpu::wgpu::{
 };
 
 use super::{
-    Background, LightGrid, LightLayer, LightLayerSurface, LightLobes, LightMaskImage, LightShape,
-    LightSurfaceImages, LightView, RadianceCascades2d, Upscale,
+    Background, LightGrid, LightLayer, LightLayerSurface, LightMaskImage, LightShape, LightShapes,
+    LightSun, LightSurfaceImages, LightView, RadianceCascades2d, Upscale,
 };
 use hrc_lighting::gpu::textures::output_texture;
 use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, shaders};
 use hrc_lighting::reference::hrc::{Quadrant, Settings};
 use hrc_lighting::scene::{SIDE_STEP, valid_side};
-use hrc_lighting::shapes::{GridShape, Outline, Placement, Shape};
-use hrc_lighting::{Aim, Bounce, EdgeRing, Lobe, Sun};
+use hrc_lighting::shapes::{GridShape, Placement, Shape};
+use hrc_lighting::{Bounce, EdgeRing, Lobes, Sun};
 
 pub(super) fn build(render_app: &mut SubApp) {
     render_app
         .init_resource::<ExtractedGrids>()
         .init_resource::<ExtractedShapes>()
-        .init_resource::<ExtractedLobes>()
         .init_resource::<ExtractedLayers>()
         .init_resource::<ImageChanges>()
         .init_resource::<GridEngines>()
@@ -45,7 +45,6 @@ pub(super) fn build(render_app: &mut SubApp) {
             (
                 extract_grids,
                 extract_shapes,
-                extract_lobes,
                 extract_layers,
                 extract_changes,
             ),
@@ -73,6 +72,7 @@ struct ExtractedGrid {
     /// The glow image and its world rectangle.
     glow: Option<(AssetId<Image>, Vec2, Vec2)>,
     settings: Settings,
+    /// In the grid's frame, `+y` down, as is the sun.
     edge: EdgeRing,
     sun: Option<Sun>,
     bounce: Option<Bounce>,
@@ -104,8 +104,8 @@ fn extract_grids(
                 background: grid.background,
                 glow: grid.glow.as_ref().map(|g| (g.image.id(), g.min, g.max)),
                 settings: grid.settings,
-                edge: grid.edge.clone(),
-                sun: grid.sun,
+                edge: grid.edge.mirrored(),
+                sun: grid.sun.map(LightSun::in_grid),
                 bounce: grid.bounce,
                 only_seen: grid.only_seen,
                 only_quadrant: grid.only_quadrant,
@@ -120,57 +120,32 @@ struct ExtractedShapes(Vec<Shape>);
 
 fn extract_shapes(
     mut extracted: ResMut<ExtractedShapes>,
-    shapes: Extract<Query<(&LightShape, &GlobalTransform, &InheritedVisibility)>>,
+    shapes: Extract<
+        Query<
+            (
+                Option<&LightShape>,
+                Option<&LightShapes>,
+                &GlobalTransform,
+                &InheritedVisibility,
+            ),
+            Or<(With<LightShape>, With<LightShapes>)>,
+        >,
+    >,
 ) {
     extracted.0.clear();
-    extracted.0.extend(
-        shapes
-            .iter()
-            .filter(|(_, _, visible)| visible.get())
-            .map(|(LightShape(shape), transform, _)| in_world(shape, transform)),
-    );
-}
-
-#[derive(Resource, Default)]
-struct ExtractedLobes(Vec<Lobe>);
-
-fn extract_lobes(mut extracted: ResMut<ExtractedLobes>, lobes: Extract<Res<LightLobes>>) {
-    if extracted.0 != lobes.0 {
-        if lobes.0.len() > Lobe::MOST {
-            warn_once!("LightLobes has room for {} lobes", Lobe::MOST);
+    for (one, several, transform, visible) in &shapes {
+        if visible.get() {
+            let affine = transform.affine();
+            let into_world = Affine2::from_cols(
+                affine.matrix3.x_axis.truncate(),
+                affine.matrix3.y_axis.truncate(),
+                affine.translation.truncate(),
+            );
+            let one = one.map(|shape| &shape.0);
+            let several = several.map_or(&[][..], |shapes| &shapes.0);
+            let all = one.into_iter().chain(several);
+            extracted.0.extend(all.map(|s| s.transformed(into_world)));
         }
-        extracted.0.clone_from(&lobes.0);
-        extracted.0.truncate(Lobe::MOST);
-    }
-}
-
-/// A shape in its entity's frame moved into the world.
-fn in_world(shape: &Shape, transform: &GlobalTransform) -> Shape {
-    let affine = transform.affine();
-    let point = |p: Vec2| affine.transform_point3(p.extend(0.0)).truncate();
-    let outline = match shape.outline {
-        Outline::Capsule { a, b, radius } => {
-            let scale = affine.matrix3.x_axis.truncate().length()
-                + affine.matrix3.y_axis.truncate().length();
-            Outline::Capsule {
-                a: point(a),
-                b: point(b),
-                radius: radius * scale / 2.0,
-            }
-        }
-        Outline::Triangle(points) => Outline::Triangle(points.map(point)),
-    };
-    let aim = shape.aim.map(|aim| Aim {
-        angle: affine
-            .transform_vector3(Vec2::from_angle(aim.angle).extend(0.0))
-            .truncate()
-            .to_angle(),
-        ..aim
-    });
-    Shape {
-        outline,
-        aim,
-        ..*shape
     }
 }
 
@@ -245,6 +220,8 @@ struct LitFrom {
     placement: Placement,
     background: Background,
     shapes: Vec<GridShape>,
+    /// How those of them that shine one way spread.
+    lobes: Lobes,
     /// Each layer's images and when they last changed, and its rectangle.
     layers: Vec<([Option<(AssetId<Image>, u64)>; 3], Vec2, Vec2)>,
     sun: Option<Sun>,
@@ -277,7 +254,7 @@ struct GridGpu {
     settings: Settings,
     edge: EdgeRing,
     /// The lobes the engine has, with [`Settings::aimed`].
-    lobes: Vec<Lobe>,
+    lobes: Lobes,
     output: wgpu::TextureView,
     /// Whether `output` holds light yet.
     lit: bool,
@@ -332,7 +309,6 @@ impl GridEngines {
 /// changes.
 fn prepare_engines(
     grids: Res<ExtractedGrids>,
-    lobes: Res<ExtractedLobes>,
     mut engines: ResMut<GridEngines>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -388,7 +364,7 @@ fn prepare_engines(
                     size: grid.size,
                     settings: grid.settings,
                     edge: grid.edge.clone(),
-                    lobes: Vec::new(),
+                    lobes: Lobes::default(),
                     output,
                     lit: false,
                     lit_at: None,
@@ -401,11 +377,6 @@ fn prepare_engines(
         if gpu.edge != grid.edge {
             gpu.engine.set_edge(&queue, &grid.edge);
             gpu.edge = grid.edge.clone();
-            gpu.lit_from = None;
-        }
-        if grid.settings.aimed && gpu.lobes != lobes.0 {
-            gpu.engine.set_lobes(&queue, &lobes.0);
-            gpu.lobes.clone_from(&lobes.0);
             gpu.lit_from = None;
         }
         if gpu.engine.sun() != grid.sun {
@@ -523,19 +494,17 @@ fn run_engines(
         };
         let placement = grid.placement();
         let size = grid.size.as_ivec2();
+        let mut lobes = Lobes::default();
         let in_grid: Vec<_> = shapes
             .0
             .iter()
-            .map(|shape| shape.in_grid(&placement))
-            .filter(|shape| {
-                let (min, max) = shape.cells();
-                max.cmpge(IVec2::ZERO).all() && min.cmplt(size).all()
-            })
+            .filter_map(|shape| shape.on_grid(&placement, grid.size, &mut lobes))
             .collect();
         let mut from = LitFrom {
             placement,
             background: grid.background,
             shapes: in_grid,
+            lobes,
             layers: Vec::new(),
             sun: grid.sun,
             bounce: grid.bounce,
@@ -588,8 +557,9 @@ fn run_engines(
         // light by quadrant, and in place, to the cell, when the grid moves.
         let everything = (IVec2::ZERO, size);
         let turns = grid.bounce.is_some();
-        let some =
-            grid.only_seen && grid.only_quadrant.is_none() && (!turns || grid.settings.directional);
+        let some = grid.only_seen
+            && grid.only_quadrant.is_none()
+            && (!turns || grid.settings.directional());
         let seen = some.then(|| seen_cells(shown, placement, size));
         let moved = gpu.lit_at.and_then(|then| moved(then, placement));
         let view = seen.filter(|_| !turns || moved.is_some());
@@ -608,6 +578,10 @@ fn run_engines(
         };
         if frames > settles {
             continue;
+        }
+        if grid.settings.aimed && gpu.lobes != from.lobes {
+            gpu.engine.set_lobes(&queue, from.lobes.as_slice());
+            gpu.lobes.clone_from(&from.lobes);
         }
         gpu.engine.set_view(&queue, view, rest);
         gpu.lit_cells = cells;
@@ -926,7 +900,7 @@ fn composite(
     let from_heights: Vec<Option<FromHeights>> = passes
         .iter()
         .map(|&((grid, gpu), _)| {
-            let casts = casts && gpu.settings.directional;
+            let casts = casts && gpu.settings.directional();
             let mut texture = |across, format| {
                 let size = extracted.viewport.zw();
                 textures.get(&device, texture_across(size, across, format))
@@ -972,7 +946,7 @@ fn composite(
                     mask.is_some(),
                     weight,
                     Surfaces {
-                        shares: gpu.settings.directional,
+                        shares: gpu.settings.directional(),
                         spreads: gpu.settings.spreads(),
                         maps: maps.map(|map| map.is_some()),
                         occluded: occlusion.is_some(),

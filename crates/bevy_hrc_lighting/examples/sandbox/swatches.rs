@@ -15,7 +15,7 @@ use hrc_lighting::shapes::Shape;
 
 use crate::canvas::canvas_to_world;
 use crate::kinds::{CANVAS_CELL, per_unit};
-use crate::lamps::{HEADLIGHT_LOBE, Moves, TORCH_LOBE};
+use crate::lamps::{HEADLIGHT_BEAM, Moves, TORCH_BEAM};
 use crate::settings::Settings;
 
 pub const NORMALS_LAYER: usize = 2;
@@ -148,8 +148,8 @@ pub struct Carried {
     /// Its radiance, RGB, and its radius in world units.
     pub radiance: Vec3,
     pub radius: f32,
-    /// Which of the lobes it shines as, if not all round.
-    pub lobe: Option<u8>,
+    /// Its beam, if it doesn't shine all round.
+    pub beam: Option<Aim>,
 }
 
 /// A torch in the right hand, and a glimmer behind it, clear of its light, that
@@ -160,14 +160,14 @@ pub const TORCH: &[Carried] = &[
         turn: 0.0,
         radiance: Vec3::new(38.0, 42.0, 50.0),
         radius: 2.0,
-        lobe: Some(TORCH_LOBE),
+        beam: Some(TORCH_BEAM),
     },
     Carried {
         at: Vec2::new(-2.0, -4.0),
         turn: 0.0,
         radiance: Vec3::new(1.5, 1.6, 2.0),
         radius: 2.0,
-        lobe: None,
+        beam: None,
     },
 ];
 
@@ -177,7 +177,7 @@ const fn headlight(across: f32, turn: f32) -> Carried {
         turn,
         radiance: Vec3::new(50.0, 45.0, 35.0),
         radius: 3.5,
-        lobe: Some(HEADLIGHT_LOBE),
+        beam: Some(HEADLIGHT_BEAM),
     }
 }
 
@@ -320,8 +320,8 @@ pub fn spawn_swatches(
                     .with_rotation(Quat::from_rotation_z(light.turn));
                 let lamp = per_unit(Material::lamp(light.radiance));
                 let mut shape = Shape::disc(Vec2::ZERO, light.radius, lamp);
-                if let Some(lobe) = light.lobe {
-                    shape = shape.aimed(Aim { lobe, angle: 0.0 });
+                if let Some(beam) = light.beam {
+                    shape = shape.aimed(beam);
                 }
                 carried.spawn((LightShape(shape), at, Moves));
             }

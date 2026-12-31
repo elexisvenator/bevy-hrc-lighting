@@ -23,11 +23,11 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use bevy_hrc_lighting::{
-    LightGrid, LightLayer, LightMask, LightSurfaces, LightingPlugin, LitSprite, RadianceCascades2d,
-    Shading, scene_images,
+    LightDirection, LightGrid, LightLayer, LightMask, LightSun, LightSurfaces, LightingPlugin,
+    LitSprite, RadianceCascades2d, Shading, scene_images,
 };
 use hrc_lighting::gpu::Headless;
-use hrc_lighting::{Bounce, EdgeRing, Material, Scene, Sun};
+use hrc_lighting::{Bounce, EdgeRing, Material, Scene};
 
 const SIZE: u32 = 64;
 const NORMALS: usize = 1;
@@ -100,7 +100,7 @@ fn render_with(
     let (emission, absorption) = scene_images(&scene, &mut images);
     let mut grid = LightGrid::new(scene.size(), 1.0);
     grid.edge = edge;
-    grid.settings.directional = true;
+    grid.settings.direction = LightDirection::Mean;
     world.spawn(LightLayer {
         emission,
         absorption,
@@ -820,7 +820,7 @@ fn walls_have_no_bright_rim() {
         let grid = camera.world_scope(|world| {
             let mut grid = LightGrid::new(UVec2::splat(SIZE / 4), 4.0);
             grid.edge = EdgeRing::uniform(Vec3::splat(0.5));
-            grid.settings.directional = true;
+            grid.settings.direction = LightDirection::Mean;
             world.spawn(grid).id()
         });
         camera.get_mut::<RadianceCascades2d>().unwrap().grid = grid;
@@ -842,7 +842,7 @@ fn cells_of(camera: &mut EntityWorldMut, cell: u32) {
     let grid = camera.world_scope(|world| {
         let mut grid = LightGrid::new(UVec2::splat(SIZE / cell), cell as f32);
         grid.edge = EdgeRing::uniform(Vec3::splat(0.5));
-        grid.settings.directional = true;
+        grid.settings.direction = LightDirection::Mean;
         world.spawn(grid).id()
     });
     camera.get_mut::<RadianceCascades2d>().unwrap().grid = grid;
@@ -910,7 +910,7 @@ fn crossfades_keep_occlusion() {
         let other = camera.world_scope(|world| {
             let mut grid = LightGrid::new(UVec2::splat(SIZE), 1.0);
             grid.edge = EdgeRing::uniform(Vec3::splat(0.5));
-            grid.settings.directional = true;
+            grid.settings.direction = LightDirection::Mean;
             world.spawn(grid).id()
         });
         camera.get_mut::<RadianceCascades2d>().unwrap().crossfade = Some((other, 0.5));
@@ -949,7 +949,7 @@ fn thing(xs: std::ops::Range<u32>, ys: std::ops::Range<u32>, height: f32) -> imp
 /// pixels at most, and the sun's twice that.
 fn left_by_shadows(
     scene: &Scene,
-    sun: Option<Sun>,
+    sun: Option<LightSun>,
     spawn: impl Fn(&mut World),
     set_up: impl Fn(&mut EntityWorldMut),
 ) -> Option<Vec<Vec<f32>>> {
@@ -1100,7 +1100,7 @@ fn shadows_fall_the_same_whatever_the_colour() {
     }
 }
 
-/// With `Settings::spread`, a long lamp's shadows are softer than a small
+/// With `LightDirection::MeanAndSpread`, a long lamp's shadows are softer than a small
 /// one's as far away, whatever `shadow_softness` says; without, they're alike.
 #[test]
 fn shadows_are_as_soft_as_lamps_are_wide() {
@@ -1111,7 +1111,10 @@ fn shadows_are_as_soft_as_lamps_are_wide() {
         scene.fill_rect(min, max, Material::lamp(Vec3::splat(8.0)));
         let block = |world: &mut World| {
             let mut grids = world.query::<&mut LightGrid>();
-            grids.single_mut(world).unwrap().settings.spread = spread;
+            if spread {
+                let settings = &mut grids.single_mut(world).unwrap().settings;
+                settings.direction = LightDirection::MeanAndSpread;
+            }
             world.spawn(thing(26..30, 22..42, 1.0));
         };
         let left = left_by_shadows(&scene, None, block, |_| {})?;
@@ -1144,11 +1147,7 @@ fn the_sun_casts_crisp_shadows() {
         }
     }
     // From the right.
-    let sun = Some(Sun {
-        angle: 0.0,
-        light: Vec3::splat(4.0),
-        bounce: 0.0,
-    });
+    let sun = Some(LightSun::new(Dir2::X, Vec3::splat(4.0)));
     let block = |world: &mut World| {
         world.spawn(thing(40..44, 20..44, 0.5));
     };
@@ -1185,13 +1184,11 @@ fn small_things_cast_whole_shadows() {
         }
     }
     // Each in the corner towards the sun, and just off a tile's edge.
-    for (angle, x, y) in [(0.6, 49, 47), (2.3, 15, 47), (-2.5, 17, 15), (-0.8, 47, 15)] {
-        let toward = Vec2::from_angle(angle);
-        let sun = Some(Sun {
-            angle,
-            light: Vec3::splat(4.0),
-            bounce: 0.0,
-        });
+    for (angle, x, y) in [(-0.6, 49, 47), (-2.3, 15, 47), (2.5, 17, 15), (0.8, 47, 15)] {
+        let sun = Dir2::from_angle(angle);
+        // In pixels, whose rows count down.
+        let toward = Vec2::new(sun.x, -sun.y);
+        let sun = Some(LightSun::new(sun, Vec3::splat(4.0)));
         let block = |world: &mut World| {
             world.spawn(thing(x..x + 3, y..y + 3, 1.0));
         };
@@ -1223,7 +1220,7 @@ fn small_things_cast_whole_shadows() {
 /// darker.
 #[test]
 fn lit_sprites_turn_their_normals() {
-    let from_above = || EdgeRing::from_fn(64, |a| Vec3::splat(0.5 * (-a.sin()).max(0.0)));
+    let from_above = || EdgeRing::from_fn(64, |a| Vec3::splat(0.5 * a.sin().max(0.0)));
     let lit = |turn: f32| {
         move |world: &mut World| {
             let mut images = world.resource_mut::<Assets<Image>>();

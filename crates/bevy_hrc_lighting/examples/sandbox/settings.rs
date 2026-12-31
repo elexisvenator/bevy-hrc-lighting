@@ -36,7 +36,7 @@ pub struct Settings {
     /// Whether smoke glows in the light crossing it, with `gi`.
     pub fog: bool,
     pub sky: Sky,
-    /// Towards the sun, in the grid's frame (clockwise on screen).
+    /// Towards the sun, in radians anticlockwise from the right of the screen.
     pub sun_angle: f32,
     /// Whether sunlit floors light their rooms.
     pub sun_bounce: bool,
@@ -50,7 +50,7 @@ pub struct Settings {
     pub lean: bool,
     /// What people and furniture cast, with `shading`.
     pub shadows: Shadows,
-    /// Keep how far light spreads (`hrc::Settings::spread`).
+    /// Keep how far light spreads (`LightDirection::MeanAndSpread`).
     pub spread: bool,
     /// Torches, headlights and screens shine one way
     /// (`hrc::Settings::aimed`), all round otherwise.
@@ -380,7 +380,7 @@ pub const SECTIONS: &[Section] = &[
             },
             Setting {
                 name: "Sun direction",
-                about: "Where the sun is, in degrees clockwise from the right of the \
+                about: "Where the sun is, in degrees anticlockwise from the right of the \
                         screen. It needs a sun in Light outside.",
                 keys: Keys::LessMore(KeyCode::KeyJ, KeyCode::KeyK, "J K"),
                 control: Control::Slider {

@@ -15,8 +15,8 @@
 //! (`examples/scenes`) other than the occluder, such as `stress`; oblong
 //! grids crop it from the square one. `--directional` keeps each
 //! quadrant's light apart and writes the direction texture
-//! (`Settings::directional`), and `--spread` how far it spreads too
-//! (`Settings::spread`). `--aimed` keeps light that shines one way
+//! (`LightDirection::Mean`), and `--spread` how far it spreads too
+//! (`LightDirection::MeanAndSpread`). `--aimed` keeps light that shines one way
 //! (`Settings::aimed`): the scene `torches` has some, and with others it
 //! times what the setting costs where nothing is aimed.
 //! `--bounce` adds the bounce pass (`Bounce`).
@@ -54,14 +54,14 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use glam::UVec2;
-use hrc_lighting::Sun;
 use hrc_lighting::gpu::textures::{SceneTextures, output_texture};
 use hrc_lighting::gpu::wgpu::{
     self, BufferDescriptor, BufferUsages, Features, PollType, QuerySetDescriptor, QueryType,
 };
 use hrc_lighting::gpu::{Dispatch, Headless, HrcEngine, Pass};
-use hrc_lighting::reference::hrc::Settings;
+use hrc_lighting::reference::hrc::{LightDirection, Settings};
 use hrc_lighting::scene::SIDE_STEP;
+use hrc_lighting::{Lobes, Sun};
 
 /// Frames timed per size, after warming up.
 const FRAMES: usize = 30;
@@ -292,12 +292,13 @@ fn main() {
                 bounce: 0.01,
             });
         } else if arg == "--directional" {
-            settings.directional = true;
+            if !settings.directional() {
+                settings.direction = LightDirection::Mean;
+            }
         } else if arg == "--aimed" {
             settings.aimed = true;
         } else if arg == "--spread" {
-            settings.directional = true;
-            settings.spread = true;
+            settings.direction = LightDirection::MeanAndSpread;
         } else if arg == "--bounce" {
             bounce = Some(hrc_lighting::Bounce::default());
         } else if arg == "--view" {
@@ -624,7 +625,7 @@ fn paint_timings(gpu: &Headless, rounds: usize) {
                         )
                         .with_open(-1.0),
                     };
-                    shape.in_grid(&placement)
+                    shape.in_grid(&placement, &mut Lobes::default())
                 })
                 .collect();
             for layer in [false, true] {
@@ -751,7 +752,7 @@ fn bounce_bands(gpu: &Headless, settings: Settings, pictures: Option<&str>) {
         (v / (Vec3::ONE + v)).powf(1.0 / 2.2) * 255.0
     };
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..settings
     };
     let placement = Placement::centred(Vec2::ZERO, SIZE, 1.0);
@@ -761,7 +762,7 @@ fn bounce_bands(gpu: &Headless, settings: Settings, pictures: Option<&str>) {
     ] {
         let shapes: Vec<_> = building(SIZE, room, lamp)
             .into_iter()
-            .map(|s| s.in_grid(&placement))
+            .map(|s| s.in_grid(&placement, &mut Lobes::default()))
             .collect();
         let mut painter = Painter::new(&gpu.device, SIZE);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -905,7 +906,7 @@ fn turn_lag(gpu: &Headless, settings: Settings) {
     const STEP: usize = 12;
 
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..settings
     };
     let min = (SIZE.as_ivec2() - VIEW) / 2;
@@ -949,7 +950,10 @@ fn turn_lag(gpu: &Headless, settings: Settings) {
                         let glow = Material::lamp(Vec3::new(10.0, 3.0, 2.0));
                         shapes.push(Shape::disc(at + Vec2::Y * moved, size, glow));
                     }
-                    let shapes: Vec<_> = shapes.iter().map(|s| s.in_grid(&placement)).collect();
+                    let shapes: Vec<_> = shapes
+                        .iter()
+                        .map(|s| s.in_grid(&placement, &mut Lobes::default()))
+                        .collect();
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
                     painter.paint(
                         &gpu.device,
@@ -1047,7 +1051,7 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
     use glam::{IVec2, Vec2, Vec3};
     use hrc_lighting::gpu::{Background, Outputs, Painter};
     use hrc_lighting::shapes::{Placement, Shape};
-    use hrc_lighting::{Aim, EdgeRing, Lobe, Material};
+    use hrc_lighting::{Aim, EdgeRing, Material};
 
     /// World units across the grid, whatever its cells.
     const WORLD: f32 = 2048.0;
@@ -1100,19 +1104,13 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
         let size = UVec2::splat((WORLD / cell) as u32);
         let placement = Placement::centred(Vec2::ZERO, size, cell);
         let settings = Settings {
-            directional: true,
+            direction: LightDirection::Mean,
             aimed: settings.aimed || torch,
             ..settings
         };
         let mut engine = HrcEngine::new(&gpu.device, size, settings, gpu.storage);
         engine.set_edge(&gpu.queue, &EdgeRing::dark());
-        engine.set_lobes(
-            &gpu.queue,
-            &[Lobe {
-                half_angle: 0.4,
-                softness: 0.6,
-            }],
-        );
+        engine.set_lobes(&gpu.queue, &[Aim::default().lobe()]);
         engine.set_bounce(&gpu.queue, bounce);
         let mut painter = Painter::new(&gpu.device, size);
         painter.set_aimed(&gpu.device, settings.aimed);
@@ -1128,7 +1126,9 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
         let walls = (0..4).map(|i| {
             Shape::line(corners[i], corners[(i + 1) % 4], 16.0, wall).with_albedo(Vec3::splat(0.5))
         });
-        let walls: Vec<_> = walls.map(|s| s.in_grid(&placement)).collect();
+        let walls: Vec<_> = walls
+            .map(|s| s.in_grid(&placement, &mut Lobes::default()))
+            .collect();
         // Points of the floor, in the world, and the cells they're in.
         let points: Vec<usize> = (-17..=17)
             .flat_map(|y| (-17..=17).map(move |x| Vec2::new(x as f32, y as f32) * 16.0 + 1.0))
@@ -1150,10 +1150,12 @@ fn lamp_shimmer(gpu: &Headless, settings: Settings, bounce: Option<hrc_lighting:
                 lamp = lamp.steady();
             }
             if torch {
-                let angle = -0.35;
-                lamp = lamp.aimed(Aim { lobe: 0, angle });
+                lamp = lamp.aimed(Aim {
+                    angle: -0.35,
+                    ..Aim::default()
+                });
             }
-            shapes.push(lamp.in_grid(&placement));
+            shapes.push(lamp.in_grid(&placement, &mut Lobes::default()));
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             painter.paint(
                 &gpu.device,

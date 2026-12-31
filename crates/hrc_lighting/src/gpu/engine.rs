@@ -99,7 +99,7 @@ const SPREAD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Fluence values per cell: one per quadrant when directional, else two
 /// halves that pairs of quadrants add into.
 fn fluence_parts(settings: Settings) -> u64 {
-    if settings.directional { 4 } else { 2 }
+    if settings.directional() { 4 } else { 2 }
 }
 
 /// Where [`HrcEngine::encode_to`] writes.
@@ -110,7 +110,7 @@ pub struct Outputs<'a> {
     /// high in walls, nothing in lamps bright next to what's round them, and
     /// negative in dimmer ones.
     pub light: &'a TextureView,
-    /// With [`Settings::directional`], each quadrant's part of the light,
+    /// With [`Settings::direction`], each quadrant's part of the light,
     /// in [`DIRECTION_FORMAT`] (see [`HrcEngine::direction_texture`]); the
     /// engine's own texture if `None`.
     pub direction: Option<&'a TextureView>,
@@ -719,7 +719,7 @@ pub struct HrcEngine {
 /// (Floors don't bounce: see `prepare.wesl`.)
 ///
 /// It reads last frame's light from the output texture (and the direction
-/// texture, with [`Settings::directional`], without which walls take half
+/// texture, with [`Settings::direction`], without which walls take half
 /// of all the light beside them as falling on them), so the output must be
 /// the same texture from frame to frame; [`Outputs::previous`] says where
 /// the grid was.
@@ -828,7 +828,7 @@ impl Pipelines {
                     Constant::StopRays => vec![("7", f64::from(u8::from(shape.cut.stop_rays)))],
                     // Always kept with the spread, so those shaders don't ask.
                     Constant::Tilts if settings.spreads() => vec![],
-                    Constant::Tilts => vec![("8", f64::from(u8::from(settings.directional)))],
+                    Constant::Tilts => vec![("8", f64::from(u8::from(settings.directional())))],
                 })
                 .collect()
         };
@@ -1133,7 +1133,11 @@ impl HrcEngine {
 
         let flags = if settings.near_field { NEAR_FIELD } else { 0 }
             | if settings.blur { BLUR } else { 0 }
-            | if settings.directional { DIRECTIONAL } else { 0 };
+            | if settings.directional() {
+                DIRECTIONAL
+            } else {
+                0
+            };
         // `cover` writes these, first below and then whenever the view changes.
         let params = || {
             device.create_buffer(&BufferDescriptor {
@@ -1279,7 +1283,7 @@ impl HrcEngine {
         let bounce_params = uniform("hrc bounce", BOUNCE_PARAMS_BYTES);
         // Only written when directional: otherwise a texel to fill the
         // binding.
-        let directions = if settings.directional {
+        let directions = if settings.directional() {
             size
         } else {
             UVec2::ONE
@@ -1360,7 +1364,7 @@ impl HrcEngine {
     /// turns can't work: when the rest wasn't lit in the frame before, when
     /// the grid has moved so far that the view wasn't, when an engine
     /// [`sharing`](Self::sharing) its buffers, which hold that light, has
-    /// run since, and without [`Settings::directional`], which keeps the
+    /// run since, and without [`Settings::direction`], which keeps the
     /// quadrants apart.
     pub fn set_view(&mut self, queue: &Queue, view: Option<(IVec2, IVec2)>, rest: Option<IVec2>) {
         self.lit_before = self.lit;
@@ -1377,7 +1381,7 @@ impl HrcEngine {
                 moved.common(grid)
             })
         });
-        let holds_rest = self.settings.directional
+        let holds_rest = self.settings.directional()
             && self.lit == grid
             && self.working.owner.load(Ordering::Relaxed) == self.id;
         // Each quadrant's light has to stay a rectangle, so the view, with
@@ -1510,7 +1514,7 @@ impl HrcEngine {
     }
 
     /// The engine's own direction texture: after a frame with
-    /// [`Settings::directional`] (and no texture of the caller's), each
+    /// [`Settings::direction`] (and no texture of the caller's), each
     /// cell's light from each quadrant, packed as [`unpack_light`] reads it:
     /// `.x` from `+x`, `.y` from `+y` (down the grid), `.z` from `−x`, `.w`
     /// from `−y`, adding up to the light.
@@ -1523,7 +1527,7 @@ impl HrcEngine {
         &self.direction_view
     }
 
-    /// After a frame with [`Settings::directional`], where in each quadrant
+    /// After a frame with [`Settings::direction`], where in each quadrant
     /// its light comes from, in the order of
     /// [`direction_texture`](Self::direction_texture): its light's luminance
     /// times the average sine of the angle it comes from, from the
@@ -1538,8 +1542,9 @@ impl HrcEngine {
         &self.tilt_view
     }
 
-    /// After a frame with [`Settings::spread`], how far each quadrant's light
-    /// spreads round where it comes from, in the order of
+    /// After a frame with
+    /// [`MeanAndSpread`](crate::reference::hrc::LightDirection::MeanAndSpread),
+    /// how far each quadrant's light spreads round where it comes from, in the order of
     /// [`direction_texture`](Self::direction_texture): the standard deviation
     /// of the sine that [`tilt_texture`](Self::tilt_texture) has the average
     /// of, over √½, the most it can be. The sun's light is left out: it hardly
@@ -1566,7 +1571,7 @@ impl HrcEngine {
     }
 
     /// The largest buffer a grid of `size` needs, in bytes, with any
-    /// settings but [`Settings::spread`] in [`Storage::F32`] and
+    /// settings but [`MeanAndSpread`](crate::reference::hrc::LightDirection::MeanAndSpread) in [`Storage::F32`] and
     /// [`Settings::aimed`], which can each need twice as much. It must fit the
     /// device's `max_buffer_size` and `max_storage_buffer_binding_size`.
     pub fn largest_buffer(size: UVec2, storage: Storage) -> u64 {
@@ -1585,7 +1590,7 @@ impl HrcEngine {
     /// ([`Settings::range`]) leaves out the levels past it. An engine
     /// [`sharing`](Self::sharing) another's needs only its direction and tilt
     /// textures more: 24 bytes a cell if directional, 28 with
-    /// [`Settings::spread`], else nothing to speak of (and the sun's, if it
+    /// [`MeanAndSpread`](crate::reference::hrc::LightDirection::MeanAndSpread), else nothing to speak of (and the sun's, if it
     /// has one).
     pub fn memory(size: UVec2, settings: Settings, storage: Storage) -> u64 {
         let shapes = Shape::all(size, settings);
@@ -1601,7 +1606,7 @@ impl HrcEngine {
         let cones: u64 = taking_turns(&cones).map(u64::from).iter().sum();
         // Directional, the engine's own direction and tilt textures: 16 and
         // 8 bytes a texel, and 4 for the spread.
-        let direction = match (settings.directional, settings.spreads()) {
+        let direction = match (settings.directional(), settings.spreads()) {
             (false, _) => 0,
             (true, false) => 24,
             (true, true) => 28,
@@ -1700,7 +1705,7 @@ impl HrcEngine {
     }
 
     /// [`encode`](Self::encode) into `outputs`: the light, and with
-    /// [`Settings::directional`] the direction too.
+    /// [`Settings::direction`] the direction too.
     pub fn encode_to(&self, encoder: &mut CommandEncoder, inputs: &Inputs, outputs: &Outputs) {
         self.encode_with(encoder, inputs, outputs, None, None);
     }
@@ -1934,7 +1939,7 @@ impl HrcEngine {
     /// 4 floats, or RGB packed into half floats): quadrants 1 and 3 add into
     /// the first, row by row, and 0 and 2
     /// into the second, column by column, so each writes runs of neighbouring
-    /// values. With [`Settings::directional`], four quarters instead, one per
+    /// values. With [`Settings::direction`], four quarters instead, one per
     /// quadrant, each laid out as its half would be.
     /// [`fluence_values`](Self::fluence_values) adds them up.
     pub fn fluence_buffer(&self) -> &Buffer {
@@ -1977,7 +1982,7 @@ impl HrcEngine {
             .map(|i| {
                 let (cell, channel) = (i / 4, i % 4);
                 let (x, y) = (cell % width, cell / width);
-                if self.settings.directional {
+                if self.settings.directional() {
                     (0..4).map(|q| part(q, x, y, channel)).sum()
                 } else {
                     // Row by row in the first half, column by column in the
@@ -2037,7 +2042,7 @@ impl HrcEngine {
         let last = outputs.filter(|_| self.bounce.is_some());
         let previous = last.and_then(|outputs| outputs.previous);
         let mut flags = 0;
-        if self.settings.directional {
+        if self.settings.directional() {
             flags |= 1;
         }
         if previous.is_some() {

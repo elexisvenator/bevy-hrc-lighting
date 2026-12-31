@@ -15,9 +15,9 @@ use hrc_lighting::gpu::textures::{SceneTextures, fluence_from_rgba, output_textu
 use hrc_lighting::gpu::{Headless, HrcEngine, Storage};
 use hrc_lighting::reference::hrc::cones::Cones;
 use hrc_lighting::reference::hrc::rays::{ray_angle, ray_levels};
-use hrc_lighting::reference::hrc::{self, Quadrant, QuadrantView, Settings};
+use hrc_lighting::reference::hrc::{self, LightDirection, Quadrant, QuadrantView, Settings};
 use hrc_lighting::reference::sun;
-use hrc_lighting::{EdgeRing, Fluence, Lobe, Material, Scene, Sun, Tag};
+use hrc_lighting::{EdgeRing, Fluence, Lobe, Lobes, Material, Scene, Sun, Tag};
 
 const SIZE: u32 = 64;
 
@@ -368,11 +368,14 @@ fn whole_engine_matches_cpu() {
 #[test]
 fn a_view_is_lit_the_same() {
     let Some(gpu) = gpu() else { return };
-    let settings = [(None, true), (Some(12), false), (Some(40), true)];
-    let settings = settings.map(|(range, directional)| Settings {
+    let settings = [
+        (None, LightDirection::Mean),
+        (Some(12), LightDirection::None),
+        (Some(40), LightDirection::MeanAndSpread),
+    ];
+    let settings = settings.map(|(range, direction)| Settings {
         range,
-        directional,
-        spread: range.is_some(),
+        direction,
         ..Settings::default()
     });
     let mut views = 0;
@@ -394,7 +397,7 @@ fn a_view_is_lit_the_same() {
                 gpu.queue.submit([encoder.finish()]);
             };
             let read = |engine: &HrcEngine| {
-                let parts = s.directional.then(|| {
+                let parts = s.directional().then(|| {
                     let parts = gpu.read_directions(engine.direction_texture());
                     let spreads = engine.spread_texture().map(|s| gpu.read_texture(s));
                     (parts, gpu.read_texture(engine.tilt_texture()), spreads)
@@ -533,12 +536,12 @@ fn directional_light_splits_into_quadrants() {
             }
             gpu.queue.submit([encoder.finish()]);
             let light = gpu.read_texture(&output);
-            let parts = (settings.directional && only.is_none())
+            let parts = (settings.directional() && only.is_none())
                 .then(|| gpu.read_directions(engine.direction_texture()));
             (light, parts)
         };
         let directional = Settings {
-            directional: true,
+            direction: LightDirection::Mean,
             ..Settings::default()
         };
         let (plain, _) = run(Settings::default(), None);
@@ -585,7 +588,7 @@ fn sunlight_comes_from_the_sun() {
     let output = output_texture(&gpu.device, scene.size(), Storage::F32);
     let view = output.create_view(&Default::default());
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..Settings::default()
     };
     for (angle, want) in [
@@ -650,7 +653,7 @@ fn tilts_point_at_a_lamp() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(256);
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..Settings::default()
     };
     for storage in [Storage::F32, gpu.storage] {
@@ -701,7 +704,7 @@ fn tilts_of_the_sky_and_sun() {
     let output = output_texture(&gpu.device, scene.size(), Storage::F32);
     let view = output.create_view(&Default::default());
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..Settings::default()
     };
     let run = |ring: EdgeRing, sun: Option<Sun>| {
@@ -733,8 +736,7 @@ fn tilts_of_the_sky_and_sun() {
 /// after a frame.
 fn spread_from(gpu: &Headless, storage: Storage, scene: &Scene) -> HrcEngine {
     let settings = Settings {
-        directional: true,
-        spread: true,
+        direction: LightDirection::MeanAndSpread,
         ..Settings::default()
     };
     let engine = HrcEngine::new(&gpu.device, scene.size(), settings, storage);
@@ -840,8 +842,11 @@ fn spread_leaves_the_light_alone() {
         ];
         let lights = lights.map(|(storage, spread)| {
             let settings = Settings {
-                directional: true,
-                spread,
+                direction: if spread {
+                    LightDirection::MeanAndSpread
+                } else {
+                    LightDirection::Mean
+                },
                 ..Settings::default()
             };
             let engine = HrcEngine::new(&gpu.device, scene.size(), settings, storage);
@@ -1114,8 +1119,7 @@ const AIMED: Settings = Settings {
     blur: true,
     near_field: true,
     range: None,
-    directional: false,
-    spread: false,
+    direction: LightDirection::None,
     aimed: true,
 };
 
@@ -1164,8 +1168,7 @@ fn aimed_light_matches_cpu_with_a_range() {
 #[test]
 fn aimed_light_matches_cpu_with_spread() {
     let settings = Settings {
-        directional: true,
-        spread: true,
+        direction: LightDirection::MeanAndSpread,
         ..AIMED
     };
     aimed_light_matches_cpu(UVec2::new(128, 32), settings);
@@ -1222,8 +1225,7 @@ fn aimed_light_fits_in_half_floats_square() {
 #[test]
 fn aimed_light_fits_in_half_floats_with_spread() {
     let settings = Settings {
-        directional: true,
-        spread: true,
+        direction: LightDirection::MeanAndSpread,
         ..AIMED
     };
     aimed_light_fits_in_half_floats(UVec2::new(192, 64), settings);
@@ -1250,7 +1252,7 @@ fn engines_sharing_buffers_light_alike() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(64);
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..Settings::default()
     };
     let mut scenes = [Scene::with_size(size), Scene::with_size(size)];
@@ -1306,7 +1308,7 @@ fn turns_start_again_after_other_light() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(64);
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         ..Settings::default()
     };
     let mut scene = Scene::with_size(size);
@@ -1372,7 +1374,7 @@ fn held_light_stays_put_when_the_grid_moves() {
     // Oblong, so the quadrants keep their light in different orders.
     let size = UVec2::new(192, 128);
     let settings = Settings {
-        directional: true,
+        direction: LightDirection::Mean,
         range: Some(8),
         ..Settings::default()
     };
@@ -1528,7 +1530,8 @@ fn steady_torches_stay_on_their_side_of_walls() {
             let lamp = Material::lamp(Vec3::splat(10.0));
             let torch = Shape::disc(world(at), 1.0, lamp).steady();
             let mut painting = Painting::new(size, Material::EMPTY, 0.0);
-            painting.draw_shapes(&[torch, wall].map(|s| s.in_grid(&placement)));
+            painting
+                .draw_shapes(&[torch, wall].map(|s| s.in_grid(&placement, &mut Lobes::default())));
             let light = lit_with(&gpu, &engine, &painting.scene(), &EdgeRing::dark());
             let (mut behind, mut before) = (0.0_f32, 0.0_f32);
             for y in 0..size.y {
@@ -1559,10 +1562,6 @@ fn a_steady_torch_doesnt_shimmer() {
     const STEPS: usize = 12;
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(128);
-    let lobe = Lobe {
-        half_angle: 0.4,
-        softness: 0.6,
-    };
     let engine = HrcEngine::new(&gpu.device, size, AIMED, gpu.storage);
     let placement = Placement {
         top_left: Vec2::ZERO,
@@ -1575,16 +1574,17 @@ fn a_steady_torch_doesnt_shimmer() {
                 let at = start + Vec2::from_angle(0.6) * step as f32 * 0.25;
                 let lamp = Material::lamp(Vec3::splat(10.0));
                 let mut torch = Shape::disc(at * Vec2::new(1.0, -1.0), 1.0, lamp).aimed(Aim {
-                    lobe: 0,
                     angle: -aim,
+                    ..Aim::default()
                 });
                 if steady {
                     torch = torch.steady();
                 }
                 let mut painting = Painting::new(size, Material::EMPTY, 0.0);
-                painting.draw_shape(&torch.in_grid(&placement));
+                let mut lobes = Lobes::default();
+                painting.draw_shape(&torch.in_grid(&placement, &mut lobes));
                 let mut scene = painting.scene();
-                scene.set_lobes(vec![lobe]);
+                scene.set_lobes(lobes.as_slice().to_vec());
                 lit_with(&gpu, &engine, &scene, &EdgeRing::dark())
             })
             .collect();
