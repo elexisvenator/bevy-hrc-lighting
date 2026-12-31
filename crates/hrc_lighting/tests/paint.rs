@@ -13,7 +13,7 @@ use hrc_lighting::gpu::paint::FORMAT;
 use hrc_lighting::gpu::textures::{fluence_from_rgba, output_texture};
 use hrc_lighting::gpu::{Background, GpuLayer, Headless, HrcEngine, Painter, Storage};
 use hrc_lighting::reference::hrc::{self, Settings};
-use hrc_lighting::shapes::{Layer, Painting, Placement, Shape};
+use hrc_lighting::shapes::{Layer, Painting, Placement, Shape, over_rect};
 use hrc_lighting::{Aim, EdgeRing, Lobe, Lobes, Material, Tag};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
@@ -206,8 +206,7 @@ fn building() -> (Vec<Shape>, Layer) {
     }
     let layer = Layer {
         texels: smoke,
-        min: Vec2::new(2.0, -5.0),
-        max: Vec2::new(10.0, 6.5),
+        over: over_rect(Vec2::new(2.0, -5.0), Vec2::new(10.0, 6.5)),
     };
     (shapes, layer)
 }
@@ -281,8 +280,14 @@ fn layer_textures(gpu: &Headless, layer: &Layer) -> (wgpu::Texture, wgpu::Textur
 const OTHER_LOBES: u8 = 199;
 
 /// Draws the building at `placement` on the GPU, and the same on the CPU.
-fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, Painting, Lobes) {
-    let (shapes, layer) = building();
+fn paint_both(
+    gpu: &Headless,
+    size: UVec2,
+    placement: &Placement,
+    turn: Affine2,
+) -> (Painter, Painting, Lobes) {
+    let (shapes, mut layer) = building();
+    layer.over = turn * layer.over;
     // The shapes' come after a lot of others.
     let mut lobes = Lobes::default();
     for i in 0..OTHER_LOBES {
@@ -319,8 +324,7 @@ fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, P
             absorption: &av,
             surface: None,
             size: layer.texels.size(),
-            min: layer.min,
-            max: layer.max,
+            over: layer.over,
         }],
         &in_grid,
     );
@@ -332,8 +336,18 @@ fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, P
 fn gpu_paints_what_the_cpu_does() {
     let Some(gpu) = gpu() else { return };
     let mut worst: f32 = 0.0;
-    for (size, placement) in placements() {
-        let (painter, cpu, _) = paint_both(&gpu, size, &placement);
+    let turns = [
+        Affine2::IDENTITY,
+        Affine2::from_angle(0.4),
+        Affine2::from_angle(-2.0) * Affine2::from_scale(Vec2::new(-0.6, 1.3)),
+        Affine2::from_angle(std::f32::consts::FRAC_PI_2),
+        Affine2::from_scale(Vec2::new(1.0, 0.4)) * Affine2::from_angle(0.8),
+    ];
+    for ((size, placement), turn) in placements()
+        .into_iter()
+        .flat_map(|at| turns.map(|turn| (at, turn)))
+    {
+        let (painter, cpu, _) = paint_both(&gpu, size, &placement, turn);
         let emission = gpu.read_texture(painter.emission());
         let absorption = gpu.read_texture(painter.absorption());
         let tags = gpu.read_tags(painter.tags().expect("drawn"));
@@ -364,7 +378,7 @@ fn gpu_paints_what_the_cpu_does() {
                     worst = worst.max(error);
                     assert!(
                         error < 2e-3,
-                        "{size} at {placement:?}: cell {cell}: CPU {c}, GPU {g}"
+                        "{size} at {placement:?}, {turn:?}: cell {cell}: CPU {c}, GPU {g}"
                     );
                 }
                 covered += i32::from(m.emission.length() > 0.0);
@@ -383,7 +397,8 @@ fn painted_building_lights_like_the_cpu() {
     let ring = EdgeRing::from_fn(64, |a| Vec3::new(0.5, 0.4, 0.3) * a.cos().max(0.0));
     let mut worst: f32 = 0.0;
     for (size, placement) in placements() {
-        let (painter, cpu, lobes) = paint_both(&gpu, size, &placement);
+        let turn = Affine2::from_angle(0.4);
+        let (painter, cpu, lobes) = paint_both(&gpu, size, &placement, turn);
         let mut scene = cpu.scene();
         scene.set_lobes(lobes.as_slice().to_vec());
         let output = output_texture(&gpu.device, size, Storage::F32);
@@ -468,8 +483,7 @@ fn walls_colour_the_cells_they_share_with_floor() {
             absorption: &absorption,
             surface: Some(&surface),
             size: UVec2::new(4, 2),
-            min: Vec2::ZERO,
-            max: Vec2::new(4.0, 2.0),
+            over: over_rect(Vec2::ZERO, Vec2::new(4.0, 2.0)),
         }],
         &[],
     );

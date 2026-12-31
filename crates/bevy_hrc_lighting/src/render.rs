@@ -23,7 +23,7 @@ use hrc_lighting::gpu::wgpu::{
 
 use super::{
     Background, LightGrid, LightLayer, LightLayerSurface, LightMaskImage, LightShape, LightShapes,
-    LightSun, LightSurfaceImages, LightView, RadianceCascades2d, Upscale,
+    LightSurfaceImages, LightView, LightingSystems, RadianceCascades2d, Upscale,
 };
 use hrc_lighting::gpu::textures::output_texture;
 use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, shaders};
@@ -57,6 +57,7 @@ pub(super) fn build(render_app: &mut SubApp) {
         .add_systems(
             Core2d,
             composite
+                .in_set(LightingSystems::Composite)
                 .in_set(Core2dSystems::EarlyPostProcess)
                 .after(Core2dSystems::MainPass)
                 .before(Core2dSystems::PostProcess),
@@ -95,23 +96,34 @@ fn extract_grids(
 ) {
     extracted.0.clear();
     for (entity, grid, transform) in &grids {
+        let lighting = &grid.lighting;
         extracted.0.insert(
             entity,
             ExtractedGrid {
                 size: grid.size,
                 cell_size: grid.cell_size,
                 centre: transform.translation().truncate(),
-                background: grid.background,
-                glow: grid.glow.as_ref().map(|g| (g.image.id(), g.min, g.max)),
-                settings: grid.settings,
-                edge: grid.edge.mirrored(),
-                sun: grid.sun.map(LightSun::in_grid),
-                bounce: grid.bounce,
-                only_seen: grid.only_seen,
-                only_quadrant: grid.only_quadrant,
+                background: lighting.background,
+                glow: lighting.glow.as_ref().map(|g| (g.image.id(), g.min, g.max)),
+                settings: lighting.settings(grid.cell_size),
+                edge: lighting.edge.mirrored(),
+                sun: lighting.sun.map(|sun| sun.in_grid(grid.cell_size)),
+                bounce: lighting.bounce,
+                only_seen: lighting.only_seen,
+                only_quadrant: lighting.only_quadrant,
             },
         );
     }
+}
+
+/// `transform` seen from above.
+fn into_world(transform: &GlobalTransform) -> Affine2 {
+    let affine = transform.affine();
+    Affine2::from_cols(
+        affine.matrix3.x_axis.truncate(),
+        affine.matrix3.y_axis.truncate(),
+        affine.translation.truncate(),
+    )
 }
 
 /// Every visible shape, in world units.
@@ -135,12 +147,7 @@ fn extract_shapes(
     extracted.0.clear();
     for (one, several, transform, visible) in &shapes {
         if visible.get() {
-            let affine = transform.affine();
-            let into_world = Affine2::from_cols(
-                affine.matrix3.x_axis.truncate(),
-                affine.matrix3.y_axis.truncate(),
-                affine.translation.truncate(),
-            );
+            let into_world = into_world(transform);
             let one = one.map(|shape| &shape.0);
             let several = several.map_or(&[][..], |shapes| &shapes.0);
             let all = one.into_iter().chain(several);
@@ -149,13 +156,12 @@ fn extract_shapes(
     }
 }
 
-/// A visible layer: its images and world rectangle.
+/// A visible layer: its images and where it is (`Layer::over`).
 struct ExtractedLayer {
     emission: AssetId<Image>,
     absorption: AssetId<Image>,
     surface: Option<AssetId<Image>>,
-    min: Vec2,
-    max: Vec2,
+    over: Affine2,
 }
 
 #[derive(Resource, Default)]
@@ -175,13 +181,11 @@ fn extract_layers(
     extracted.0.clear();
     for (layer, surface, transform, visible) in &layers {
         if visible.get() {
-            let centre = transform.translation().truncate();
             extracted.0.push(ExtractedLayer {
                 emission: layer.emission.id(),
                 absorption: layer.absorption.id(),
                 surface: surface.map(|s| s.0.id()),
-                min: centre - layer.size / 2.0,
-                max: centre + layer.size / 2.0,
+                over: into_world(transform) * Affine2::from_scale(layer.size),
             });
         }
     }
@@ -222,8 +226,8 @@ struct LitFrom {
     shapes: Vec<GridShape>,
     /// How those of them that shine one way spread.
     lobes: Lobes,
-    /// Each layer's images and when they last changed, and its rectangle.
-    layers: Vec<([Option<(AssetId<Image>, u64)>; 3], Vec2, Vec2)>,
+    /// Each layer's images and when they last changed, and where it is.
+    layers: Vec<([Option<(AssetId<Image>, u64)>; 3], Affine2)>,
     sun: Option<Sun>,
     bounce: Option<Bounce>,
     only_quadrant: Option<Quadrant>,
@@ -539,16 +543,14 @@ fn run_engines(
                         Some(dated(layer.absorption)),
                         surface.and(layer.surface).map(dated),
                     ],
-                    layer.min,
-                    layer.max,
+                    layer.over,
                 ));
                 Some(GpuLayer {
                     emission: &emission.texture_view,
                     absorption: &absorption.texture_view,
                     surface: surface.map(|s| &*s.texture_view),
                     size: UVec2::new(extent.width, extent.height),
-                    min: layer.min,
-                    max: layer.max,
+                    over: layer.over,
                 })
             })
             .collect();

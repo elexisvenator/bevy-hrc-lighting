@@ -12,9 +12,15 @@ keywords = ["bevy", "lighting", "global-illumination", "radiance-cascades", "2d"
 categories = ["game-development", "graphics", "rendering"]
 exclude = ["/tests"]
 
+[features]
+default = ["sprites"]
+# `LitSprite`: sprites with surface maps of their own.
+sprites = ["bevy/bevy_sprite_render"]
+
 [dependencies]
 hrc_lighting = { workspace = true }
-bevy = { workspace = true, features = ["2d"] }
+# Only what the plugin uses: windows, input and the rest are up to the game.
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_core_pipeline"] }
 half = { workspace = true }
 
 [dev-dependencies]
@@ -26,6 +32,10 @@ bevy = { workspace = true, features = ["2d", "ui", "bevy_feathers", "pan_camera"
 bevy = { workspace = true, features = ["webgpu"] }
 # Its options come from the page's address.
 web-sys = { version = "0.3", features = ["Location", "Window"] }
+
+[[example]]
+name = "sandbox"
+required-features = ["sprites"]
 
 [lints]
 workspace = true

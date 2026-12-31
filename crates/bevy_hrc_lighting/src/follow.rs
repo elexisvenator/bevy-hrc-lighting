@@ -4,8 +4,7 @@ use bevy::camera::CameraUpdateSystems;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 
-use super::{LightGrid, RadianceCascades2d};
-use hrc_lighting::reference::hrc::Settings;
+use super::{GridLighting, LightGrid, LightingSystems, RadianceCascades2d};
 use hrc_lighting::scene::side_at_least;
 
 pub(super) fn build(app: &mut App) {
@@ -14,6 +13,7 @@ pub(super) fn build(app: &mut App) {
         .add_systems(
             PostUpdate,
             follow_cameras
+                .in_set(LightingSystems::Follow)
                 .after(CameraUpdateSystems)
                 .before(TransformSystems::Propagate),
         );
@@ -33,7 +33,7 @@ pub(super) fn build(app: &mut App) {
 ///   between them: the cascade's probes keep their places for every level
 ///   whose spacing divides the step.
 /// - Its size covers the viewport at the smallest zoom of its cell size,
-///   plus a step and, on every side, the light [`range`](Self::range) in
+///   plus a step and, on every side, the light [`range`](GridLighting::range) in
 ///   cells rounded up to a power of two
 ///   ([`Settings::sure_reach`](hrc_lighting::reference::hrc::Settings::sure_reach);
 ///   or [`margin`](Self::margin) cells without a range). Every cell's light
@@ -53,35 +53,34 @@ pub(super) fn build(app: &mut App) {
 ///   shows are lit, so the idle one costs memory alone.
 ///
 /// The camera needs an orthographic [`Projection`], zoomed by its scale
-/// or by the camera's `Transform` scale, and no parent. Its
-/// [`RadianceCascades2d`] keeps its view settings; the grids are set for
+/// or by the camera's `Transform` scale. It can have a parent, and goes by
+/// where that puts it, how it scales it and, with [`turns`](Self::turns), how
+/// it turns it. Its [`RadianceCascades2d`] keeps its view settings; the grids are set for
 /// it. They're in [`LightFollowGrids`], and go with this component.
 #[derive(Component, Clone, Debug)]
 #[require(RadianceCascades2d)]
 pub struct LightFollow {
-    /// What the grids are lit with: background, glow, settings, edge light
-    /// and sun, copied to them every frame. Its size and cell size are
-    /// ignored, and so is its light range if [`range`](Self::range) is set.
-    /// Its sun's bounce is per world unit rather than per cell: each grid
-    /// scales it by its cell size.
-    pub grid: LightGrid,
+    /// What the grids are lit with, and how.
+    pub lighting: GridLighting,
     /// Screen pixels a cell should cover, between this over √2 and this
     /// times √2.
     pub pixels_per_cell: f32,
     /// The smallest and largest cell size, in world units: powers of two.
     pub cell_sizes: (f32, f32),
     /// Cells of grid past each side of the viewport, to bring in light from
-    /// lamps just off screen. Only without a [`range`](Self::range): with one, the
+    /// lamps just off screen. Only without a [`range`](GridLighting::range): with one, the
     /// range in cells rounded up to a power of two is the margin.
     pub margin: u32,
     /// Cells a grid moves by: a power of two. A bigger step changes the
     /// light less when it moves, but less often (see the `bench --snap`
     /// example), and needs a bigger grid.
     pub step: u32,
-    /// How far light travels, in world units, if not across the whole
-    /// grid: turned into cells for each grid's cell size, which rounded up
-    /// to a power of two is how far each grid reaches past the viewport.
-    pub range: Option<f32>,
+    /// Whether the camera turns, by itself or with its parent. The grids are then
+    /// square, as wide as the viewport is from corner to corner, so they cover
+    /// it at any angle: over twice the cells for a wide screen. Off by default:
+    /// the corners of a view turned far then reach past its grids, and show the
+    /// light at their edge. A little camera shake needs no more.
+    pub turns: bool,
     /// Seconds a change of cell size takes to crossfade.
     pub fade: f32,
 }
@@ -111,28 +110,45 @@ impl LightFollowGrids {
     }
 }
 
-impl LightFollow {
-    /// Grids lit as `grid` is, four screen pixels a cell, cells from 1/16 to
-    /// 64 world units, a margin of 32 cells, moving in steps of 16 and
-    /// crossfading over a quarter of a second.
-    pub fn new(grid: LightGrid) -> Self {
+impl Default for LightFollow {
+    /// Four screen pixels a cell, cells from 1/16 to 64 world units, a margin
+    /// of 32 cells, moving in steps of 16 and crossfading over a quarter of a
+    /// second, for a camera that stays upright.
+    fn default() -> Self {
         Self {
-            grid,
+            lighting: GridLighting::default(),
             pixels_per_cell: 4.0,
             cell_sizes: (1.0 / 16.0, 64.0),
             margin: 32,
             step: 16,
-            range: None,
+            turns: false,
             fade: 0.25,
+        }
+    }
+}
+
+impl LightFollow {
+    /// The [default](Self::default), lit with `lighting`.
+    pub fn new(lighting: GridLighting) -> Self {
+        Self {
+            lighting,
+            ..default()
         }
     }
 
     /// Cells across and down for a grid of `cell_size` following a camera
     /// with a `viewport` of physical pixels: see [`follow_size`], with the
     /// light range in cells rounded up to a power of two as the margin if
-    /// there is one.
+    /// there is one, and the viewport's diagonal each way if it
+    /// [`turns`](Self::turns).
     pub fn size_for(&self, viewport: UVec2, cell_size: f32) -> UVec2 {
-        let margin = margin_for(self.range, self.margin, cell_size);
+        let settings = self.lighting.settings(cell_size);
+        let margin = settings.sure_reach().unwrap_or(self.margin);
+        let viewport = if self.turns {
+            UVec2::splat(viewport.as_vec2().length().ceil() as u32)
+        } else {
+            viewport
+        };
         follow_size(viewport, self.pixels_per_cell, margin, self.step)
     }
 }
@@ -175,22 +191,6 @@ pub fn follow_centre(camera: Vec2, cell_size: f32, step: u32) -> Vec2 {
     (camera / stride).round() * stride
 }
 
-/// Cells past each side of the viewport: the light range in cells rounded
-/// up to a power of two, as far as every cell's light surely reaches, or
-/// `margin` without one.
-fn margin_for(range: Option<f32>, margin: u32, cell_size: f32) -> u32 {
-    let settings = Settings {
-        range: range.map(|range| range_cells(range, cell_size)),
-        ..Settings::default()
-    };
-    settings.sure_reach().unwrap_or(margin)
-}
-
-/// The light range in cells for `range` world units and `cell_size`.
-fn range_cells(range: f32, cell_size: f32) -> u32 {
-    (range / cell_size).ceil().max(1.0) as u32
-}
-
 /// Takes the grids off a camera that no longer follows with them.
 fn stop_following(removed: On<Remove<LightFollow>>, mut commands: Commands) {
     commands
@@ -229,11 +229,16 @@ fn follow_cameras(
         &mut RadianceCascades2d,
         &Camera,
         &Projection,
-        &Transform,
+        &GlobalTransform,
     )>,
-    mut grids: Query<(&mut LightGrid, &mut Transform), Without<LightFollow>>,
+    // Cameras' own transforms and their parents', then the grids', which
+    // can't be borrowed at once.
+    mut transforms: ParamSet<(
+        TransformHelper,
+        Query<(&mut LightGrid, &mut Transform), Without<LightFollow>>,
+    )>,
 ) {
-    for (entity, follow, state, mut lit, camera, projection, transform) in &mut cameras {
+    for (entity, follow, state, mut lit, camera, projection, last) in &mut cameras {
         let (Projection::Orthographic(ortho), Some(viewport)) =
             (projection, camera.physical_viewport_size())
         else {
@@ -242,22 +247,21 @@ fn follow_cameras(
         if viewport.x == 0 || ortho.area.width() <= 0.0 {
             continue;
         }
+        // Where it is this frame, which its `GlobalTransform` doesn't say yet.
+        // Under a parent with no transform, that never changes.
+        let transform = transforms.p0().compute_global_transform(entity);
+        let transform = transform.unwrap_or(*last).affine();
         // Zoomed by the projection's scale or the transform's (as Bevy's
-        // `PanCamera` does).
-        let world_per_pixel = ortho.area.width() * transform.scale.x.abs() / viewport.x as f32;
-        let at = transform.translation.truncate();
-        let grid_for = |cell_size: f32| {
-            let mut grid = follow.grid.clone();
-            let margin = margin_for(follow.range, follow.margin, cell_size);
-            grid.size = follow_size(viewport, follow.pixels_per_cell, margin, follow.step);
-            grid.cell_size = cell_size;
-            if let Some(range) = follow.range {
-                grid.settings.range = Some(range_cells(range, cell_size));
-            }
-            if let Some(sun) = &mut grid.sun {
-                sun.bounce *= cell_size;
-            }
-            grid
+        // `PanCamera` does), or its parent's.
+        let scale = transform.matrix3.x_axis.length();
+        let world_per_pixel = ortho.area.width() * scale / viewport.x as f32;
+        // The middle of the view, wherever the projection has its origin.
+        let at = transform.transform_point3(ortho.area.center().extend(0.0));
+        let at = at.truncate();
+        let grid_for = |cell_size: f32| LightGrid {
+            size: follow.size_for(viewport, cell_size),
+            cell_size,
+            lighting: follow.lighting.clone(),
         };
         let place = |cell_size: f32| {
             Transform::from_translation(follow_centre(at, cell_size, follow.step).extend(0.0))
@@ -299,6 +303,7 @@ fn follow_cameras(
             state.fading = follow.fade;
         }
         let mut lost = false;
+        let mut grids = transforms.p1();
         for (grid, cell_size) in state.grids.into_iter().zip(state.cells) {
             match grids.get_mut(grid) {
                 Ok((mut grid, mut grid_transform)) => {
@@ -324,7 +329,7 @@ mod tests {
     use super::*;
 
     fn follow() -> LightFollow {
-        LightFollow::new(LightGrid::new(UVec2::splat(4), 1.0))
+        LightFollow::default()
     }
 
     /// Every grid there is.
@@ -350,12 +355,18 @@ mod tests {
 
         // New settings keep the grids, and reach them.
         let mut changed = follow();
-        changed.grid.only_seen = false;
+        changed.lighting.only_seen = false;
         app.world_mut().entity_mut(camera).insert(changed);
         app.update();
         assert_eq!(grids(&mut app), first);
         for &grid in &first {
-            assert!(!app.world().get::<LightGrid>(grid).unwrap().only_seen);
+            assert!(
+                !app.world()
+                    .get::<LightGrid>(grid)
+                    .unwrap()
+                    .lighting
+                    .only_seen
+            );
         }
 
         // One despawned from outside brings two new ones.
@@ -401,6 +412,118 @@ mod tests {
         assert_eq!(shown(&app, camera), own);
     }
 
+    /// Where the grid `camera` shows is, and its cell size.
+    fn placed(app: &App, camera: Entity) -> (Vec2, f32) {
+        let grid = app.world().entity(shown(app, camera));
+        let at = grid.get::<Transform>().unwrap().translation.truncate();
+        (at, grid.get::<LightGrid>().unwrap().cell_size)
+    }
+
+    /// Grids go by where a camera is in the world, on the frame that its parent
+    /// moves, turns or grows.
+    #[test]
+    fn grids_follow_a_camera_with_a_parent() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(40));
+        app.world_mut().entity_mut(camera).insert((
+            LightFollow {
+                fade: 0.0,
+                ..follow()
+            },
+            Transform::from_xyz(100.0, 0.0, 0.0),
+        ));
+        let ship = app.world_mut().spawn(Transform::default()).id();
+        app.world_mut().entity_mut(ship).add_child(camera);
+        // One screen pixel a unit, so cells of 4 that move by 64.
+        let turned = Transform::from_xyz(1000.0, 0.0, 0.0)
+            .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+        for (ship_at, expected) in [
+            (Transform::default(), (Vec2::new(128.0, 0.0), 4.0)),
+            (
+                Transform::from_xyz(1000.0, -300.0, 0.0),
+                (Vec2::new(1088.0, -320.0), 4.0),
+            ),
+            (turned, (Vec2::new(1024.0, 128.0), 4.0)),
+            // Twice as far along, and showing twice as much.
+            (
+                turned.with_scale(Vec3::splat(2.0)),
+                (Vec2::new(1024.0, 256.0), 8.0),
+            ),
+        ] {
+            *app.world_mut().get_mut::<Transform>(ship).unwrap() = ship_at;
+            app.update();
+            assert_eq!(placed(&app, camera), expected, "{ship_at:?}");
+        }
+    }
+
+    /// Grids go round the middle of what's shown, wherever in the view the
+    /// projection has its origin.
+    #[test]
+    fn grids_follow_a_view_with_its_origin_in_a_corner() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(400));
+        app.world_mut().entity_mut(camera).insert(follow());
+        if let Projection::Orthographic(ortho) =
+            &mut *app.world_mut().get_mut::<Projection>(camera).unwrap()
+        {
+            ortho.area = Rect::new(0.0, 0.0, 400.0, 400.0);
+        }
+        app.update();
+        app.update();
+        assert_eq!(placed(&app, camera), (Vec2::splat(192.0), 4.0));
+    }
+
+    /// A camera moved late in the frame has its grids move along, if that's
+    /// before they're placed.
+    #[test]
+    fn systems_can_run_before_grids_are_placed() {
+        let mut app = app(build);
+        app.add_systems(
+            PostUpdate,
+            (|mut cameras: Query<&mut Transform, With<LightFollow>>| {
+                for mut transform in &mut cameras {
+                    transform.translation.x += 64.0;
+                }
+            })
+            .before(LightingSystems::Follow),
+        );
+        let camera = camera(&mut app, UVec2::splat(40));
+        app.world_mut().entity_mut(camera).insert(follow());
+        for frame in 1..5 {
+            app.update();
+            let x = 64.0 * frame as f32;
+            // The first frame spawns them.
+            assert_eq!(placed(&app, camera).0, Vec2::new(x, 0.0));
+        }
+    }
+
+    /// A camera that turns has grids that cover its view at any angle, at the
+    /// zoom that shows the most cells and wherever it is between two steps.
+    #[test]
+    fn grids_cover_a_turning_view() {
+        let turning = LightFollow {
+            turns: true,
+            ..default()
+        };
+        for viewport in [UVec2::new(1920, 1080), UVec2::new(700, 1600)] {
+            let covers = |follow: &LightFollow, angle: f32| {
+                let cells = viewport.as_vec2() / (follow.pixels_per_cell * (-0.6f32).exp2());
+                let (sin, cos) = angle.sin_cos();
+                let (sin, cos) = (sin.abs(), cos.abs());
+                let shown = Vec2::new(cells.x * cos + cells.y * sin, cells.x * sin + cells.y * cos);
+                let past = (follow.margin + follow.step / 2) as f32;
+                let size = follow.size_for(viewport, 1.0).as_vec2();
+                (shown / 2.0 + past).cmple(size / 2.0 + 0.01).all()
+            };
+            for degrees in 0..360 {
+                let angle = (degrees as f32).to_radians();
+                assert!(covers(&turning, angle), "{viewport} at {degrees}°");
+            }
+            assert!(covers(&LightFollow::default(), 0.0));
+            assert!(!covers(&LightFollow::default(), 1.0));
+        }
+    }
+
     #[test]
     fn cells_are_the_nearest_power_of_two_with_some_give() {
         let cells = |world_per_pixel, current| {
@@ -439,11 +562,11 @@ mod tests {
     /// margin.
     #[test]
     fn grids_reach_the_range_in_their_own_cells() {
-        let mut follow = LightFollow::new(LightGrid::new(UVec2::splat(4), 1.0));
+        let mut follow = LightFollow::default();
         let viewport = UVec2::new(1920, 1080);
         // 728 × 410 cells and a step of 16, as above.
         assert_eq!(follow.size_for(viewport, 1.0), [832, 512].into());
-        follow.range = Some(20.0);
+        follow.lighting.range = Some(20.0);
         // 20 cells, so 32 a side: 808 × 490.
         assert_eq!(follow.size_for(viewport, 1.0), [832, 512].into());
         // 80 cells, so 128 a side: 1000 × 682.

@@ -29,7 +29,7 @@ crates/hrc_lighting/         the engine: no Bevy
   src/gpu/runs.rs            which rays and cones a view needs
   src/gpu/shaders/           WESL, compiled to WGSL by build.rs
 crates/bevy_hrc_lighting/    the Bevy plugin
-  src/lib.rs                 LightingPlugin, LightGrid, RadianceCascades2d
+  src/lib.rs                 LightingPlugin, LightGrid, GridLighting, RadianceCascades2d
   src/follow.rs              LightFollow: grids that follow a camera
   src/surfaces.rs            LightSurfaces: normal maps and the rest
   src/lit_sprite.rs          LitSprite: a sprite with surface maps
@@ -163,6 +163,8 @@ HRC keeps nothing from frame to frame, so it has no ghosting, but whatever chang
 
 - Following grids move in whole steps of 16 cells. A step that size changes the light by 1% at most, where a one-cell step can change it by 15% near small lamps.
 - Cell sizes are powers of two. `LightFollow` crossfades between them as the camera zooms.
+- Layers can turn. A grid cell is then a turned square on the layer's texels, and each texel counts by the exact area they share, so a wall a texel thick is as solid at any angle. That takes about five times as long as an upright layer: 0.24 ms rather than 0.05 for one that fills a 1024² grid, on an RTX 4060 Laptop.
+- Grids never turn. For a camera that does (`LightFollow::turns`), they're squares as wide as its view is from corner to corner, so their size stays the same at every angle and no engine is rebuilt.
 - A grid isn't drawn or lit again while nothing in it changes. One moving lamp lights the whole grid again.
 - Lamps that move can be made steady (`Shape::steady`). Rays are two to four cells apart, so a small lamp, or any lamp's hard edge, falls between them now and then, and its light shimmers and is streaked. A steady lamp's edge fades over two cells either side, and it's made just as much less dense as keeps it as wide, seen from any side, as it was. So it lights and shades as before, as bright, and always has rays through it. What fades past a wall is left out: such lamps are drawn last, and each cell looks along the line to the lamp's middle for walls that are there by then.
 

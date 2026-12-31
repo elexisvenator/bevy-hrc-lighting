@@ -8,9 +8,7 @@
 use bevy::camera::Hdr;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use bevy_hrc_lighting::{
-    LightFollow, LightGrid, LightShape, LightShapes, LightingPlugin, Material, Shape,
-};
+use bevy_hrc_lighting::{LightFollow, LightShape, LightShapes, LightingPlugin, Material, Shape};
 
 /// World units along a tile.
 const TILE: f32 = 40.0;
@@ -47,8 +45,7 @@ struct Torch;
 
 fn setup(mut commands: Commands) {
     // A cell every 4 pixels.
-    let grid = LightGrid::new(UVec2::splat(64), 1.0);
-    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    commands.spawn((Camera2d, Hdr, LightFollow::default()));
 
     let size = Vec2::new(MAP[0].len() as f32, MAP.len() as f32) * TILE;
     // What's drawn is up to the game: here a sprite for the floor, and one

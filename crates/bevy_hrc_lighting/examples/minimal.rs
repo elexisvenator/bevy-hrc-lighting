@@ -6,7 +6,7 @@
 
 use bevy::camera::Hdr;
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
 
 fn main() {
     App::new()
@@ -27,9 +27,8 @@ fn setup(mut commands: Commands) {
     ));
 
     // A camera lit by grids that follow it, with a cell every 4 pixels.
-    let grid = LightGrid::new(UVec2::splat(64), 1.0);
     // Light values above 1 are normal, so it's HDR.
-    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    commands.spawn((Camera2d, Hdr, LightFollow::default()));
 
     // Something in the way...
     commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));

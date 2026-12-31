@@ -1152,7 +1152,9 @@ impl Painting {
     /// cell's square (the parts of it inside the layer), its material times
     /// the cell size.
     pub fn draw_layer(&mut self, layer: &Layer, placement: &Placement) {
-        let footprint = layer.footprint(placement);
+        let Some(footprint) = layer.footprint(placement) else {
+            return;
+        };
         for y in 0..self.size.y as i32 {
             for x in 0..self.size.x as i32 {
                 let cell = IVec2::new(x, y);
@@ -1205,42 +1207,66 @@ impl Painting {
     }
 }
 
-/// An image stretched over a rectangle of the world: texels of material
-/// per world unit, and openness, row 0 at the top (at `max.y`).
+/// An image stretched over a rectangle of the world, at any angle: texels of
+/// material per world unit, and openness, row 0 at the top.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub texels: Painting,
-    /// The world rectangle's corners.
-    pub min: Vec2,
-    pub max: Vec2,
+    /// Puts the unit square round the origin, `y` up, where the image is in the
+    /// world: see [`over_rect`] for one that's upright.
+    pub over: Affine2,
 }
 
 impl Layer {
-    /// Where a grid's cells fall on the layer's texels.
-    pub fn footprint(&self, placement: &Placement) -> Footprint {
-        footprint(self.texels.size(), self.min, self.max, placement)
+    /// Where a grid's cells fall on the layer's texels. `None` if it has no
+    /// area.
+    pub fn footprint(&self, placement: &Placement) -> Option<Footprint> {
+        footprint(self.texels.size(), self.over, placement)
     }
 }
 
-/// Where a grid's cells fall on a layer of `size` texels over the world
-/// rectangle from `min` to `max`.
-pub fn footprint(size: UVec2, min: Vec2, max: Vec2, placement: &Placement) -> Footprint {
-    let per_unit = size.as_vec2() / (max - min);
-    Footprint {
-        origin: Vec2::new(
-            (placement.top_left.x - min.x) * per_unit.x,
-            (max.y - placement.top_left.y) * per_unit.y,
-        ),
-        per_cell: per_unit * placement.cell_size,
-    }
+/// Stretches a layer over the upright world rectangle from `min` to `max`.
+pub fn over_rect(min: Vec2, max: Vec2) -> Affine2 {
+    Affine2::from_scale_angle_translation(max - min, 0.0, (min + max) / 2.0)
 }
 
-/// A grid cell's square in a layer's texels: cell `(x, y)` covers
-/// `origin + (x, y) * per_cell` to `origin + (x + 1, y + 1) * per_cell`.
+/// Where a grid's cells fall on a layer of `size` texels that `over` puts in
+/// the world (see [`Layer::over`]). `None` if it has no area.
+pub fn footprint(size: UVec2, over: Affine2, placement: &Placement) -> Option<Footprint> {
+    let into_layer = over.inverse();
+    if !into_layer.is_finite() {
+        return None;
+    }
+    let size = size.as_vec2();
+    // Texels count from the top left, rows down.
+    let corner = into_layer.transform_point2(placement.top_left);
+    let origin = Vec2::new(corner.x + 0.5, 0.5 - corner.y) * size;
+    let step = |cell: Vec2| {
+        let step = into_layer.transform_vector2(cell * placement.cell_size);
+        Vec2::new(step.x, -step.y) * size
+    };
+    let (mut right, mut down) = (step(Vec2::X), step(Vec2::NEG_Y));
+    // Rounding in half a turn, say, isn't a lean: without one, cells' means are
+    // quicker to work out.
+    const NO_LEAN: f32 = 1e-6;
+    if right.y.abs() <= NO_LEAN * right.x.abs() && down.x.abs() <= NO_LEAN * down.y.abs() {
+        (right.y, down.x) = (0.0, 0.0);
+    }
+    Some(Footprint {
+        origin,
+        right,
+        down,
+    })
+}
+
+/// A grid cell's square in a layer's texels. Cell `(x, y)` has a corner at
+/// `origin + x * right + y * down`, and its sides are `right` and `down`: a
+/// parallelogram, if the layer is turned or squashed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Footprint {
     pub origin: Vec2,
-    pub per_cell: Vec2,
+    pub right: Vec2,
+    pub down: Vec2,
 }
 
 impl Footprint {
@@ -1248,27 +1274,67 @@ impl Footprint {
     /// much of the square it covers; texels outside the layer count as
     /// nothing.
     pub fn mean(&self, cell: IVec2, texel: impl Fn(IVec2) -> (Material, f32)) -> (Material, f32) {
-        let lo = self.origin + cell.as_vec2() * self.per_cell;
-        let hi = lo + self.per_cell;
+        let at = cell.as_vec2();
+        let a = self.origin + at.x * self.right + at.y * self.down;
+        let corners = [a, a + self.right, a + self.right + self.down, a + self.down];
+        let (lo, hi) = corners
+            .iter()
+            .fold((a, a), |(lo, hi), &c| (lo.min(c), hi.max(c)));
+        let upright = self.right.y == 0.0 && self.down.x == 0.0;
+        let area = self.right.perp_dot(self.down);
         let first = lo.floor().as_ivec2();
         let last = (hi.ceil().as_ivec2() - 1).max(first);
         let mut sum = Material::EMPTY;
         let mut open = 0.0;
         for ty in first.y..=last.y {
-            let h = (hi.y.min(ty as f32 + 1.0) - lo.y.max(ty as f32)).max(0.0);
             for tx in first.x..=last.x {
-                let w = (hi.x.min(tx as f32 + 1.0) - lo.x.max(tx as f32)).max(0.0);
+                let at = Vec2::new(tx as f32, ty as f32);
+                let covered = if upright {
+                    let sides = (hi.min(at + 1.0) - lo.max(at)).max(Vec2::ZERO);
+                    sides.x * sides.y
+                } else {
+                    shared_area(corners.map(|c| c - at)) * area.signum()
+                };
                 let (m, o) = texel(IVec2::new(tx, ty));
-                sum.emission += m.emission * (w * h);
-                sum.absorption += m.absorption * (w * h);
-                open += o * (w * h);
+                sum.emission += m.emission * covered;
+                sum.absorption += m.absorption * covered;
+                open += o * covered;
             }
         }
-        let area = self.per_cell.x * self.per_cell.y;
-        sum.emission /= area;
-        sum.absorption /= area;
-        (sum, open / area)
+        sum.emission /= area.abs();
+        sum.absorption /= area.abs();
+        (sum, open / area.abs())
     }
+}
+
+/// The area that a parallelogram shares with the unit square from the origin,
+/// negative if its `corners` go round the other way: by Green's theorem, the sum
+/// over its sides of ∫ x dy, with `x` and `y` held to the square.
+fn shared_area(corners: [Vec2; 4]) -> f32 {
+    // ∫ of x held to 0 to 1.
+    let ramp = |x: f32| {
+        let held = x.clamp(0.0, 1.0);
+        0.5 * held * held + (x - 1.0).max(0.0)
+    };
+    let side = |i: usize| {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        let dy = b.y - a.y;
+        // Level sides have none.
+        let slope = if dy.abs() < 1e-6 {
+            0.0
+        } else {
+            (b.x - a.x) / dy
+        };
+        let (from, to) = (a.y.clamp(0.0, 1.0), b.y.clamp(0.0, 1.0));
+        let (x0, x1) = (a.x + (from - a.y) * slope, a.x + (to - a.y) * slope);
+        let mean = if (x1 - x0).abs() < 1e-2 {
+            (0.5 * (x0 + x1)).clamp(0.0, 1.0)
+        } else {
+            (ramp(x1) - ramp(x0)) / (x1 - x0)
+        };
+        (to - from) * mean
+    };
+    (0..4).map(side).sum()
 }
 
 #[cfg(test)]
@@ -1776,8 +1842,7 @@ mod tests {
         // Texels 2 world units across, the layer's top left at (0, 4).
         let layer = Layer {
             texels,
-            min: Vec2::ZERO,
-            max: Vec2::new(8.0, 4.0),
+            over: over_rect(Vec2::ZERO, Vec2::new(8.0, 4.0)),
         };
         // Cells of 4 units over the layer, the grid's top left at (0, 4):
         // cell (0, 0) covers texels (0..2, 0..2), a quarter of them lit.
@@ -1807,5 +1872,103 @@ mod tests {
             .map(|x| p.get(IVec2::new(x, 0)).0.emission.x)
             .collect();
         assert_eq!(values, [4.0, 8.0, 4.0, 0.0]);
+    }
+
+    /// Turned, squashed or mirrored, a layer has as much in it as ever, in the
+    /// same place, with cells bigger than its texels and smaller. With no width
+    /// it has nothing.
+    #[test]
+    fn layers_keep_what_they_hold_at_any_angle() {
+        let mut texels = Painting::new(UVec2::splat(8), Material::EMPTY, 0.0);
+        for (x, y, glow) in [(1, 1, 3.0), (2, 1, 5.0), (6, 3, 2.0)] {
+            texels.set(IVec2::new(x, y), Material::glow(Vec3::splat(glow)), 1.0);
+        }
+        // How much there is, and its middle.
+        let drawn = |over: Affine2, cell_size: f32| {
+            let cells = (24.0 / cell_size) as u32;
+            let place = Placement::centred(Vec2::new(0.3, -0.2), UVec2::splat(cells), cell_size);
+            let mut p = Painting::new(UVec2::splat(cells), Material::EMPTY, 0.0);
+            let texels = texels.clone();
+            p.draw_layer(&Layer { texels, over }, &place);
+            let (mut amount, mut middle) = (0.0, Vec2::ZERO);
+            for y in 0..cells as i32 {
+                for x in 0..cells as i32 {
+                    let cell = IVec2::new(x, y);
+                    // Emission is per cell crossed, over the cell's area.
+                    let glow = p.get(cell).0.emission.x * cell_size;
+                    assert!(glow > -1e-4, "{glow}");
+                    amount += glow;
+                    middle += glow * place.to_world(cell.as_vec2() + 0.5);
+                }
+            }
+            (amount, middle / amount)
+        };
+        let scale = |x: f32, y: f32| Affine2::from_scale(Vec2::new(x, y));
+        for cell_size in [0.25, 1.0, 2.0] {
+            for degrees in [0.0f32, 0.01, 17.0, 45.0, 90.0, 180.0, 233.0] {
+                let turn = Affine2::from_angle(degrees.to_radians());
+                for over in [
+                    turn * scale(8.0, 8.0),
+                    turn * scale(-8.0, 12.0),
+                    scale(1.0, 0.5) * turn * scale(8.0, 8.0),
+                ] {
+                    let (amount, middle) = drawn(over, cell_size);
+                    let texel = over.matrix2.determinant().abs() / 64.0;
+                    let wanted = 10.0 * texel;
+                    assert!(
+                        (amount - wanted).abs() < 2e-3 * wanted,
+                        "{degrees}°, cells of {cell_size}: {amount}, not {wanted}"
+                    );
+                    // Its middle in texels is (1.5 × 3 + 2.5 × 5 + 6.5 × 2) / 10
+                    // = 3 across and (1.5 × 8 + 3.5 × 2) / 10 = 1.9 down. Cells
+                    // only say to within where in them it is.
+                    let wanted = over.transform_point2(Vec2::new(3.0 / 8.0 - 0.5, 0.5 - 1.9 / 8.0));
+                    let near = 0.02 + 0.5 * cell_size;
+                    assert!(
+                        middle.distance(wanted) < near,
+                        "{degrees}°, cells of {cell_size}: at {middle}, not {wanted}"
+                    );
+                }
+            }
+        }
+        let flat = Layer {
+            texels: texels.clone(),
+            over: scale(8.0, 0.0),
+        };
+        assert_eq!(flat.footprint(&ORIGIN), None);
+    }
+
+    /// A wall a texel thick stays as solid however it's turned: light straight
+    /// across it meets as much of it as when it's upright.
+    #[test]
+    fn turned_walls_stay_solid() {
+        let mut texels = Painting::new(UVec2::splat(32), Material::EMPTY, 0.0);
+        for x in 0..32 {
+            texels.set(IVec2::new(x, 16), Material::wall(), 0.0);
+        }
+        let place = Placement::centred(Vec2::ZERO, UVec2::splat(48), 1.0);
+        for degrees in 0..90 {
+            let layer = Layer {
+                texels: texels.clone(),
+                over: Affine2::from_angle((degrees as f32).to_radians())
+                    * Affine2::from_scale(Vec2::splat(32.0)),
+            };
+            let mut p = Painting::new(UVec2::splat(48), Material::EMPTY, 0.0);
+            p.draw_layer(&layer, &place);
+            let across = layer.over.matrix2.y_axis.normalize();
+            for along in [-10.0, -3.3, 0.0, 7.7] {
+                let middle = layer.over.transform_point2(Vec2::new(along / 32.0, 0.0));
+                let steps = 400;
+                let met: f32 = (0..steps)
+                    .map(|i| {
+                        let away = (i as f32 / steps as f32 - 0.5) * 8.0;
+                        let cell = place.to_grid(middle + across * away).floor().as_ivec2();
+                        p.get(cell).0.absorption.x * 8.0 / steps as f32
+                    })
+                    .sum();
+                let wall = Material::wall().absorption.x;
+                assert!(met > 0.6 * wall, "{degrees}° at {along}: {met} of {wall}");
+            }
+        }
     }
 }

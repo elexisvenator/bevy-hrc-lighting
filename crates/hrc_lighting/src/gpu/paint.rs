@@ -12,7 +12,7 @@
 //! more, over the cells round them: how solid those are now, and then the
 //! lamps, less what's behind a wall.
 
-use glam::{UVec2, Vec2};
+use glam::{Affine2, UVec2, Vec2};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BlendComponent, BlendFactor, BlendOperation,
@@ -60,8 +60,8 @@ impl Background {
 
 /// A layer on the GPU: two textures of materials per world unit (and
 /// openness in the absorption's alpha, scattering per world unit in the
-/// emission's), stretched over a world rectangle, row 0 at the top (at
-/// `max.y`).
+/// emission's), stretched over a world rectangle at any angle, row 0 at the
+/// top.
 pub struct GpuLayer<'a> {
     pub emission: &'a TextureView,
     pub absorption: &'a TextureView,
@@ -70,8 +70,8 @@ pub struct GpuLayer<'a> {
     pub surface: Option<&'a TextureView>,
     /// The textures' size in texels.
     pub size: UVec2,
-    pub min: Vec2,
-    pub max: Vec2,
+    /// Where it is: see [`Layer::over`](crate::shapes::Layer::over).
+    pub over: Affine2,
 }
 
 /// A grid's scene inputs, drawn on the GPU.
@@ -261,23 +261,23 @@ impl Painter {
         }
         let layer_groups: Vec<_> = layers
             .iter()
-            .map(|layer| {
-                let f = footprint(layer.size, layer.min, layer.max, placement);
+            .filter_map(|layer| {
+                let f = footprint(layer.size, layer.over, placement)?;
                 let params = device.create_buffer_init(&BufferInitDescriptor {
                     label: Some("paint layer"),
                     contents: &floats(&[
                         f.origin.x,
                         f.origin.y,
-                        f.per_cell.x,
-                        f.per_cell.y,
+                        f.right.x,
+                        f.right.y,
+                        f.down.x,
+                        f.down.y,
                         placement.cell_size,
-                        0.0,
-                        0.0,
                         0.0,
                     ]),
                     usage: BufferUsages::UNIFORM,
                 });
-                device.create_bind_group(&BindGroupDescriptor {
+                Some(device.create_bind_group(&BindGroupDescriptor {
                     label: Some("paint layer"),
                     layout: &self.layer_pipeline.get_bind_group_layout(0),
                     entries: &[
@@ -300,7 +300,7 @@ impl Painter {
                             ),
                         },
                     ],
-                })
+                }))
             })
             .collect();
 

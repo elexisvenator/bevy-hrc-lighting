@@ -14,7 +14,7 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{Extent3d, TextureFormat};
 use bevy::render::view::DebandDither;
 
-use super::{LightView, RadianceCascades2d};
+use super::{LightView, LightingSystems, RadianceCascades2d};
 
 pub(super) fn build(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<LightSurfaceImages>::default())
@@ -23,6 +23,7 @@ pub(super) fn build(app: &mut App) {
             PostUpdate,
             (update_surface_cameras, fit_surfaces)
                 .chain()
+                .in_set(LightingSystems::Cameras)
                 .before(CameraUpdateSystems),
         );
 }
@@ -59,12 +60,31 @@ pub(super) fn build(app: &mut App) {
 ///
 /// Maps can come, go and change layers at any time, and all go with the
 /// component.
-#[derive(Component, Clone, Debug, Default)]
+#[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct LightSurfaces {
     pub normals: Option<RenderLayers>,
     pub material: Option<RenderLayers>,
     pub weather: Option<RenderLayers>,
     pub emissive: Option<RenderLayers>,
+}
+
+impl LightSurfaces {
+    #[cfg(feature = "sprites")]
+    /// For each kind of map, every layer that any of `cameras` draws it from.
+    pub(super) fn all<'a>(cameras: impl IntoIterator<Item = &'a Self>) -> Self {
+        let both = |a: Option<RenderLayers>, b: &Option<RenderLayers>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            (a, b) => a.or_else(|| b.clone()),
+        };
+        cameras
+            .into_iter()
+            .fold(Self::default(), |all, camera| Self {
+                normals: both(all.normals, &camera.normals),
+                material: both(all.material, &camera.material),
+                weather: both(all.weather, &camera.weather),
+                emissive: both(all.emissive, &camera.emissive),
+            })
+    }
 }
 
 /// Which of [`LightSurfaces`]' maps a child camera draws.

@@ -48,8 +48,8 @@ The idea and the algorithm are theirs. This project has no connection with them,
 **In Bevy**
 - Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
 - Discs, lines, rectangles and polygons, at any angle, one to an entity or a whole tilemap on one (`LightShapes`)
-- Give a shape an `Aim` and it shines one way, as wide and soft as you say, turning with its entity: any number of screens, spotlights and torches (with `Settings::aimed`)
-- Images as light sources and blockers, for simulated smoke or painted maps (`LightLayer`)
+- Give a shape an `Aim` and it shines one way, as wide and soft as you say, turning with its entity: any number of screens, spotlights and torches (with `GridLighting::aimed`)
+- Images as light sources and blockers, for simulated smoke, painted maps or ships that turn (`LightLayer`)
 - Grids that follow the camera and change resolution as it zooms (`LightFollow`)
 - Masks for what's lit and what's left as drawn (`LightMask`)
 - Sprites that carry their own surface maps (`LitSprite`)
@@ -82,10 +82,18 @@ bevy = "0.20"
 bevy_hrc_lighting = "0.1"
 ```
 
+The plugin turns on only the Bevy features it uses (`std`, `bevy_log`, `bevy_core_pipeline` and, for sprites, `bevy_sprite_render`). If you turn off Bevy's default features, pick your own for windows, input, threads and the rest: `2d` has them all.
+
+The plugin has one feature of its own, `sprites`, which is on by default. It's for `LitSprite`, and brings in Bevy's sprites. If you draw everything another way, leave it out:
+
+```toml
+bevy_hrc_lighting = { version = "0.1", default-features = false }
+```
+
 ```rust
 use bevy::camera::Hdr;
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
 
 fn main() {
     App::new()
@@ -96,8 +104,7 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     // A camera lit by grids that follow it.
-    let grid = LightGrid::new(UVec2::splat(64), 1.0);
-    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    commands.spawn((Camera2d, Hdr, LightFollow::default()));
     // Something to light: any sprite will do.
     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
     // A wall and a lamp.
@@ -109,7 +116,7 @@ fn setup(mut commands: Commands) {
 }
 ```
 
-For bounce light, set `grid.settings.direction = LightDirection::Mean` and `grid.bounce = Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`. If something does nothing for want of another setting, a warning in the log says which.
+For bounce light, give `LightFollow::new` a `GridLighting` with `direction: LightDirection::Mean` and `bounce: Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`. If something does nothing for want of another setting, a warning in the log says which.
 
 Then look at the examples:
 

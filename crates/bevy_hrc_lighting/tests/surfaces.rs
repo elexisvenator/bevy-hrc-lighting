@@ -10,7 +10,9 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "sprites")]
 use bevy::asset::RenderAssetUsages;
+#[cfg(feature = "sprites")]
 use bevy::render::render_resource::{Extent3d, TextureDimension};
 
 use bevy::camera::visibility::RenderLayers;
@@ -22,9 +24,11 @@ use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
+#[cfg(feature = "sprites")]
+use bevy_hrc_lighting::LitSprite;
 use bevy_hrc_lighting::{
     LightDirection, LightGrid, LightLayer, LightMask, LightSun, LightSurfaces, LightingPlugin,
-    LitSprite, RadianceCascades2d, Shading, scene_images,
+    RadianceCascades2d, Shading,
 };
 use hrc_lighting::gpu::Headless;
 use hrc_lighting::{Bounce, EdgeRing, Material, Scene};
@@ -97,15 +101,11 @@ fn render_with(
     let (mut app, target) = lit_app()?;
     let world = app.world_mut();
     let mut images = world.resource_mut::<Assets<Image>>();
-    let (emission, absorption) = scene_images(&scene, &mut images);
+    let layer = LightLayer::from_scene(&scene, scene.size().as_vec2(), &mut images);
     let mut grid = LightGrid::new(scene.size(), 1.0);
-    grid.edge = edge;
-    grid.settings.direction = LightDirection::Mean;
-    world.spawn(LightLayer {
-        emission,
-        absorption,
-        size: scene.size().as_vec2(),
-    });
+    grid.lighting.edge = edge;
+    grid.lighting.direction = LightDirection::Mean;
+    world.spawn(layer);
     let grid = world.spawn(grid).id();
     spawn(world);
     world.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(SIZE as f32)));
@@ -321,7 +321,7 @@ fn bounce_blurs_dim_highlights() {
         });
         let pixels = render(open(), edge, Some(shading), |world| {
             let mut grids = world.query::<&mut LightGrid>();
-            grids.single_mut(world).unwrap().bounce = bounce;
+            grids.single_mut(world).unwrap().lighting.bounce = bounce;
             // The left half mirrors the left, the right half the right.
             let left = tilted(-mirrors_the_right());
             world.spawn(map_sprite(NORMALS, left, -1.0));
@@ -409,6 +409,7 @@ fn brushed_highlights_stretch_across_the_brushing() {
 /// Brushing a hair either side of `x` is nearly one direction, stored as
 /// nearly 0 and nearly 1: a lit sprite's texels blend to `x` between them,
 /// not to the `y` half way between the numbers.
+#[cfg(feature = "sprites")]
 #[test]
 fn brushing_blends_round_the_half_turn() {
     let shading = Shading {
@@ -437,12 +438,8 @@ fn brushing_blends_round_the_half_turn() {
             material.sampler = bevy::image::ImageSampler::linear();
             let material = images.add(material);
             world.spawn(LitSprite {
-                size: Vec2::splat(SIZE as f32),
+                size: Some(Vec2::splat(SIZE as f32)),
                 material: Some(material),
-                layers: LightSurfaces {
-                    material: Some(RenderLayers::layer(MATERIAL)),
-                    ..default()
-                },
                 ..default()
             });
         })?;
@@ -819,8 +816,8 @@ fn walls_have_no_bright_rim() {
     let coarse = |camera: &mut EntityWorldMut| {
         let grid = camera.world_scope(|world| {
             let mut grid = LightGrid::new(UVec2::splat(SIZE / 4), 4.0);
-            grid.edge = EdgeRing::uniform(Vec3::splat(0.5));
-            grid.settings.direction = LightDirection::Mean;
+            grid.lighting.edge = EdgeRing::uniform(Vec3::splat(0.5));
+            grid.lighting.direction = LightDirection::Mean;
             world.spawn(grid).id()
         });
         camera.get_mut::<RadianceCascades2d>().unwrap().grid = grid;
@@ -841,8 +838,8 @@ fn walls_have_no_bright_rim() {
 fn cells_of(camera: &mut EntityWorldMut, cell: u32) {
     let grid = camera.world_scope(|world| {
         let mut grid = LightGrid::new(UVec2::splat(SIZE / cell), cell as f32);
-        grid.edge = EdgeRing::uniform(Vec3::splat(0.5));
-        grid.settings.direction = LightDirection::Mean;
+        grid.lighting.edge = EdgeRing::uniform(Vec3::splat(0.5));
+        grid.lighting.direction = LightDirection::Mean;
         world.spawn(grid).id()
     });
     camera.get_mut::<RadianceCascades2d>().unwrap().grid = grid;
@@ -909,8 +906,8 @@ fn crossfades_keep_occlusion() {
     let to_another = |camera: &mut EntityWorldMut| {
         let other = camera.world_scope(|world| {
             let mut grid = LightGrid::new(UVec2::splat(SIZE), 1.0);
-            grid.edge = EdgeRing::uniform(Vec3::splat(0.5));
-            grid.settings.direction = LightDirection::Mean;
+            grid.lighting.edge = EdgeRing::uniform(Vec3::splat(0.5));
+            grid.lighting.direction = LightDirection::Mean;
             world.spawn(grid).id()
         });
         camera.get_mut::<RadianceCascades2d>().unwrap().crossfade = Some((other, 0.5));
@@ -957,7 +954,7 @@ fn left_by_shadows(
         let shading = Shading { shadows, ..plain() };
         let spawn = |world: &mut World| {
             let mut grids = world.query::<&mut LightGrid>();
-            grids.single_mut(world).unwrap().sun = sun;
+            grids.single_mut(world).unwrap().lighting.sun = sun;
             spawn(world);
         };
         render_with(
@@ -1112,7 +1109,7 @@ fn shadows_are_as_soft_as_lamps_are_wide() {
         let block = |world: &mut World| {
             let mut grids = world.query::<&mut LightGrid>();
             if spread {
-                let settings = &mut grids.single_mut(world).unwrap().settings;
+                let settings = &mut grids.single_mut(world).unwrap().lighting;
                 settings.direction = LightDirection::MeanAndSpread;
             }
             world.spawn(thing(26..30, 22..42, 1.0));
@@ -1218,6 +1215,7 @@ fn small_things_cast_whole_shadows() {
 /// and turned a quarter anticlockwise, it faces up, towards light from
 /// above, and is brighter than flat; unturned, it faces sideways, and is
 /// darker.
+#[cfg(feature = "sprites")]
 #[test]
 fn lit_sprites_turn_their_normals() {
     let from_above = || EdgeRing::from_fn(64, |a| Vec3::splat(0.5 * a.sin().max(0.0)));
@@ -1233,12 +1231,8 @@ fn lit_sprites_turn_their_normals() {
             ));
             world.spawn((
                 LitSprite {
-                    size: Vec2::splat(SIZE as f32),
+                    size: Some(Vec2::splat(SIZE as f32)),
                     normals: Some(normals),
-                    layers: LightSurfaces {
-                        normals: Some(RenderLayers::layer(NORMALS)),
-                        ..default()
-                    },
                     ..default()
                 },
                 Transform::from_rotation(Quat::from_rotation_z(turn)),
@@ -1262,6 +1256,7 @@ fn lit_sprites_turn_their_normals() {
 /// How bright a sprite covering the view is with light from the right, its
 /// normals tilted by each of `texels` in turn from its left: `sprite` is
 /// what else it has.
+#[cfg(feature = "sprites")]
 fn lit_from_right(texels: &[Vec2], sprite: impl Bundle) -> Option<Vec<Vec<Vec3>>> {
     render(open(), from_right(0.5), Some(plain()), |world| {
         let data = texels.iter().flat_map(|&xy| {
@@ -1283,12 +1278,8 @@ fn lit_from_right(texels: &[Vec2], sprite: impl Bundle) -> Option<Vec<Vec<Vec3>>
         let normals = world.resource_mut::<Assets<Image>>().add(normals);
         world.spawn((
             LitSprite {
-                size: Vec2::splat(SIZE as f32),
+                size: Some(Vec2::splat(SIZE as f32)),
                 normals: Some(normals),
-                layers: LightSurfaces {
-                    normals: Some(RenderLayers::layer(NORMALS)),
-                    ..default()
-                },
                 ..default()
             },
             sprite,
@@ -1298,6 +1289,7 @@ fn lit_from_right(texels: &[Vec2], sprite: impl Bundle) -> Option<Vec<Vec<Vec3>>
 
 /// Mirrored, a sprite's sides face the other way: however it's mirrored,
 /// it's as bright as one drawn that way round.
+#[cfg(feature = "sprites")]
 #[test]
 fn lit_sprites_mirror_their_normals() {
     let tilt = Vec2::new(0.6, 0.0);
@@ -1336,6 +1328,7 @@ fn lit_sprites_mirror_their_normals() {
 
 /// Showing part of its image, a sprite shows the same part of its maps, and
 /// none of what's beside it, even right at its edges.
+#[cfg(feature = "sprites")]
 #[test]
 fn lit_sprites_show_part_of_their_maps() {
     let (right, left) = (Vec2::new(0.6, 0.0), Vec2::new(-0.6, 0.0));

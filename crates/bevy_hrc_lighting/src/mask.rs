@@ -12,7 +12,7 @@ use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::DebandDither;
 
 use super::surfaces::{drawn_image, fit_image, match_scale};
-use super::{LightView, RadianceCascades2d};
+use super::{LightView, LightingSystems, RadianceCascades2d};
 
 pub(super) fn build(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<LightMaskImage>::default())
@@ -21,6 +21,7 @@ pub(super) fn build(app: &mut App) {
             PostUpdate,
             (add_mask_cameras, fit_masks)
                 .chain()
+                .in_set(LightingSystems::Cameras)
                 .before(CameraUpdateSystems),
         );
 }

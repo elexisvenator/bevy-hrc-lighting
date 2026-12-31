@@ -285,7 +285,6 @@ pub fn spawn_swatches(
             sprite,
             // Its maps are in its own frame, `y` up, and turn with it.
             LitSprite {
-                size: world,
                 normals: add(rgba8(size, &texels, false, |t| {
                     (0.5 + 0.5 * t.normal.truncate())
                         .extend(t.height)
@@ -298,7 +297,7 @@ pub fn spawn_swatches(
                     Vec4::new(t.wet, t.dirt, 0.0, t.cover)
                 })),
                 emissive: add(emissive(size, &texels)),
-                layers: light_surfaces(),
+                ..default()
             },
             // Over the canvas's sprite; driving ones over the rest.
             Transform::from_translation(centre.extend(1.0)),

@@ -7,13 +7,15 @@
 //! sprites with the same maps share their materials.
 
 use bevy::asset::uuid_handle;
-use bevy::platform::collections::HashMap;
+use bevy::ecs::entity::EntityHashSet;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::{Shader, ShaderRef};
 use bevy::sprite::Anchor;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
 
+use super::LightingSystems;
 use super::surfaces::{LightSurfaces, SurfaceMap};
 
 const SHADER: Handle<Shader> = uuid_handle!("6f1f0b8e-6c0e-4d8a-9a57-2f3a8b9d4c11");
@@ -23,7 +25,9 @@ pub(super) fn build(app: &mut App) {
         .add_systems(
             PostUpdate,
             // Before, so new maps are drawn where their sprite is.
-            (remove_maps, update_maps).before(TransformSystems::Propagate),
+            (remove_maps, update_maps)
+                .in_set(LightingSystems::Sprites)
+                .before(TransformSystems::Propagate),
         );
     if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
         let shader = Shader::from_wesl(
@@ -36,10 +40,25 @@ pub(super) fn build(app: &mut App) {
     }
 }
 
-/// Surface maps for the sprite on the same entity, the size it's drawn at
-/// (`size`), each drawn on the layers `layers` gives that kind of map, by
-/// a child: give the entity a `Sprite` for its colour, and these for what
-/// it's made of. Maps are in [`LightSurfaces`]' formats, with normals and
+/// Surface maps for the sprite on the same entity: give the entity a `Sprite`
+/// for its colour, and these for what it's made of. A child draws each, where
+/// the sprite is and as big, for the cameras with [`LightSurfaces`].
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::LitSprite;
+/// # fn crate_sprite(mut commands: Commands, assets: Res<AssetServer>) {
+/// commands.spawn((
+///     Sprite::from_image(assets.load("crate.png")),
+///     LitSprite {
+///         normals: Some(assets.load("crate_normals.png")),
+///         ..default()
+///     },
+/// ));
+/// # }
+/// ```
+///
+/// Maps are in [`LightSurfaces`]' formats, with normals and
 /// brushing in the sprite's own frame: they turn with the sprite (about
 /// its `z` axis), and mirror with it. Alpha is how much of each texel a map
 /// covers: normals and material keep only texels at least half covered,
@@ -50,17 +69,23 @@ pub(super) fn build(app: &mut App) {
 /// image's layout, texel for texel. They fade with its colour's alpha, but
 /// normals and material can't be partly there: they go when it falls below
 /// half. They don't follow its `image_mode`.
+///
+/// It needs the `sprites` feature, which is on by default.
 #[derive(Component, Clone, Debug, Default)]
 #[require(Transform, Visibility)]
 pub struct LitSprite {
-    pub size: Vec2,
+    /// How big the maps are drawn, in world units, if not as big as the
+    /// `Sprite`. Without a `Sprite`, nothing is drawn unless this says.
+    pub size: Option<Vec2>,
     pub normals: Option<Handle<Image>>,
     pub material: Option<Handle<Image>>,
     pub weather: Option<Handle<Image>>,
     pub emissive: Option<Handle<Image>>,
-    /// Which layers each kind of map goes on: the camera's
-    /// [`LightSurfaces`]. A kind with no layers isn't drawn.
-    pub layers: LightSurfaces,
+    /// Which layers each kind of map goes on, if not all those that cameras'
+    /// [`LightSurfaces`] draw that kind from: to keep a sprite's maps from some
+    /// cameras, or where one camera's layers for a kind are another's for a
+    /// different one. A kind with no layers isn't drawn.
+    pub layers: Option<LightSurfaces>,
 }
 
 impl LitSprite {
@@ -162,8 +187,32 @@ fn region(sprite: &Sprite, layouts: &Assets<TextureAtlasLayout>) -> Option<Rect>
     }
 }
 
+/// How big Bevy draws `sprite`, showing `region` of its image, or `None` while
+/// that isn't loaded.
+fn drawn_size(sprite: &Sprite, region: Option<Rect>, images: &Assets<Image>) -> Option<Vec2> {
+    sprite
+        .custom_size
+        .or_else(|| region.map(|region| region.size()))
+        // No region of an atlas means that its layout isn't loaded.
+        .or_else(|| match sprite.texture_atlas {
+            Some(_) => None,
+            None => images.get(&sprite.image).map(Image::size_f32),
+        })
+}
+
+/// What [`update_maps`] remembers.
+#[derive(Default)]
+struct Known {
+    shared: Shared,
+    /// The layers for sprites that don't say.
+    layers: LightSurfaces,
+    /// Sprites whose size isn't known yet.
+    unsized_sprites: EntityHashSet,
+}
+
 /// Gives [`LitSprite`]s their maps when they're new, and brings the maps up
-/// to date when the sprite changes.
+/// to date when the sprite changes, or what decides its size or layers does.
+#[allow(clippy::too_many_arguments)]
 fn update_maps(
     mut commands: Commands,
     sprites: Query<(
@@ -174,17 +223,44 @@ fn update_maps(
         Option<&Children>,
     )>,
     maps: Query<&LitSpriteMap>,
+    cameras: Query<&LightSurfaces>,
     layouts: Res<Assets<TextureAtlasLayout>>,
+    images: Res<Assets<Image>>,
+    mut image_events: MessageReader<AssetEvent<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<TurnedMap>>,
-    mut shared: Local<Shared>,
+    mut known: Local<Known>,
 ) {
+    let Known {
+        shared,
+        layers: shared_layers,
+        unsized_sprites,
+    } = &mut *known;
+    let layers = LightSurfaces::all(cameras);
+    let new_layers = *shared_layers != layers;
+    *shared_layers = layers;
+    let modified: HashSet<AssetId<Image>> = image_events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let waiting = std::mem::take(unsized_sprites);
     for (entity, lit, sprite, anchor, children) in &sprites {
         let changed = lit.is_changed()
             || sprite.as_ref().is_some_and(|s| {
                 s.is_changed() || (s.texture_atlas.is_some() && layouts.is_changed())
             })
-            || anchor.as_ref().is_some_and(|a| a.is_changed());
+            || anchor.as_ref().is_some_and(|a| a.is_changed())
+            || (new_layers && lit.layers.is_none())
+            || waiting.contains(&entity)
+            // Its size may have changed.
+            || (!modified.is_empty()
+                && lit.size.is_none()
+                && sprite
+                    .as_ref()
+                    .is_some_and(|s| s.custom_size.is_none() && modified.contains(&s.image.id())));
         if !changed {
             continue;
         }
@@ -193,6 +269,11 @@ fn update_maps(
         let (flip_x, flip_y) = sprite.map_or((false, false), |s| (s.flip_x, s.flip_y));
         let alpha = sprite.map_or(1.0, |s| s.color.alpha());
         let anchor = anchor.map_or(Anchor::CENTER, |a| *a);
+        let size = lit.size.or_else(|| drawn_size(sprite?, region, &images));
+        if size.is_none() && sprite.is_some() {
+            unsized_sprites.insert(entity);
+        }
+        let layers = lit.layers.as_ref().unwrap_or(shared_layers);
 
         for map in SurfaceMap::ALL {
             let child = children
@@ -200,7 +281,9 @@ fn update_maps(
                 .flatten()
                 .copied()
                 .find(|&child| maps.get(child).is_ok_and(|m| m.0 == map));
-            let (Some(layers), Some(image)) = (map.layers(&lit.layers), lit.image(map)) else {
+            let (Some(size), Some(layers), Some(image)) =
+                (size, map.layers(layers), lit.image(map))
+            else {
                 if let Some(child) = child {
                     commands.entity(child).despawn();
                 }
@@ -221,7 +304,7 @@ fn update_maps(
                             color: Color::WHITE.with_alpha(alpha),
                             flip_x,
                             flip_y,
-                            custom_size: Some(lit.size),
+                            custom_size: Some(size),
                             rect: region,
                             ..default()
                         },
@@ -238,8 +321,8 @@ fn update_maps(
             child.insert((
                 Mesh2d(shared.square(&mut meshes)),
                 MeshMaterial2d(shared.material(&mut materials, image, kind, region)),
-                Transform::from_translation((-anchor.as_vec() * lit.size).extend(0.0))
-                    .with_scale((mirror * lit.size).extend(1.0)),
+                Transform::from_translation((-anchor.as_vec() * size).extend(0.0))
+                    .with_scale((mirror * size).extend(1.0)),
                 if alpha < 0.5 {
                     Visibility::Hidden
                 } else {
@@ -296,14 +379,18 @@ mod tests {
     /// A sprite with a normal and an emissive map.
     fn lit(app: &mut App) -> LitSprite {
         LitSprite {
-            size: Vec2::new(20.0, 10.0),
+            size: Some(Vec2::new(20.0, 10.0)),
             normals: Some(image(app)),
             emissive: Some(image(app)),
-            layers: LightSurfaces {
-                normals: Some(RenderLayers::layer(1)),
-                emissive: Some(RenderLayers::layer(2)),
-                ..default()
-            },
+            layers: Some(layers(1, 2)),
+            ..default()
+        }
+    }
+
+    fn layers(normals: usize, emissive: usize) -> LightSurfaces {
+        LightSurfaces {
+            normals: Some(RenderLayers::layer(normals)),
+            emissive: Some(RenderLayers::layer(emissive)),
             ..default()
         }
     }
@@ -355,9 +442,9 @@ mod tests {
         let mut lit = app.world_mut().get_mut::<LitSprite>(sprite).unwrap();
         lit.normals = Some(other.clone());
         lit.weather = Some(other.clone());
-        lit.layers.weather = Some(RenderLayers::layer(3));
+        lit.layers.as_mut().unwrap().weather = Some(RenderLayers::layer(3));
         lit.emissive = None;
-        lit.size = Vec2::splat(40.0);
+        lit.size = Some(Vec2::splat(40.0));
         app.update();
         assert_eq!(child(&app, sprite, SurfaceMap::Normals), first);
         assert_eq!(material(&app, sprite).texture, other);
@@ -412,6 +499,109 @@ mod tests {
         assert_eq!(glow.color.alpha(), 0.25);
         let anchor = app.world().get::<Anchor>(emissive).unwrap();
         assert_eq!(*anchor, Anchor::BOTTOM_LEFT);
+    }
+
+    /// How big `sprite`'s normal and emissive maps are drawn, if they are.
+    fn sizes(app: &App, sprite: Entity) -> [Option<Vec2>; 2] {
+        let world = app.world();
+        let normals = child(app, sprite, SurfaceMap::Normals);
+        let emissive = child(app, sprite, SurfaceMap::Emissive);
+        [
+            normals.map(|c| world.get::<Transform>(c).unwrap().scale.truncate()),
+            emissive.map(|c| world.get::<Sprite>(c).unwrap().custom_size.unwrap()),
+        ]
+    }
+
+    /// With no size of their own, maps are as big as Bevy draws the sprite,
+    /// from when that's known, and stay so.
+    #[test]
+    fn maps_are_as_big_as_their_sprite() {
+        let sized = |x: u32, y: u32| {
+            let mut image = Image::default();
+            image.texture_descriptor.size.width = x;
+            image.texture_descriptor.size.height = y;
+            image
+        };
+        let both = |x: f32, y: f32| [Some(Vec2::new(x, y)); 2];
+        let mut app = app();
+        let lit = LitSprite {
+            size: None,
+            ..lit(&mut app)
+        };
+        // An image that hasn't loaded yet.
+        let handle = app.world().resource::<Assets<Image>>().reserve_handle();
+        let sprite = Sprite::from_image(handle.clone());
+        let sprite = app.world_mut().spawn((lit.clone(), sprite)).id();
+        app.update();
+        app.update();
+        assert_eq!(sizes(&app, sprite), [None; 2]);
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        images.insert(&handle, sized(30, 12)).unwrap();
+        app.update();
+        assert_eq!(sizes(&app, sprite), both(30.0, 12.0));
+
+        // Another in its place, as when its file changes: heard of a frame on.
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        images.insert(&handle, sized(50, 40)).unwrap();
+        app.update();
+        app.update();
+        assert_eq!(sizes(&app, sprite), both(50.0, 40.0));
+
+        let change = |app: &mut App, change: fn(&mut Sprite)| {
+            change(&mut app.world_mut().get_mut::<Sprite>(sprite).unwrap());
+            app.update();
+            sizes(app, sprite)
+        };
+        let part = change(&mut app, |s| s.rect = Some(Rect::new(1.0, 2.0, 9.0, 5.0)));
+        assert_eq!(part, both(8.0, 3.0));
+        let custom = change(&mut app, |s| s.custom_size = Some(Vec2::new(7.0, 6.0)));
+        assert_eq!(custom, both(7.0, 6.0));
+        app.world_mut().get_mut::<LitSprite>(sprite).unwrap().size = Some(Vec2::splat(3.0));
+        app.update();
+        assert_eq!(sizes(&app, sprite), both(3.0, 3.0));
+
+        // With no sprite, there's nothing to go by.
+        let alone = app.world_mut().spawn(lit).id();
+        app.update();
+        assert_eq!(sizes(&app, alone), [None; 2]);
+    }
+
+    /// With no layers of their own, maps go on those that cameras draw them
+    /// from, as cameras come, change and go.
+    #[test]
+    fn maps_go_on_the_cameras_layers() {
+        let mut app = app();
+        let lit = LitSprite {
+            layers: None,
+            ..lit(&mut app)
+        };
+        let sprite = app.world_mut().spawn(lit).id();
+        let drawn = |app: &mut App| {
+            app.update();
+            [SurfaceMap::Normals, SurfaceMap::Emissive].map(|map| {
+                let child = child(app, sprite, map)?;
+                app.world().get::<RenderLayers>(child).cloned()
+            })
+        };
+        assert_eq!(drawn(&mut app), [None, None]);
+        let camera = app.world_mut().spawn(layers(1, 2)).id();
+        let [one, two, three] = [1, 2, 3].map(|layer| Some(RenderLayers::layer(layer)));
+        assert_eq!(drawn(&mut app), [one.clone(), two.clone()]);
+
+        // Another camera with layers of its own for one of them.
+        let other = app.world_mut().spawn(LightSurfaces {
+            emissive: three.clone(),
+            ..default()
+        });
+        let other = other.id();
+        let either = Some(RenderLayers::from_layers(&[2, 3]));
+        assert_eq!(drawn(&mut app), [one, either]);
+
+        app.world_mut().despawn(camera);
+        assert_eq!(drawn(&mut app), [None, three]);
+        app.world_mut().entity_mut(other).insert(layers(4, 5));
+        let [four, five] = [4, 5].map(|layer| Some(RenderLayers::layer(layer)));
+        assert_eq!(drawn(&mut app), [four, five]);
     }
 
     /// Sprites with the same map draw it with one material, dropped with the

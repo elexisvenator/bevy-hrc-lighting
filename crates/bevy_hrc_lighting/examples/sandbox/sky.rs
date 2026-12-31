@@ -1,10 +1,10 @@
 //! Light from outside the grid: the edge ring and the sun pass.
 
 use bevy::prelude::*;
-use bevy_hrc_lighting::{EdgeRing, LightSun};
+use bevy_hrc_lighting::{EdgeRing, LightShapes, LightSun, Material, Shape};
 
-use crate::UNITS_PER_METRE;
 use crate::settings::Settings;
+use crate::{UNITS_PER_METRE, WORLD};
 
 /// The light from outside the grid (`O` cycles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,23 +52,45 @@ impl Sky {
 const SUN_LIGHT: Vec3 = Vec3::new(1.0, 0.95, 0.85);
 const SUN_BRIGHTNESS: f32 = 3.0 * std::f32::consts::TAU;
 /// The floor's bounce: emission per metre crossed per unit of the sun's
-/// fluence, turned into per cell for each cell size.
+/// fluence.
 const BOUNCE_PER_METRE: f32 = 0.015;
 /// Towards the sun at the start: the left of the screen, 20° above it.
 pub const START_SUN_ANGLE: f32 = std::f32::consts::PI - 0.35;
 
-/// The sun a grid of `cell_size` world units gets (1 for a follow's, whose
-/// bounce is per world unit): none unless the sky has one.
-pub fn grid_sun(settings: &Settings, cell_size: f32) -> Option<LightSun> {
+/// The sun, unless the sky has none.
+pub fn grid_sun(settings: &Settings) -> Option<LightSun> {
     settings.sky.sun().then(|| LightSun {
         towards: Dir2::from_angle(settings.sun_angle),
         light: SUN_LIGHT * SUN_BRIGHTNESS,
         bounce: if settings.sun_bounce {
-            BOUNCE_PER_METRE * cell_size / UNITS_PER_METRE
+            BOUNCE_PER_METRE / UNITS_PER_METRE
         } else {
             0.0
         },
     })
+}
+
+/// Open space round the canvas.
+#[derive(Component)]
+pub struct Surroundings;
+
+/// Open space on every side of the canvas, for grids that reach past it: light
+/// from outside comes in only where a grid's edge is open. On its own rather
+/// than as the grids' background, which would open the rooms up too.
+pub fn surroundings() -> impl Bundle {
+    // Past the edge of any grid that follows the camera, zoomed right out.
+    const DEPTH: f32 = 16.0 * WORLD;
+    let away = (WORLD + DEPTH) / 2.0;
+    let long = WORLD + 2.0 * DEPTH;
+    let sides = [
+        (Vec2::new(0.0, away), Vec2::new(long, DEPTH)),
+        (Vec2::new(0.0, -away), Vec2::new(long, DEPTH)),
+        (Vec2::new(away, 0.0), Vec2::new(DEPTH, WORLD)),
+        (Vec2::new(-away, 0.0), Vec2::new(DEPTH, WORLD)),
+    ];
+    let open =
+        sides.map(|(centre, size)| Shape::rect(centre, size, Material::EMPTY).with_open(1.0));
+    (Surroundings, LightShapes(open.to_vec()))
 }
 
 /// A planet's glow from the left of the screen: dim blue-white over a broad

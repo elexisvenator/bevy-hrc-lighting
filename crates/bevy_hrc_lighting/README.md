@@ -7,7 +7,7 @@
 ```rust,no_run
 use bevy::camera::Hdr;
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
 
 fn main() {
     App::new()
@@ -18,8 +18,7 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     // A camera lit by grids that follow it.
-    let grid = LightGrid::new(UVec2::splat(64), 1.0);
-    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    commands.spawn((Camera2d, Hdr, LightFollow::default()));
     // Something to light: any sprite will do.
     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
     // A wall and a lamp.

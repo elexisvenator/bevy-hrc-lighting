@@ -88,6 +88,11 @@ impl SceneChoice {
         }
     }
 
+    /// Whether open space surrounds it, rather than more floor.
+    pub fn in_space(self) -> bool {
+        self != Self::Demo
+    }
+
     /// The light from outside it starts with.
     pub fn sky(self) -> Sky {
         match self {

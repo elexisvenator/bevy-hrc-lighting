@@ -568,13 +568,13 @@ fn read_u64s(gpu: &Headless, buffer: &wgpu::Buffer) -> Vec<u64> {
 }
 
 /// Times `Painter` drawing `count` shapes (a third each lamps, walls and
-/// triangles, scattered over the grid) and, with `layer`, a 1024² layer
-/// over the whole grid.
+/// triangles, scattered over the grid) and, with a 1024² layer
+/// over the whole grid, upright and turned.
 fn paint_timings(gpu: &Headless, rounds: usize) {
-    use glam::{Vec2, Vec3};
+    use glam::{Affine2, Vec2, Vec3};
     use hrc_lighting::Material;
     use hrc_lighting::gpu::{Background, GpuLayer, Painter};
-    use hrc_lighting::shapes::{Placement, Shape};
+    use hrc_lighting::shapes::{Placement, Shape, over_rect};
 
     const DRAWS: u32 = 200;
     let layer_texture = || {
@@ -606,7 +606,7 @@ fn paint_timings(gpu: &Headless, rounds: usize) {
         seed ^= seed << 5;
         seed as f32 / u32::MAX as f32
     };
-    println!("\ngrid   shapes  layer    ms a draw");
+    println!("\ngrid   shapes  layer      ms a draw");
     for size in [512, 1024] {
         let placement = Placement::centred(Vec2::ZERO, UVec2::splat(size), 1.0);
         let half = size as f32 / 2.0;
@@ -628,16 +628,17 @@ fn paint_timings(gpu: &Headless, rounds: usize) {
                     shape.in_grid(&placement, &mut Lobes::default())
                 })
                 .collect();
-            for layer in [false, true] {
+            for layer in ["none", "upright", "turned"] {
+                let turn = if layer == "turned" { 0.4 } else { 0.0 };
                 let layers = [GpuLayer {
                     emission: &lev,
                     absorption: &lav,
                     surface: None,
                     size: UVec2::splat(1024),
-                    min: Vec2::splat(-half),
-                    max: Vec2::splat(half),
+                    over: Affine2::from_angle(turn)
+                        * over_rect(Vec2::splat(-half), Vec2::splat(half)),
                 }];
-                let layers: &[GpuLayer] = if layer { &layers } else { &[] };
+                let layers: &[GpuLayer] = if layer == "none" { &[] } else { &layers };
                 let mut best = f64::MAX;
                 for _ in 0..rounds.max(1) + 1 {
                     let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -658,10 +659,7 @@ fn paint_timings(gpu: &Headless, rounds: usize) {
                     gpu.device.poll(PollType::wait_indefinitely()).unwrap();
                     best = best.min(start.elapsed().as_secs_f64() * 1e3 / f64::from(DRAWS));
                 }
-                println!(
-                    "{size}²  {count:>7}  {:<5}  {best:>9.4}",
-                    if layer { "yes" } else { "no" }
-                );
+                println!("{size}²  {count:>7}  {layer:<7}  {best:>9.4}");
             }
         }
     }

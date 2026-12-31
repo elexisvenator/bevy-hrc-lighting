@@ -5,9 +5,11 @@
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
+#[cfg(feature = "sprites")]
+use super::LitSprite;
 use super::{
-    LightFollow, LightGrid, LightLayer, LightMask, LightShape, LightShapes, LightSurfaces,
-    LightView, LitSprite, RadianceCascades2d, SurfaceMap,
+    LightDirection, LightFollow, LightGrid, LightLayer, LightMask, LightShape, LightShapes,
+    LightSurfaces, LightView, RadianceCascades2d, SurfaceMap,
 };
 
 pub(super) fn build(app: &mut App) {
@@ -25,6 +27,7 @@ enum Problem {
     NotLit,
     NoGrid,
     NotOrthographic,
+    TurnedPastGrid,
     NoShading,
     NormalsNeedDirection,
     ShadowsNeedDirection,
@@ -32,7 +35,9 @@ enum Problem {
     ShadowsNeedLength,
     SunNeedsSpace,
     AimNeedsAimed,
+    #[cfg(feature = "sprites")]
     SpriteNeedsLayers,
+    #[cfg(feature = "sprites")]
     SpriteNeedsSize,
 }
 
@@ -48,14 +53,17 @@ impl Problem {
             Self::NotOrthographic => {
                 "this camera isn't lit: LightFollow needs an orthographic Projection"
             }
+            Self::TurnedPastGrid => {
+                "this camera is turned, so its corners may reach past the grids that follow it. Set LightFollow::turns"
+            }
             Self::NoShading => {
                 "LightSurfaces do nothing while the camera's RadianceCascades2d::shading is None"
             }
             Self::NormalsNeedDirection => {
-                "normal maps look flat (only their height counts) unless the grid's settings.direction is LightDirection::Mean or more"
+                "normal maps look flat (only their height counts) unless the grid's lighting.direction is LightDirection::Mean or more"
             }
             Self::ShadowsNeedDirection => {
-                "Shading::shadows does nothing unless the grid's settings.direction is LightDirection::Mean or more"
+                "Shading::shadows does nothing unless the grid's lighting.direction is LightDirection::Mean or more"
             }
             Self::ShadowsNeedNormals => {
                 "Shading::shadows does nothing without LightSurfaces::normals on the camera: height in that map casts them"
@@ -64,15 +72,19 @@ impl Problem {
                 "Shading::shadows does nothing while Shading::height or Shading::shadow_length is 0"
             }
             Self::SunNeedsSpace => {
-                "LightGrid::sun lights nothing: it comes in through open space at the grid's edge, and there is none. Set the grid's background to Background::SPACE, or give shapes or layers some openness"
+                "GridLighting::sun lights nothing: it comes in through open space at the grid's edge, and there is none. Set the lighting's background to Background::SPACE, or give shapes or layers some openness"
             }
             Self::AimNeedsAimed => {
-                "this aimed shape shines all round: no LightGrid has settings.aimed on"
+                "this aimed shape shines all round: no grid's lighting has aimed on"
             }
+            #[cfg(feature = "sprites")]
             Self::SpriteNeedsLayers => {
-                "a map of this LitSprite isn't drawn: LitSprite::layers has none for that kind of map. Give it the camera's LightSurfaces"
+                "a map of this LitSprite isn't drawn: there are no layers for that kind. Give the camera LightSurfaces with some, or set LitSprite::layers"
             }
-            Self::SpriteNeedsSize => "this LitSprite's maps aren't drawn: its size is 0",
+            #[cfg(feature = "sprites")]
+            Self::SpriteNeedsSize => {
+                "this LitSprite's maps aren't drawn: it has no size. Give it a Sprite to go by, or set LitSprite::size"
+            }
         }
     }
 }
@@ -100,9 +112,10 @@ fn find_problems(
             Entity,
             &Camera,
             &Projection,
+            &GlobalTransform,
             Option<&RadianceCascades2d>,
             Option<&LightSurfaces>,
-            Has<LightFollow>,
+            Option<&LightFollow>,
         ),
         OnCameras,
     >,
@@ -110,7 +123,8 @@ fn find_problems(
     shapes: Query<(Entity, &LightShape)>,
     several: Query<(Entity, &LightShapes)>,
     layers: Query<(), With<LightLayer>>,
-    sprites: Query<(Entity, &LitSprite)>,
+    #[cfg(feature = "sprites")] sprites: Query<(Entity, &LitSprite, Has<Sprite>)>,
+    #[cfg(feature = "sprites")] surfaces: Query<&LightSurfaces>,
 ) {
     problems.frame += 1;
     if !problems.frame.is_multiple_of(EVERY) {
@@ -122,20 +136,30 @@ fn find_problems(
         .iter()
         .flat_map(|(entity, shapes)| shapes.0.iter().map(move |shape| (entity, shape)));
     let shapes = || one.clone().chain(several.clone());
-    for (entity, camera, projection, lit, surfaces, follows) in &cameras {
+    for (entity, camera, projection, transform, lit, surfaces, follow) in &cameras {
         if camera.is_active {
+            if follow.is_some_and(|follow| !follow.turns) && turned(transform) {
+                found.push((entity, Problem::TurnedPastGrid));
+            }
             let grid = lit.and_then(|lit| grids.get(lit.grid).ok());
             let grid = grid.map(|(_, grid)| grid);
             let orthographic = matches!(projection, Projection::Orthographic(_));
-            on_camera(lit, grid, surfaces, follows, orthographic, |problem| {
-                found.push((entity, problem));
-            });
+            on_camera(
+                lit,
+                grid,
+                surfaces,
+                follow.is_some(),
+                orthographic,
+                |problem| {
+                    found.push((entity, problem));
+                },
+            );
         }
     }
     for (entity, grid) in &grids {
         // Layers' openness is in images that may only be on the GPU.
-        if grid.sun.is_some_and(|sun| sun.light != Vec3::ZERO)
-            && grid.background.open <= 0.0
+        if grid.lighting.sun.is_some_and(|sun| sun.light != Vec3::ZERO)
+            && grid.lighting.background.open <= 0.0
             && layers.is_empty()
             && !shapes().any(|(_, shape)| shape.open > 0.0)
         {
@@ -143,21 +167,28 @@ fn find_problems(
         }
     }
     if !grids.is_empty() {
-        let aimed = grids.iter().any(|(_, grid)| grid.settings.aimed);
+        let aimed = grids.iter().any(|(_, grid)| grid.lighting.aimed);
         for (entity, shape) in shapes() {
             if shape.aim.is_some() && !aimed {
                 found.push((entity, Problem::AimNeedsAimed));
             }
         }
     }
-    for (entity, sprite) in &sprites {
+    #[cfg(feature = "sprites")]
+    let shared = LightSurfaces::all(surfaces);
+    #[cfg(feature = "sprites")]
+    for (entity, sprite, drawn) in &sprites {
+        let layers = sprite.layers.as_ref().unwrap_or(&shared);
+        let sized = sprite
+            .size
+            .map_or(drawn, |size| size.x != 0.0 && size.y != 0.0);
         for map in SurfaceMap::ALL {
             if sprite.image(map).is_none() {
                 continue;
             }
-            if map.layers(&sprite.layers).is_none() {
+            if map.layers(layers).is_none() {
                 found.push((entity, Problem::SpriteNeedsLayers));
-            } else if sprite.size.x == 0.0 || sprite.size.y == 0.0 {
+            } else if !sized {
                 found.push((entity, Problem::SpriteNeedsSize));
             }
         }
@@ -170,6 +201,14 @@ fn find_problems(
         }
         problems.found.insert(problem);
     }
+}
+
+/// Whether a camera is turned further than shaking it would, and not just upside
+/// down.
+fn turned(transform: &GlobalTransform) -> bool {
+    const SHAKE: f32 = 0.2;
+    let right = transform.affine().matrix3.x_axis.truncate();
+    right.normalize_or_zero().y.abs() > SHAKE
 }
 
 /// What does nothing on a camera lit as `lit` says, by `grid` if that's
@@ -210,13 +249,13 @@ fn on_camera(
         if !normals {
             found(Problem::ShadowsNeedNormals);
         }
-        if !grid.settings.directional() {
+        if grid.lighting.direction == LightDirection::None {
             found(Problem::ShadowsNeedDirection);
         }
         if shading.height <= 0.0 || shading.shadow_length <= 0.0 {
             found(Problem::ShadowsNeedLength);
         }
-    } else if normals && !grid.settings.directional() {
+    } else if normals && grid.lighting.direction == LightDirection::None {
         found(Problem::NormalsNeedDirection);
     }
 }
@@ -226,7 +265,7 @@ mod tests {
     use bevy::camera::visibility::RenderLayers;
 
     use super::*;
-    use crate::{Aim, Background, LightDirection, LightSun, Material, Shading, Shape};
+    use crate::{Aim, Background, LightSun, Material, Shading, Shape};
 
     /// What's warned about once `set_up` has run for a while.
     fn warned(set_up: impl FnOnce(&mut World)) -> Vec<Problem> {
@@ -243,7 +282,7 @@ mod tests {
 
     fn grid(direction: LightDirection) -> LightGrid {
         let mut grid = LightGrid::new(UVec2::splat(64), 1.0);
-        grid.settings.direction = direction;
+        grid.lighting.direction = direction;
         grid
     }
 
@@ -281,25 +320,32 @@ mod tests {
     fn nothing_missing_warns_of_nothing() {
         let found = warned(|world| {
             let mut grid = grid(LightDirection::Mean);
-            grid.settings.aimed = true;
-            grid.background = Background::SPACE;
-            grid.sun = Some(LightSun::new(Dir2::X, Vec3::ONE));
+            grid.lighting.aimed = true;
+            grid.lighting.background = Background::SPACE;
+            grid.lighting.sun = Some(LightSun::new(Dir2::X, Vec3::ONE));
             shaded(world, grid, Some(shadows()));
             world.spawn(aimed());
+            #[cfg(feature = "sprites")]
             world.spawn(LitSprite {
-                size: Vec2::ONE,
+                size: Some(Vec2::ONE),
                 normals: Some(Handle::default()),
-                layers: LightSurfaces {
+                layers: Some(LightSurfaces {
                     normals: Some(RenderLayers::layer(1)),
                     ..default()
-                },
+                }),
                 ..default()
             });
-            // Following, but with no viewport yet; and lighting turned off.
+            // Taking its sprite's size and the camera's layers.
+            #[cfg(feature = "sprites")]
             world.spawn((
-                Camera2d,
-                LightFollow::new(LightGrid::new(UVec2::splat(64), 1.0)),
+                Sprite::default(),
+                LitSprite {
+                    normals: Some(Handle::default()),
+                    ..default()
+                },
             ));
+            // Following, but with no viewport yet; and lighting turned off.
+            world.spawn((Camera2d, LightFollow::default()));
             world.spawn((
                 Camera2d,
                 RadianceCascades2d {
@@ -325,11 +371,34 @@ mod tests {
         });
         assert_eq!(found, [Problem::NoGrid]);
         let found = warned(|world| {
-            let grid = LightGrid::new(UVec2::splat(64), 1.0);
             let projection = Projection::Perspective(default());
-            world.spawn((Camera2d, projection, LightFollow::new(grid)));
+            world.spawn((Camera2d, projection, LightFollow::default()));
         });
         assert_eq!(found, [Problem::NotOrthographic]);
+    }
+
+    /// Only when it's turned further than a shake, and its grids aren't made for
+    /// that.
+    #[test]
+    fn cameras_turned_past_their_grids_are_warned_about() {
+        let turned = |degrees: f32, turns: bool| {
+            warned(|world| {
+                let turn = Quat::from_rotation_z(degrees.to_radians());
+                world.spawn((
+                    Camera2d,
+                    // Nothing here works it out from the `Transform`.
+                    GlobalTransform::from(Transform::from_rotation(turn)),
+                    LightFollow { turns, ..default() },
+                ));
+            })
+        };
+        for degrees in [0.0, 5.0, -5.0, 180.0] {
+            assert_eq!(turned(degrees, false), [], "{degrees}°");
+        }
+        for degrees in [30.0, 90.0, 200.0] {
+            assert_eq!(turned(degrees, false), [Problem::TurnedPastGrid]);
+            assert_eq!(turned(degrees, true), []);
+        }
     }
 
     #[test]
@@ -367,7 +436,7 @@ mod tests {
     fn suns_and_aimed_lamps_that_do_nothing_are_warned_about() {
         let sunny = || {
             let mut grid = grid(LightDirection::None);
-            grid.sun = Some(LightSun::new(Dir2::X, Vec3::ONE));
+            grid.lighting.sun = Some(LightSun::new(Dir2::X, Vec3::ONE));
             grid
         };
         let found = warned(|world| {
@@ -399,23 +468,39 @@ mod tests {
         assert_eq!(found, [Problem::AimNeedsAimed]);
     }
 
+    #[cfg(feature = "sprites")]
     #[test]
     fn lit_sprites_whose_maps_dont_show_are_warned_about() {
         let sprite = |size, layer: Option<usize>| LitSprite {
             size,
             normals: Some(Handle::default()),
-            layers: LightSurfaces {
-                normals: layer.map(RenderLayers::layer),
+            layers: layer.map(|layer| LightSurfaces {
+                normals: Some(RenderLayers::layer(layer)),
                 ..default()
-            },
+            }),
             ..default()
         };
         let found = warned(|world| {
-            world.spawn(sprite(Vec2::ONE, None));
+            world.spawn(sprite(Some(Vec2::ONE), None));
         });
         assert_eq!(found, [Problem::SpriteNeedsLayers]);
         let found = warned(|world| {
-            world.spawn(sprite(Vec2::ZERO, Some(1)));
+            // It says so itself, whatever cameras have.
+            let none = Some(LightSurfaces::default());
+            let layers = sprite(None, Some(1)).layers;
+            world.spawn(layers.unwrap());
+            world.spawn(LitSprite {
+                layers: none,
+                ..sprite(Some(Vec2::ONE), None)
+            });
+        });
+        assert!(found.contains(&Problem::SpriteNeedsLayers));
+        let found = warned(|world| {
+            world.spawn(sprite(Some(Vec2::ZERO), Some(1)));
+        });
+        assert_eq!(found, [Problem::SpriteNeedsSize]);
+        let found = warned(|world| {
+            world.spawn(sprite(None, Some(1)));
         });
         assert_eq!(found, [Problem::SpriteNeedsSize]);
     }
