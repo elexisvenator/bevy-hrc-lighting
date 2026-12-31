@@ -5,32 +5,47 @@
 use glam::IVec2;
 
 use super::hrc::{self, Settings};
-use crate::sun::{SunLines, step_transmittance};
+use crate::sun::{Strip, SunLines, how_open, step_transmittance};
 use crate::{EdgeRing, Fluence, Material, Medium, Scene, Sun};
 
 /// Each cell's visibility of a sun towards `angle`, row by row: the light
-/// that gets to it along its line from the grid's edge, starting at 1 where
-/// the line's first cell is open space and 0 where it isn't.
+/// that gets to it along the two lines beside it from the grid's edge, all of
+/// it where those start in open space and none where they don't.
 ///
 /// A cell's own absorption doesn't count against it, only that of the cells
 /// before it, so a wall's face towards the sun is lit.
 pub fn visibility(scene: &impl Medium, angle: f32) -> Vec<f32> {
     let size = scene.size();
     let lines = SunLines::new(size, angle);
-    let mut out = vec![0.0; (size.x * size.y) as usize];
+    // The light, and the most there could be.
+    let mut out = vec![(0.0, 0.0); (size.x * size.y) as usize];
     for line in 0..lines.count {
-        let mut through = None;
+        let mut strip = None;
         for k in 0..lines.steps {
-            let Some(cell) = lines.cell(size, line, k) else {
+            let (minor, next) = lines.at(line, k);
+            let beside = [minor, minor + 1].map(|minor| lines.cell(minor, k));
+            let [Some(a), Some(b)] = beside else {
                 continue;
             };
-            let i = (cell.y as u32 * size.x + cell.x as u32) as usize;
-            let arriving = *through.get_or_insert(f32::from(u8::from(scene.open(cell))));
-            out[i] = arriving;
-            through = Some(arriving * step_transmittance(scene.get(cell).absorption, lines.step));
+            let arriving = *strip.get_or_insert_with(|| {
+                let open = [a, b].map(|cell| f32::from(u8::from(scene.open(cell))));
+                Strip::WHOLE.cut(open, next)
+            });
+            let through =
+                [a, b].map(|cell| step_transmittance(scene.get(cell).absorption, lines.step));
+            let seen = arriving.seen_from(through.map(how_open), next);
+            for (minor, (light, most)) in [minor, minor + 1].into_iter().zip(seen) {
+                if (0..lines.across as i32).contains(&minor)
+                    && let Some(cell) = lines.cell(minor, k)
+                {
+                    let sum = &mut out[(cell.y as u32 * size.x + cell.x as u32) as usize];
+                    *sum = (sum.0 + light, sum.1 + most);
+                }
+            }
+            strip = Some(arriving.past(through, next));
         }
     }
-    out
+    out.iter().map(|(light, most)| light / most).collect()
 }
 
 /// `scene` with the sun's bounce added to the emission of every sunlit cell
@@ -126,6 +141,29 @@ mod tests {
         }
     }
 
+    /// The sun grazing a wall lights the ground beside it evenly, whatever the
+    /// angle: what the wall cuts off a strip is only missing past it.
+    #[test]
+    fn grazed_walls_are_lit_evenly() {
+        let mut scene = Scene::new(SIZE);
+        for y in 0..SIZE as i32 {
+            for x in 0..SIZE as i32 {
+                scene.set_open(IVec2::new(x, y), true);
+            }
+        }
+        scene.fill_rect(IVec2::new(0, 16), IVec2::new(32, 18), Material::wall());
+        for i in 1..12 {
+            let angle = -(i as f32) * 0.07;
+            let seen = visibility(&scene, angle);
+            for x in 0..SIZE as i32 {
+                for y in [14, 15] {
+                    let lit = at(&seen, x, y);
+                    assert!((lit - 1.0).abs() < 1e-5, "{angle}, {x} {y}: {lit}");
+                }
+            }
+        }
+    }
+
     /// Smoke dims the light by the distance crossed, longer on a slant.
     #[test]
     fn smoke_dims_by_the_distance_crossed() {
@@ -215,11 +253,7 @@ mod tests {
                 for x in 0..SIZE as i32 {
                     let (from, to) = (IVec2::new(x, y), IVec2::new(last - y, x));
                     let (u, v) = (at(&a, from.x, from.y), at(&b, to.x, to.y));
-                    // Rounding the drift can shift a line by a cell at a
-                    // shadow's edge, so compare where both sides agree.
-                    if angle == 0.0 {
-                        assert!((u - v).abs() < 1e-6, "{angle} {from}: {u} vs {v}");
-                    }
+                    assert!((u - v).abs() < 1e-4, "{angle} {from}: {u} vs {v}");
                 }
             }
             let (sa, sb): (f32, f32) = (a.iter().sum(), b.iter().sum());

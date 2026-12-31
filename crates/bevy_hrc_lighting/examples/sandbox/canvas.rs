@@ -67,7 +67,7 @@ pub struct CanvasImages {
 }
 
 /// Four half floats.
-fn halves(values: [f32; 4]) -> [u8; 8] {
+pub fn halves(values: [f32; 4]) -> [u8; 8] {
     let mut bytes = [0; 8];
     for (i, v) in values.into_iter().enumerate() {
         bytes[2 * i..2 * i + 2].copy_from_slice(&half::f16::from_f32(v).to_le_bytes());

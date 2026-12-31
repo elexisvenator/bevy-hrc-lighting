@@ -101,9 +101,9 @@ fn span_count(span: u32) -> u32 {
     return span >> 16u;
 }
 
-/// Threads per workgroup in the HRC passes (`WORKGROUP` in the engine). 256
-/// measured the same as 64 and 128 up to 1024², and 4% faster at 2048².
-const WORKGROUP: u32 = 256u;
+/// Threads per workgroup in the HRC passes (`WORKGROUP` in the engine). 256 and
+/// 32 measured 5 and 9% slower at 1024², and 64 1%.
+const WORKGROUP: u32 = 128u;
 
 /// The first level whose probes, for rays and cones, are on every other row
 /// (even ones), as in `rays.rs`, which says why.
@@ -138,13 +138,9 @@ fn ray_offset(n: u32, k: u32) -> vec2<i32> {
     return vec2(s, 2 * i32(k) - s);
 }
 
-fn centre(probe: vec2<i32>) -> vec2<f32> {
-    return vec2<f32>(probe) + 0.5;
-}
-
 /// Whether local cell `probe` is inside the grid.
 fn inside(probe: vec2<i32>) -> bool {
-    return all(probe >= vec2(0)) && all(probe < grid());
+    return all(vec2<u32>(probe) < vec2(WIDTH, HEIGHT));
 }
 
 /// Probe columns stored at level `n`: those inside the grid but column 0.
@@ -206,8 +202,7 @@ fn max_ray_rows(n: u32) -> u32 {
 /// level's rows.
 fn ray_slot(n: u32, probe: vec2<i32>, k: u32) -> i32 {
     let row = probe.y + max(ray_rise(n, k), 0);
-    let rows = ray_rows(n, k);
-    if probe.x <= 0 || probe.x >= i32(WIDTH) || row < 0 || row >= i32(rows) {
+    if u32(probe.x - 1) >= WIDTH - 1u || u32(row) >= ray_rows(n, k) {
         return -1;
     }
     let column = column_of(probe.x, n);
@@ -218,6 +213,12 @@ fn ray_slot(n: u32, probe: vec2<i32>, k: u32) -> i32 {
 /// `column`.
 fn ray_start(n: u32, k: u32, column: u32) -> u32 {
     return ((kept_after() * ray_count(n) + k) * columns(n) + column) * max_ray_rows(n);
+}
+
+/// How far after a ray's slot at level `n` its light that shines one way is
+/// kept, with `aimed`: after all the level's rays (`storage.wesl`).
+fn aimed_after(n: u32) -> u32 {
+    return select(1u, 2u, PAIRED) * ray_count(n) * columns(n) * max_ray_rows(n);
 }
 
 /// The slot of the first stored row of cone `c`.

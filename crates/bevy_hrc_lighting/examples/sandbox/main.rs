@@ -7,16 +7,18 @@
 //!
 //! It starts on the gallery: nine bays, each showing one thing the lighting
 //! does, with a label saying what and which keys go with it. The panel's
-//! Scene menu switches to nine more, to two rooms and a corridor, and to a
-//! U-shaped hull in open space. Paint over any of them.
+//! Scene menu switches to nine more, to rooms with people and furniture, to
+//! two rooms and a corridor, and to a U-shaped hull in open space. Paint over any of them.
 //!
 //! - [`canvas`]: the painting and the images made from it.
 //! - [`kinds`]: what a canvas cell can be.
 //! - [`scenes`]: the pictures it starts from.
 //! - [`lamps`]: lamps that move, flicker and follow the power.
 //! - [`sky`]: light from outside the grid.
+//! - [`smoke`]: clouds of coloured smoke.
 //! - [`settings`]: everything that can be changed while it runs, and keys.
 //! - [`panel`]: the panel of controls for them.
+//! - [`fps`]: its graph of the frame rate.
 //!
 //! A light range (`L`, `--range`) is in metres, at 16 world units a metre,
 //! and turned into cells for the grid's cell size. The panel says what each
@@ -27,6 +29,7 @@
 //! project's web page around it.
 
 mod canvas;
+mod fps;
 mod kinds;
 mod lamps;
 mod options;
@@ -34,7 +37,10 @@ mod panel;
 mod scenes;
 mod settings;
 mod sky;
+mod smoke;
 mod swatches;
+
+use std::time::Duration;
 
 use bevy::camera::Hdr;
 use bevy::camera::visibility::RenderLayers;
@@ -48,20 +54,24 @@ use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Capturing, Screenshot, save_to_disk};
 use bevy::sprite::{Anchor, Text2dShadow};
+use bevy::time::TimeUpdateStrategy;
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
+use bevy::winit::WinitSettings;
 use bevy_hrc_lighting::{
-    GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightSurfaceCamera,
-    LightingPlugin, RadianceCascades2d,
+    GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightLobes,
+    LightSurfaceCamera, LightingPlugin, RadianceCascades2d,
 };
 use hrc_lighting::Bounce;
 use hrc_lighting::scene::SIDE_STEP;
 
 use canvas::{Canvas, canvas_images, canvas_to_world, write_canvas};
-use lamps::{Lamp, animate_lamps, spawn_lamps};
-use options::{CELL_SIZES, Options};
+use lamps::{LOBES, Lamp, animate_lamps, spawn_lamps, steady_lamps};
+use options::{CELL_SIZES, Options, START_ZOOM};
 use panel::{PanelPlugin, PointerOnPanel};
+use scenes::SceneChoice;
 use settings::{Drag, Settings, cell_units};
 use sky::{Sky, grid_sun};
+use smoke::{Smoke, spawn_clouds};
 use swatches::{SwatchSprite, light_surfaces, spawn_swatches};
 
 /// The canvas's side in world units.
@@ -81,13 +91,15 @@ fn main() {
     } else {
         WindowMode::Windowed
     };
-    let present_mode = if options.vsync {
-        PresentMode::AutoVsync
-    } else {
-        PresentMode::AutoNoVsync
-    };
+    let present_mode = present_mode(!options.vsync);
+    let time = options
+        .step
+        .map_or_else(TimeUpdateStrategy::default, |step| {
+            TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(step))
+        });
     App::new()
         .insert_resource(Settings::from(&options))
+        .insert_resource(time)
         .insert_resource(options)
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -111,24 +123,54 @@ fn main() {
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
         ))
         .insert_resource(ClearColor(Color::BLACK))
+        .insert_resource(LightLobes(LOBES.to_vec()))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
             (
                 settings::keys,
-                apply.run_if(resource_changed::<Settings>),
+                (apply, cap_frames).run_if(resource_changed::<Settings>),
                 mouse_view,
                 autopilot,
                 canvas::paint,
                 write_painting,
                 sync_scene,
                 animate_lamps,
+                steady_lamps,
                 swatches::drive,
+                smoke::churn,
                 capture,
             )
                 .chain(),
         )
         .run();
+}
+
+fn present_mode(uncapped: bool) -> PresentMode {
+    if uncapped {
+        PresentMode::AutoNoVsync
+    } else {
+        PresentMode::AutoVsync
+    }
+}
+
+/// Has frames wait for the display, or not.
+fn cap_frames(
+    settings: Res<Settings>,
+    mut window: Single<&mut Window>,
+    mut updates: ResMut<WinitSettings>,
+) {
+    let mode = present_mode(settings.uncapped);
+    if window.present_mode == mode && !settings.is_added() {
+        return;
+    }
+    window.present_mode = mode;
+    // Otherwise it's held to 60 while another window has the focus.
+    *updates = if settings.uncapped {
+        WinitSettings::continuous()
+    } else {
+        WinitSettings::game()
+    };
 }
 
 /// The camera that's lit and painted through.
@@ -257,7 +299,15 @@ fn sync_scene(
     options: Res<Options>,
     settings: Res<Settings>,
     mut canvas: ResMut<Canvas>,
-    old: Query<Entity, Or<(With<Lamp>, With<SceneLabel>, With<SwatchSprite>)>>,
+    old: Query<
+        Entity,
+        Or<(
+            With<Lamp>,
+            With<SceneLabel>,
+            With<SwatchSprite>,
+            With<Smoke>,
+        )>,
+    >,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -277,6 +327,7 @@ fn sync_scene(
         &contents.swatches,
         options.grime,
     );
+    spawn_clouds(&mut commands, &mut images, &contents.clouds);
     for label in contents.labels {
         commands.spawn((
             SceneLabel,
@@ -285,7 +336,8 @@ fn sync_scene(
             TextColor(Color::srgb(0.95, 0.95, 0.9)),
             Text2dShadow::default(),
             Anchor::TOP_LEFT,
-            Transform::from_translation(canvas_to_world(label.at).extend(10.0)),
+            Transform::from_translation(canvas_to_world(label.at).extend(10.0))
+                .with_scale(Vec3::splat(canvas.scene.view().zoom / START_ZOOM)),
             shown(settings.labels),
             RenderLayers::layer(OVERLAY_LAYER),
         ));
@@ -346,10 +398,19 @@ fn capture(
                 println!("{path}: {ms:.3} ms");
             }
         }
+    }
+    let last = options.frames + options.shots;
+    if (options.frames..last).contains(&*frame) {
+        let path = if options.shots > 1 {
+            let (name, kind) = path.rsplit_once('.').unwrap_or((path, "png"));
+            format!("{name}-{:02}.{kind}", *frame - options.frames)
+        } else {
+            path.clone()
+        };
         commands
             .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path.clone()));
-    } else if *frame > options.frames + 2 && capturing.is_empty() {
+            .observe(save_to_disk(path));
+    } else if *frame > last + 1 && capturing.is_empty() {
         exit.write(AppExit::Success);
     }
 }
@@ -387,8 +448,17 @@ fn apply(
     >,
     mut labels: Query<&mut Visibility, With<SceneLabel>>,
     mut sky: Local<Option<Sky>>,
+    mut views: Query<(&mut Transform, &mut PanCamera), With<MainCamera>>,
 ) {
     if canvas.scene != settings.scene {
+        // Scenes of the same size keep the view.
+        let view = settings.scene.view();
+        if view != canvas.scene.view() {
+            for (mut transform, mut pan) in &mut views {
+                transform.translation = view.centre.extend(transform.translation.z);
+                pan.zoom_factor = view.zoom;
+            }
+        }
         canvas.load(settings.scene);
     }
     let new_sky = *sky != Some(settings.sky);
@@ -420,7 +490,7 @@ fn apply(
 
     let shading = settings
         .shading
-        .then(|| swatches::shading(settings.lean, options.dirt_cover));
+        .then(|| swatches::shading(&settings, options.dirt_cover));
     for mut lit in &mut lit {
         lit.view = settings.view;
         lit.upscale = settings.upscale;
@@ -456,6 +526,9 @@ fn set_grid(
     grid.settings.range = range;
     grid.settings.blur = settings.blur;
     grid.settings.near_field = settings.near_field;
+    grid.settings.spread = settings.spread;
+    // Only where there's light for it: rays take twice the memory.
+    grid.settings.aimed = settings.aimed && settings.scene == SceneChoice::Torches;
     if new_sky {
         grid.edge = settings.sky.ring();
     }

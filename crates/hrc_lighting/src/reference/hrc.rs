@@ -59,6 +59,18 @@ pub struct Settings {
     /// [`HrcEngine`](crate::gpu::HrcEngine)). The total is the same either
     /// way; the CPU reference ignores this.
     pub directional: bool,
+    /// GPU only, and only with [`directional`](Self::directional): also keep
+    /// how far each quadrant's light spreads round where it comes from, in the
+    /// engine's spread texture, for shadows as soft as their lamps are wide.
+    /// The light and its directions are the same either way, but for
+    /// rounding. Without it, the engine runs other shaders, which do nothing
+    /// for it.
+    pub spread: bool,
+    /// GPU only: light that shines one way ([`aim`](crate::aim)) does.
+    /// Without it, its lamps shine all round. Rays take twice the memory for
+    /// it, whether there is any or not. The CPU reference always goes by the
+    /// scene.
+    pub aimed: bool,
 }
 
 impl Settings {
@@ -69,6 +81,12 @@ impl Settings {
             Some(range) => Cut::for_range(width, range),
             None => Cut::none(width),
         }
+    }
+
+    /// Whether the engine keeps how far light spreads: [`spread`](Self::spread)
+    /// counts only with [`directional`](Self::directional).
+    pub fn spreads(self) -> bool {
+        self.directional && self.spread
     }
 
     /// With a range, how close a lamp must be to light every cell it would
@@ -101,6 +119,8 @@ impl Default for Settings {
             near_field: true,
             range: None,
             directional: false,
+            spread: false,
+            aimed: false,
         }
     }
 }
@@ -156,7 +176,8 @@ pub fn quadrant_fluence(
             let mut value = cones.lookup(0, next, 0);
             if near_field {
                 let t = march(&view, centre(cell), centre(next));
-                value = FRAC_PI_2 * t.radiance + t.transmittance * value;
+                value = FRAC_PI_2 * t.seen(scene.lobes(), ray_angle(0, 0), ray_angle(0, 1))
+                    + t.transmittance * value;
             }
             let world = quadrant.to_world(cell, size).as_uvec2();
             out.values_mut()[(world.y * size.x + world.x) as usize] = value;
@@ -311,6 +332,8 @@ mod tests {
         near_field: false,
         range: None,
         directional: false,
+        spread: false,
+        aimed: false,
     };
     const UNBLURRED_NEAR: Settings = Settings {
         near_field: true,

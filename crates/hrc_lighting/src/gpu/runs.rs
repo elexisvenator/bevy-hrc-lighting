@@ -10,7 +10,7 @@
 use glam::{IVec2, UVec2};
 
 use super::view::Area;
-use crate::reference::hrc::rays::{HALVED_LEVEL, ray_offset, row_step};
+use crate::reference::hrc::rays::{HALVED_LEVEL, TRACED_LEVELS, ray_offset, row_step};
 
 /// Rows from the first up to but not including the second, none if that's
 /// not after it.
@@ -80,7 +80,7 @@ impl Level {
 /// A run of stored rows: `Run` in `runs.wesl`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Run {
-    /// A ray's direction, or a pair of cones.
+    /// A ray's direction, or a pair of rays or cones.
     pub way: u32,
     pub column: u32,
     /// The first stored row, and how many.
@@ -94,10 +94,21 @@ pub(super) struct Run {
 /// moves.
 const CHUNK: u32 = 128;
 
-/// Bits of a run's first word: it carries on in the next, or carries on the
-/// one before.
+/// Set in a run's first word if it carries on in the next.
 const CARRIES_ON: u32 = 1 << 14;
-const CARRIED_ON: u32 = 1 << 15;
+
+/// Whether the passes work out level `n`'s rays 2j and 2j + 1 together, which
+/// begin with the same shorter rays (`extend.wesl`).
+fn paired_rays(n: u32) -> bool {
+    n > TRACED_LEVELS
+}
+
+/// The rows by which the longer of rays 2j and 2j + 1 of level `n` passes the
+/// grid.
+fn most_rise(n: u32, j: u32) -> u32 {
+    let rise = |k| ray_offset(n, k).y.unsigned_abs();
+    rise(2 * j).max(rise(2 * j + 1))
+}
 
 impl Run {
     /// How many runs it is in the table.
@@ -129,7 +140,7 @@ pub(super) fn table(runs: &[Run], words: &mut Vec<u32>) -> u32 {
     for run in runs {
         let chunks = &mut room[at..at + run.chunks() as usize];
         at += chunks.len();
-        let way = run.way | CARRIES_ON | CARRIED_ON | run.column << 16;
+        let way = run.way | CARRIES_ON | run.column << 16;
         let rows = run.first | CHUNK << 16;
         for (i, chunk) in chunks.iter_mut().enumerate() {
             *chunk = [way, rows + i as u32 * CHUNK];
@@ -137,7 +148,6 @@ pub(super) fn table(runs: &[Run], words: &mut Vec<u32>) -> u32 {
         let last = chunks.len() - 1;
         chunks[last][0] &= !CARRIES_ON;
         chunks[last][1] -= (CHUNK - run.rest()) << 16;
-        chunks[0][0] &= !CARRIED_ON;
     }
     at as u32
 }
@@ -180,7 +190,8 @@ pub(super) fn threads(chunks: u32) -> u32 {
 
 /// What a quadrant works out to light some cells.
 pub(super) struct Runs {
-    /// By level: a run per ray direction and column.
+    /// By level: a run per ray direction, or pair of them ([`paired_rays`]),
+    /// and column.
     pub rays: Vec<Vec<Run>>,
     /// By level: a run per pair of cones and column.
     pub cones: Vec<Vec<Run>>,
@@ -200,8 +211,12 @@ impl Cascade {
         let height = self.local.y;
         let levels = 0..=self.stop;
         let rays = levels.clone().map(|n| {
-            let level = Level::new(n, (1 << n) + 1, self.local.x);
             let step = row_step(n) as u32;
+            if paired_rays(n) {
+                let pairs = Level::new(n, (1 << (n - 1)) + 1, self.local.x);
+                return runs(&pairs, |j, _| (0, (height + most_rise(n, j)) / step));
+            }
+            let level = Level::new(n, (1 << n) + 1, self.local.x);
             runs(&level, |k, _| {
                 (0, (height + ray_offset(n, k).y.unsigned_abs()) / step)
             })
@@ -298,6 +313,24 @@ impl Cascade {
 
         let rays = rays.iter().map(|level| {
             let step = row_step(level.n) as u32;
+            if paired_rays(level.n) {
+                let pairs = Level::new(level.n, level.ways / 2 + 1, self.local.x);
+                return runs(&pairs, |j, column| {
+                    let mut rows = level.at(2 * j, column);
+                    if 2 * j + 1 < level.ways {
+                        rows = both(rows, level.at(2 * j + 1, column));
+                    }
+                    // Rows are counted from as far above the grid as the odd
+                    // ray climbs (`ray_pair_place` in `runs.wesl`).
+                    let climb = ray_offset(level.n, 2 * j + 1).y.max(0);
+                    let (first, end) = moved(rows, climb);
+                    let end = end.min(height + most_rise(level.n, j) as i32);
+                    (
+                        first.max(0) as u32 / step,
+                        (end.max(0) as u32).div_ceil(step),
+                    )
+                });
+            }
             runs(level, |k, column| {
                 let rise = ray_offset(level.n, k).y;
                 // Stored rows start as far above the grid as the ray climbs.

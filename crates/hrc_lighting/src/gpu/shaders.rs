@@ -1,6 +1,6 @@
 //! WGSL compiled from the WESL sources in `shaders/` by `build.rs`: one
-//! shader per HRC pass, each with a `main` entry point, in two storage
-//! variants.
+//! shader per HRC pass, each with a `main` entry point, in variants by how
+//! things are stored and what is.
 
 macro_rules! compiled {
     ($name:literal) => {
@@ -8,7 +8,7 @@ macro_rules! compiled {
     };
 }
 
-/// The six passes' shaders for one way of storing rays and cones.
+/// The passes' shaders for one way of storing rays and cones.
 #[derive(Clone, Copy, Debug)]
 pub struct Passes {
     /// Trace levels 0 to 2 directly.
@@ -21,10 +21,11 @@ pub struct Passes {
     pub accumulate: &'static str,
     /// Blur and write the output texture.
     pub resolve: &'static str,
-    /// Direct sunlight, before the quadrants (in the scene texture format).
+    /// Which cells see the sun, before the quadrants.
     pub sun: &'static str,
-    /// Bounce light, after the sun (in the scene texture format).
-    pub bounce: &'static str,
+    /// The scene as the quadrants read it, with what the sun and bounce light
+    /// add (in the scene texture format).
+    pub prepare: &'static str,
 }
 
 /// Rays, cones and the fluence stored as f32, matching the CPU to float
@@ -36,7 +37,7 @@ pub const F32: Passes = Passes {
     accumulate: compiled!("accumulate"),
     resolve: compiled!("resolve"),
     sun: compiled!("sun"),
-    bounce: compiled!("bounce"),
+    prepare: compiled!("prepare"),
 };
 
 /// Rays, cones and the fluence packed to half floats (`@if(f16)`).
@@ -46,9 +47,68 @@ pub const F16: Passes = Passes {
     merge: compiled!("merge_f16"),
     accumulate: compiled!("accumulate_f16"),
     resolve: compiled!("resolve_f16"),
-    sun: compiled!("sun_f16"),
-    bounce: compiled!("bounce_f16"),
+    sun: compiled!("sun"),
+    prepare: compiled!("prepare_f16"),
 };
+
+/// [`F32`], with how far each quadrant's light spreads (`@if(spread)`).
+pub const F32_SPREAD: Passes = Passes {
+    merge: compiled!("merge_spread"),
+    accumulate: compiled!("accumulate_spread"),
+    resolve: compiled!("resolve_spread"),
+    ..F32
+};
+
+/// [`F16`], with how far each quadrant's light spreads.
+pub const F16_SPREAD: Passes = Passes {
+    merge: compiled!("merge_f16_spread"),
+    accumulate: compiled!("accumulate_f16_spread"),
+    resolve: compiled!("resolve_f16_spread"),
+    ..F16
+};
+
+impl Passes {
+    /// The passes for half floats or not (`f16`), with how far light spreads
+    /// or not (`spread`), with light that shines one way or not (`aimed`).
+    pub fn new(f16: bool, spread: bool, aimed: bool) -> Self {
+        let passes = match (f16, spread) {
+            (false, false) => F32,
+            (true, false) => F16,
+            (false, true) => F32_SPREAD,
+            (true, true) => F16_SPREAD,
+        };
+        if !aimed {
+            return passes;
+        }
+        let (trace, extend) = if f16 {
+            (compiled!("trace_f16_aimed"), compiled!("extend_f16_aimed"))
+        } else {
+            (compiled!("trace_aimed"), compiled!("extend_aimed"))
+        };
+        let (merge, accumulate) = match (f16, spread) {
+            (false, false) => (compiled!("merge_aimed"), compiled!("accumulate_aimed")),
+            (true, false) => (
+                compiled!("merge_f16_aimed"),
+                compiled!("accumulate_f16_aimed"),
+            ),
+            (false, true) => (
+                compiled!("merge_spread_aimed"),
+                compiled!("accumulate_spread_aimed"),
+            ),
+            (true, true) => (
+                compiled!("merge_f16_spread_aimed"),
+                compiled!("accumulate_f16_spread_aimed"),
+            ),
+        };
+        Self {
+            trace,
+            extend,
+            merge,
+            accumulate,
+            ..passes
+        }
+    }
+}
 
 /// Applies a grid's light to a rendered view: a full-screen triangle
 /// (`vertex`) and the lit colour (`fragment`). Used by the Bevy plugin.
@@ -86,7 +146,7 @@ impl Passes {
             ("accumulate", self.accumulate),
             ("resolve", self.resolve),
             ("sun", self.sun),
-            ("bounce", self.bounce),
+            ("prepare", self.prepare),
         ]
     }
 }
@@ -110,12 +170,15 @@ mod tests {
     #[test]
     fn every_shader_is_valid_wgsl() {
         use naga::valid::Capabilities;
-        for (name, source) in F32.all() {
-            validate(name, source, Capabilities::default());
-        }
-        for (name, source) in F16.all() {
-            let caps = Capabilities::default() | Capabilities::SHADER_FLOAT16_IN_FLOAT32;
-            validate(name, source, caps);
+        let both = [false, true];
+        for (spread, aimed) in both.into_iter().flat_map(|s| both.map(|a| (s, a))) {
+            for (name, source) in Passes::new(false, spread, aimed).all() {
+                validate(name, source, Capabilities::default());
+            }
+            for (name, source) in Passes::new(true, spread, aimed).all() {
+                let caps = Capabilities::default() | Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+                validate(name, source, caps);
+            }
         }
         validate("composite", COMPOSITE, Capabilities::default());
         validate("paint", PAINT, Capabilities::default());
@@ -130,6 +193,34 @@ mod tests {
             assert!(source.contains("fn main"), "{name} has no entry point");
         }
         assert!(F32.trace.contains("through_cell"), "{}", F32.trace);
+    }
+
+    /// Without `spread`, nothing is worked out or bound for it.
+    #[test]
+    fn only_spread_variants_spread() {
+        let writes = |passes: Passes| passes.resolve.contains("rgba8unorm");
+        assert!(!writes(F32) && !writes(F16) && writes(F32_SPREAD) && writes(F16_SPREAD));
+        for passes in [F32, F16] {
+            for (name, source) in passes.all() {
+                assert!(!source.contains("mat2x3"), "{name} holds spread");
+            }
+        }
+    }
+
+    /// Without `aimed`, nothing is worked out or bound for it.
+    #[test]
+    fn only_aimed_variants_aim() {
+        for f16 in [false, true] {
+            for spread in [false, true] {
+                let aims = |aimed: bool| {
+                    let passes = Passes::new(f16, spread, aimed).all();
+                    passes.map(|(_, source)| source.contains("tag_map"))
+                };
+                assert_eq!(aims(false), [false; 7]);
+                let [trace, _, merge, accumulate, ..] = aims(true);
+                assert!(trace && merge && accumulate);
+            }
+        }
     }
 
     /// `@if(f16)` picks the packed storage.

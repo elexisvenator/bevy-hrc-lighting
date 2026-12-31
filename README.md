@@ -34,6 +34,7 @@ The idea and the algorithm are theirs. This project has no connection with them,
 - Bounce light that picks up the colour of the walls
 - Fog that glows where light crosses it
 - Sunlight through windows, sharp at any distance, and light from the sky around
+- Torches, headlights, screens and spotlights that shine one way (a prototype)
 - A light range, to make big grids cheaper
 
 **Surfaces**, from maps you draw as ordinary sprites
@@ -42,9 +43,11 @@ The idea and the algorithm are theirs. This project has no connection with them,
 - Wetness and dirt
 - Emissive maps, for screens and signs
 - Ambient occlusion, from height maps and walls
+- Short shadows of things lower than the walls, from height maps, as soft as their lamps are wide (a prototype, off by default)
 
 **In Bevy**
 - Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
+- Give a shape an `Aim` and it shines one way, turning with its entity: any number of screens, spotlights and torches (with `Settings::aimed`)
 - Images as light sources and blockers, for simulated smoke or painted maps (`LightLayer`)
 - Grids that follow the camera and change resolution as it zooms (`LightFollow`)
 - Masks for what's lit and what's left as drawn (`LightMask`)
@@ -127,10 +130,10 @@ GPU time a frame at 1920 × 1080, by how many screen pixels each cell of light c
 
 | Pixels per cell | Grid | Light | Light, with bounce | Everything on | GPU memory |
 | --- | --- | --- | --- | --- | --- |
-| 8 | 448 × 320 | 1.0 ms | 1.0 ms | 2.1 ms | 25 MiB |
-| **4** (the default) | 832 × 512 | 2.0 ms | 2.5 ms | 3.7 ms | 79 MiB |
-| 2 | 1536 × 960 | 5.8 ms | 7.0 ms | 8.2 ms | 190 MiB |
-| 1 | 3008 × 1728 | 18.7 ms | 20.4 ms | 21.3 ms | 702 MiB |
+| 8 | 448 × 320 | 1.0 ms | 1.0 ms | 2.1 ms | 27 MiB |
+| **4** (the default) | 832 × 512 | 2.0 ms | 2.5 ms | 3.7 ms | 84 MiB |
+| 2 | 1536 × 960 | 5.8 ms | 7.0 ms | 8.2 ms | 208 MiB |
+| 1 | 3008 × 1728 | 18.7 ms | 20.4 ms | 21.3 ms | 764 MiB |
 
 - **Everything on** is light with bounce, plus applying it to the picture with every surface map and ambient occlusion (about 1.1 ms). Without maps, applying it takes about 0.3 ms. At 60 frames a second there are 16.7 ms to spend.
 - **Grid** is larger than the screen, so lamps just off it still light it. It's sized for the furthest zoom at that cell size.
@@ -141,6 +144,7 @@ Measured on an RTX 4060 Laptop GPU running flat out at its power limit of about 
 
 ```
 cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi --zoom 1 \
+    --no-spread --no-aimed --no-shadows --no-smoke \
     --pixels-per-cell 4 --no-vsync --frames 800 --screenshot out.png
 ```
 
@@ -151,7 +155,7 @@ It prints the time of each pass. `cargo run --release -p hrc_lighting --example 
 - Top-down 2D only, and it needs compute shaders, so no WebGL.
 - No mirror reflections: gloss shows on bumps and bevels, not as an image in a puddle.
 - A slight cross shape round lamps, a few percent, which comes with the method.
-- Very small lamps (under about 8 cells) shimmer a little as they move.
+- Very small lamps (under about 8 cells) shimmer as they move unless you make them steady, with `Shape::steady()`.
 - The first time a grid size or setting is used on a machine, its shaders take a few seconds to compile. After that it's milliseconds.
 - Only tested on one NVIDIA GPU, with Vulkan on Windows. It should run wherever wgpu has compute shaders; reports are welcome.
 

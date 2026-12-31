@@ -3,8 +3,8 @@
 //! sprites on their own render layers, rendered to an image and read back.
 //! Checks that shading with no maps changes nothing, that normals turn
 //! towards the light, that smooth metal shines, that dirt and water change
-//! a surface as they should, that emissive maps add unlit, and that walls
-//! shade the floor beside them. Skipped when there is no GPU.
+//! a surface as they should, that emissive maps add unlit, that walls
+//! shade the floor beside them, and that low things cast short shadows. Skipped when there is no GPU.
 
 use std::f32::consts::FRAC_PI_2;
 use std::sync::{Arc, Mutex};
@@ -27,7 +27,7 @@ use bevy_hrc_lighting::{
     Shading, scene_images,
 };
 use hrc_lighting::gpu::Headless;
-use hrc_lighting::{Bounce, EdgeRing, Material, Scene};
+use hrc_lighting::{Bounce, EdgeRing, Material, Scene, Sun};
 
 const SIZE: u32 = 64;
 const NORMALS: usize = 1;
@@ -925,6 +925,294 @@ fn crossfades_keep_occlusion() {
             "column {x}: {}, {}",
             one[x],
             two[x]
+        );
+    }
+}
+
+/// Something standing `height` (1 is [`Shading::height`]) in the height map,
+/// over columns `xs` and rows `ys` of the view.
+fn thing(xs: std::ops::Range<u32>, ys: std::ops::Range<u32>, height: f32) -> impl Bundle {
+    let (min, max) = (
+        Vec2::new(xs.start as f32, ys.start as f32),
+        Vec2::new(xs.end as f32, ys.end as f32),
+    );
+    let centre = (min + max) / 2.0 - SIZE as f32 / 2.0;
+    (
+        Sprite::from_color(Color::linear_rgb(0.5, 0.5, height), max - min),
+        Transform::from_xyz(centre.x, -centre.y, height),
+        RenderLayers::layer(NORMALS),
+    )
+}
+
+/// How much of `scene`'s light, and `sun`'s, the shadows of `spawn`'s things
+/// leave each pixel. Shadows are as long as what casts them is high, 16
+/// pixels at most, and the sun's twice that.
+fn left_by_shadows(
+    scene: &Scene,
+    sun: Option<Sun>,
+    spawn: impl Fn(&mut World),
+    set_up: impl Fn(&mut EntityWorldMut),
+) -> Option<Vec<Vec<f32>>> {
+    let lit = |shadows| {
+        let shading = Shading { shadows, ..plain() };
+        let spawn = |world: &mut World| {
+            let mut grids = world.query::<&mut LightGrid>();
+            grids.single_mut(world).unwrap().sun = sun;
+            spawn(world);
+        };
+        render_with(
+            scene.clone(),
+            EdgeRing::dark(),
+            Some(shading),
+            spawn,
+            &set_up,
+        )
+    };
+    let (shadowed, bare) = (lit(1.0)?, lit(0.0)?);
+    let ratio = |(a, b): (&Vec<Vec3>, &Vec<Vec3>)| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| a.element_sum() / b.element_sum())
+            .collect()
+    };
+    Some(shadowed.iter().zip(&bare).map(ratio).collect())
+}
+
+/// A room with a lamp in the middle of its right side.
+fn lamp_at_right() -> Scene {
+    let mut scene = open();
+    scene.fill_circle(Vec2::new(60.0, 32.0), 2.0, Material::lamp(Vec3::splat(8.0)));
+    scene
+}
+
+/// How many pixels in a row left of column `x` are more than half in shadow.
+fn shadow_length(row: &[f32], x: usize) -> usize {
+    row[..x]
+        .iter()
+        .rev()
+        .take_while(|&&left| left < 0.5)
+        .count()
+}
+
+/// Shadows fall away from the lamp, as long as what casts them is high.
+#[test]
+fn shadows_are_as_long_as_things_are_high() {
+    for (height, expect) in [(0.25, 4), (0.5, 8), (1.0, 16)] {
+        let block = |world: &mut World| {
+            world.spawn(thing(36..40, 20..44, height));
+        };
+        let Some(left) = left_by_shadows(&lamp_at_right(), None, block, |_| {}) else {
+            return;
+        };
+        let row = &left[32];
+        let length = shadow_length(row, 36);
+        println!("{height} high: {length} long: {:.2?}", &row[10..48]);
+        assert!(length.abs_diff(expect) <= 2, "{height} high: {length} long");
+        assert!(row[42..56].iter().all(|&l| l > 0.98), "towards the lamp");
+        assert!(row[37..39].iter().all(|&l| l > 0.95), "on top of it");
+        assert!(left[8][30] > 0.98, "off to one side");
+    }
+}
+
+/// A shadow falls in part on something lower, and not on what's as high or
+/// higher, or on a wall.
+#[test]
+fn shadows_leave_higher_things_and_walls() {
+    let on = |height: f32| {
+        let block = |world: &mut World| {
+            world.spawn(thing(40..44, 16..48, 0.5));
+            world.spawn(thing(24..40, 16..48, height));
+        };
+        let left = left_by_shadows(&lamp_at_right(), None, block, |_| {})?;
+        Some(shadow_length(&left[32], 40))
+    };
+    let Some(floor) = on(0.0) else {
+        return;
+    };
+    let (lower, level, higher) = (on(0.25).unwrap(), on(0.5).unwrap(), on(0.75).unwrap());
+    println!("{floor} on the floor, {lower} on lower, {level} level, {higher} higher");
+    assert!(floor.abs_diff(8) <= 2, "on the floor: {floor}");
+    assert!(lower.abs_diff(4) <= 2, "on something lower: {lower}");
+    assert_eq!((level, higher), (0, 0));
+
+    let mut scene = lamp_at_right();
+    scene.fill_rect(IVec2::new(28, 0), IVec2::new(34, 64), Material::wall());
+    let block = |world: &mut World| {
+        world.spawn(thing(37..41, 16..48, 1.0));
+    };
+    let left = left_by_shadows(&scene, None, block, |_| {}).unwrap();
+    println!("by a wall: {:.2?}", &left[32][28..44]);
+    assert!(left[32][35] < 0.5, "on the floor before the wall");
+    // The wall's lit edge: further in there's no light to take any of.
+    assert!(left[32][33] > 0.98, "on the wall");
+}
+
+/// Between a red lamp and a blue one, each side's shadow takes only the
+/// light of the lamp that casts it.
+#[test]
+fn each_lamp_casts_its_own_shadow() {
+    let mut scene = open();
+    scene.fill_circle(Vec2::new(60.0, 32.0), 2.0, Material::lamp(Vec3::X * 8.0));
+    scene.fill_circle(Vec2::new(4.0, 32.0), 2.0, Material::lamp(Vec3::Z * 8.0));
+    let shading = Shading {
+        shadows: 1.0,
+        ..plain()
+    };
+    let Some(pixels) = render(scene, EdgeRing::dark(), Some(shading), |world| {
+        world.spawn(thing(30..34, 20..44, 0.5));
+    }) else {
+        return;
+    };
+    let (left, right) = (pixels[32][27], pixels[32][36]);
+    println!("left {left}, right {right}");
+    assert!(left.x < 0.1 * left.z, "red's shadow: {left}");
+    assert!(right.z < 0.1 * right.x, "blue's shadow: {right}");
+}
+
+/// A lamp of one colour casts the shadow a white one does: the channels it
+/// has no light in don't count as light from all over.
+#[test]
+fn shadows_fall_the_same_whatever_the_colour() {
+    let by = |light: Vec3| {
+        let mut scene = open();
+        // Well off the middle of the quadrant it shines from.
+        scene.fill_circle(Vec2::new(58.0, 17.0), 2.0, Material::lamp(light));
+        let block = |world: &mut World| {
+            world.spawn(thing(30..34, 30..34, 1.0));
+        };
+        left_by_shadows(&scene, None, block, |_| {})
+    };
+    let Some(white) = by(Vec3::splat(8.0)) else {
+        return;
+    };
+    let deepest = white.iter().flatten().fold(1.0f32, |a, &b| a.min(b));
+    assert!(deepest < 0.3, "there's a shadow: {deepest}");
+    for colour in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let one = by(colour * 8.0).unwrap();
+        let most = white
+            .iter()
+            .flatten()
+            .zip(one.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        println!("{colour}: {most:.3} from white's at most");
+        assert!(most < 0.05, "{colour}: {most}");
+    }
+}
+
+/// With `Settings::spread`, a long lamp's shadows are softer than a small
+/// one's as far away, whatever `shadow_softness` says; without, they're alike.
+#[test]
+fn shadows_are_as_soft_as_lamps_are_wide() {
+    // How many rows the shadow's edge fades over, away from what casts it.
+    let edge = |half: i32, spread: bool| {
+        let mut scene = open();
+        let (min, max) = (IVec2::new(58, 32 - half), IVec2::new(62, 32 + half));
+        scene.fill_rect(min, max, Material::lamp(Vec3::splat(8.0)));
+        let block = |world: &mut World| {
+            let mut grids = world.query::<&mut LightGrid>();
+            grids.single_mut(world).unwrap().settings.spread = spread;
+            world.spawn(thing(26..30, 22..42, 1.0));
+        };
+        let left = left_by_shadows(&scene, None, block, |_| {})?;
+        let column: Vec<f32> = left.iter().map(|row| row[19]).collect();
+        println!("lamp {half}, spread {spread}: {:.2?}", &column[10..54]);
+        assert!(column[32] < 0.2, "in the middle: {}", column[32]);
+        Some(column.iter().filter(|l| (0.1..0.9).contains(*l)).count())
+    };
+    let Some(small) = edge(2, true) else {
+        return;
+    };
+    let long = edge(14, true).unwrap();
+    let (small_guess, long_guess) = (edge(2, false).unwrap(), edge(14, false).unwrap());
+    println!("{small} and {long} rows, guessed {small_guess} and {long_guess}");
+    assert!(long >= small + 4, "{small} and {long}");
+    assert!(small_guess.abs_diff(long_guess) <= 2);
+}
+
+/// The sun's shadows have their own length and are crisp, whatever the
+/// lamps are doing, and turn with the camera.
+#[test]
+fn the_sun_casts_crisp_shadows() {
+    let mut scene = open();
+    scene.fill_circle(Vec2::new(4.0, 32.0), 2.0, Material::lamp(Vec3::splat(0.5)));
+    for y in 0..SIZE as i32 {
+        for x in 0..SIZE as i32 {
+            if x > 56 {
+                scene.set_open(IVec2::new(x, y), true);
+            }
+        }
+    }
+    // From the right.
+    let sun = Some(Sun {
+        angle: 0.0,
+        light: Vec3::splat(4.0),
+        bounce: 0.0,
+    });
+    let block = |world: &mut World| {
+        world.spawn(thing(40..44, 20..44, 0.5));
+    };
+    let Some(left) = left_by_shadows(&scene, sun, block, |_| {}) else {
+        return;
+    };
+    let row = &left[32];
+    println!("{:.2?}", &row[16..46]);
+    assert!(shadow_length(row, 40).abs_diff(16) <= 1, "{row:.2?}");
+    let part = |l: &&f32| **l > 0.55 && **l < 0.95;
+    assert!(row[12..40].iter().filter(part).count() <= 2, "{row:.2?}");
+    // Turned a quarter anticlockwise, the camera sees the sun at the bottom.
+    let turned = left_by_shadows(&scene, sun, block, |camera| {
+        camera.insert(Transform::from_rotation(Quat::from_rotation_z(FRAC_PI_2)));
+    })
+    .unwrap();
+    for i in 8..56 {
+        // Pixels of one are between those of the other.
+        let near = (31..33).any(|x| (turned[i][x] - row[i]).abs() < 0.3);
+        assert!(near, "{i}: {} turned, {} not", turned[i][31], row[i]);
+    }
+}
+
+/// Shadows are only looked for in tiles that something's could reach. Those
+/// of something small reach all the way whichever way they fall, and across
+/// however many tiles.
+#[test]
+fn small_things_cast_whole_shadows() {
+    let mut scene = open();
+    let last = SIZE as i32 - 1;
+    for i in 0..=last {
+        for cell in [(i, 0), (i, last), (0, i), (last, i)] {
+            scene.set_open(cell.into(), true);
+        }
+    }
+    // Each in the corner towards the sun, and just off a tile's edge.
+    for (angle, x, y) in [(0.6, 49, 47), (2.3, 15, 47), (-2.5, 17, 15), (-0.8, 47, 15)] {
+        let toward = Vec2::from_angle(angle);
+        let sun = Some(Sun {
+            angle,
+            light: Vec3::splat(4.0),
+            bounce: 0.0,
+        });
+        let block = |world: &mut World| {
+            world.spawn(thing(x..x + 3, y..y + 3, 1.0));
+        };
+        let Some(left) = left_by_shadows(&scene, sun, block, |_| {}) else {
+            return;
+        };
+        // How much is left this far along its middle.
+        let along = |distance: f32| {
+            let at = Vec2::new(x as f32, y as f32) + 1.0 - toward * distance;
+            left[at.y.round() as usize][at.x.round() as usize]
+        };
+        let lefts: Vec<f32> = (0..38).map(|d| along(d as f32)).collect();
+        println!("{angle}: {lefts:.2?}");
+        // 32 pixels, from somewhere on it.
+        assert!(
+            lefts[4..30].iter().all(|&l| l < 0.5),
+            "{angle}: {lefts:.2?}"
+        );
+        assert!(
+            lefts[36..].iter().all(|&l| l > 0.95),
+            "{angle}: {lefts:.2?}"
         );
     }
 }

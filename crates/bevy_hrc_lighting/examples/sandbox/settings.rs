@@ -14,6 +14,7 @@ use crate::kinds::{self, Kind};
 use crate::options::{CELL_SIZES, Options};
 use crate::scenes::SceneChoice;
 use crate::sky::Sky;
+use crate::swatches::Shadows;
 
 /// Everything that can be changed while it runs.
 #[derive(Resource, Clone, PartialEq)]
@@ -47,6 +48,20 @@ pub struct Settings {
     /// Whether light is shaded as coming from where its lamps are, rather
     /// than from its wedge's middle.
     pub lean: bool,
+    /// What people and furniture cast, with `shading`.
+    pub shadows: Shadows,
+    /// Keep how far light spreads (`hrc::Settings::spread`).
+    pub spread: bool,
+    /// Torches, headlights and screens shine one way
+    /// (`hrc::Settings::aimed`), all round otherwise.
+    pub aimed: bool,
+    /// Lamps that move have edges that fade (`Shape::steady`), so their light
+    /// doesn't shimmer.
+    pub steady: bool,
+    /// The bounce light bay's clouds of coloured smoke.
+    pub smoke: bool,
+    /// Whether frames come as fast as they can, not at the display's rate.
+    pub uncapped: bool,
     /// Index into `CELL_SIZES`.
     pub cell_size: usize,
     /// Whether the grids follow the camera. Only set at the start.
@@ -89,6 +104,12 @@ impl From<&Options> for Settings {
             exposure: 1.0,
             shading: options.shading,
             lean: options.lean,
+            shadows: options.shadows,
+            spread: options.spread,
+            aimed: options.aimed,
+            steady: options.steady,
+            smoke: options.smoke,
+            uncapped: !options.vsync,
             cell_size: options.cell,
             follow: options.follow,
             pixels_per_cell: options.pixels_per_cell,
@@ -171,9 +192,11 @@ pub fn setting(section: usize, index: usize) -> &'static Setting {
     &SECTIONS[section].settings[index]
 }
 
-const SCENES: [SceneChoice; 4] = [
+const SCENES: [SceneChoice; 6] = [
     SceneChoice::Gallery,
     SceneChoice::Materials,
+    SceneChoice::Shadows,
+    SceneChoice::Torches,
     SceneChoice::Demo,
     SceneChoice::U,
 ];
@@ -214,15 +237,28 @@ pub const SECTIONS: &[Section] = &[
                 name: "Scene",
                 about: "Feature gallery: nine rooms, each showing one thing the light \
                         does. Materials: bounce light, fog, normal maps, metal \
-                        and more. Two rooms: a plain floor to paint on. Open space: a \
+                        and more. People and furniture: rooms where they cast shadows. \
+                        Torches and headlights: the same in the dark. \
+                        Two rooms: a plain floor to paint on. Open space: a \
                         hull with windows. Changing scene clears what you've painted.",
                 keys: Keys::Next(KeyCode::KeyT, "T"),
                 control: Control::Choice {
-                    names: &["Feature gallery", "Materials", "Two rooms", "Open space"],
+                    names: &[
+                        "Feature gallery",
+                        "Materials",
+                        "People and furniture",
+                        "Torches and headlights",
+                        "Two rooms",
+                        "Open space",
+                    ],
                     get: |s| place(&SCENES, &s.scene),
                     set: |s, i| {
+                        let before = s.scene.view();
                         s.scene = SCENES[i];
                         s.sky = s.scene.sky();
+                        if s.scene.view() != before {
+                            s.cell_size = s.scene.view().cell;
+                        }
                     },
                 },
                 shown: ALWAYS,
@@ -370,6 +406,39 @@ pub const SECTIONS: &[Section] = &[
                 shown: ALWAYS,
             },
             Setting {
+                name: "Aimed lights",
+                about: "Torches, headlights and the desks' screens shine one way. It costs \
+                        the same however many there are. Off, they shine all round.",
+                keys: Keys::Next(KeyCode::Semicolon, ";"),
+                control: Control::Switch {
+                    get: |s| s.aimed,
+                    set: |s, on| s.aimed = on,
+                },
+                shown: |s| s.scene == SceneChoice::Torches,
+            },
+            Setting {
+                name: "Steady lamps",
+                about: "Lamps that move fade at their edges, over a few cells, so their light \
+                        doesn't shimmer. It costs next to nothing.",
+                keys: Keys::Next(KeyCode::Quote, "'"),
+                control: Control::Switch {
+                    get: |s| s.steady,
+                    set: |s, on| s.steady = on,
+                },
+                shown: |_| true,
+            },
+            Setting {
+                name: "Coloured smoke",
+                about: "Two clouds of smoke in the bounce light room, which light it in \
+                        their colours. Needs bounce light and glowing smoke.",
+                keys: Keys::None,
+                control: Control::Switch {
+                    get: |s| s.smoke,
+                    set: |s, on| s.smoke = on,
+                },
+                shown: |s| s.scene == SceneChoice::Materials,
+            },
+            Setting {
                 name: "Light range",
                 about: "How far light travels before it's cut off. A shorter range costs \
                         less.",
@@ -424,11 +493,95 @@ pub const SECTIONS: &[Section] = &[
                 },
                 shown: ALWAYS,
             },
+            Setting {
+                name: "Low shadows",
+                about: "Tables, crates and people cast short shadows on the floor and \
+                        on anything lower, but not on walls. Taller things cast longer \
+                        ones. Needs surface detail.",
+                keys: Keys::Next(KeyCode::Digit9, "9"),
+                control: Control::Switch {
+                    get: |s| s.shadows.on,
+                    set: |s, on| s.shadows.on = on,
+                },
+                shown: ALWAYS,
+            },
+            Setting {
+                name: "Light spread",
+                about: "Works out how wide lamps look from each spot, so low shadows are \
+                        soft from long lamps and sharp from small ones. Off, they're all \
+                        as soft, and the light is quicker to work out.",
+                keys: Keys::Next(KeyCode::Slash, "/"),
+                control: Control::Switch {
+                    get: |s| s.spread,
+                    set: |s, on| s.spread = on,
+                },
+                shown: ALWAYS,
+            },
+            Setting {
+                name: "Shadow length",
+                about: "How long lamps' low shadows are, for each unit of height of \
+                        what casts them.",
+                keys: Keys::None,
+                control: Control::Slider {
+                    min: 0.1,
+                    max: 4.0,
+                    step: 0.1,
+                    decimals: 1,
+                    wraps: false,
+                    get: |s| s.shadows.length,
+                    set: |s, v| s.shadows.length = v,
+                },
+                shown: |s| s.shadows.on,
+            },
+            Setting {
+                name: "Shadow softness",
+                about: "How soft lamps' low shadows get away from what casts them. The \
+                        same for every lamp, however wide.",
+                keys: Keys::None,
+                control: Control::Slider {
+                    min: 0.0,
+                    max: 0.8,
+                    step: 0.05,
+                    decimals: 2,
+                    wraps: false,
+                    get: |s| s.shadows.softness,
+                    set: |s, v| s.shadows.softness = v,
+                },
+                shown: |s| s.shadows.on && !s.spread,
+            },
+            Setting {
+                name: "Sun shadow length",
+                about: "The same as Shadow length, for the sun: longer for a lower sun.",
+                keys: Keys::None,
+                control: Control::Slider {
+                    min: 0.0,
+                    max: 8.0,
+                    step: 0.25,
+                    decimals: 1,
+                    wraps: false,
+                    get: |s| s.shadows.sun_length,
+                    set: |s, v| s.shadows.sun_length = v,
+                },
+                shown: |s| s.shadows.on,
+            },
         ],
     },
     Section {
         name: "Quality and speed",
         settings: &[
+            Setting {
+                name: "Uncapped frame rate",
+                about: "Draws frames as fast as it can, rather than as often as the \
+                        display shows them. The graph then shows what the settings cost, \
+                        but the picture can tear and the GPU runs flat out.",
+                keys: Keys::Next(KeyCode::Backslash, "\\"),
+                control: Control::Switch {
+                    get: |s| s.uncapped,
+                    set: |s, on| s.uncapped = on,
+                },
+                // Browsers always wait for the display.
+                shown: |_| !cfg!(target_arch = "wasm32"),
+            },
             Setting {
                 name: "Light detail",
                 about: "How fine the light is worked out. Finer has sharper shadows and \

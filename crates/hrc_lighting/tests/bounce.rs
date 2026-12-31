@@ -12,9 +12,15 @@ use hrc_lighting::gpu::textures::output_texture;
 use hrc_lighting::gpu::{Background, Bounce, Headless, HrcEngine, Outputs, Painter, Storage};
 use hrc_lighting::reference::hrc::Settings;
 use hrc_lighting::shapes::{Placement, Shape};
-use hrc_lighting::{EdgeRing, Material};
+use hrc_lighting::{Aim, EdgeRing, Lobe, Material};
 
 const SIZE: u32 = 128;
+
+/// The one lobe aimed shapes have here: a torch's.
+const TORCH: Lobe = Lobe {
+    half_angle: 0.4,
+    softness: 0.6,
+};
 
 fn gpu() -> Option<Headless> {
     let gpu = Headless::new();
@@ -95,7 +101,9 @@ fn run_with_settings(
     let mut engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
     engine.set_edge(&gpu.queue, &EdgeRing::dark());
     engine.set_bounce(&gpu.queue, bounce);
+    engine.set_lobes(&gpu.queue, &[TORCH]);
     let mut painter = Painter::new(&gpu.device, size);
+    painter.set_aimed(&gpu.device, settings.aimed);
     let output = output_texture(&gpu.device, size, Storage::F32);
     let view = output.create_view(&Default::default());
     let in_grid: Vec<_> = shapes.iter().map(|s| s.in_grid(&placement())).collect();
@@ -120,7 +128,7 @@ fn run_with_settings(
         gpu.queue.submit([encoder.finish()]);
     }
     let bounced = if bounce.is_some() {
-        gpu.read_texture(engine.bounced_texture())
+        gpu.read_texture(engine.emission_texture())
     } else {
         Vec::new()
     };
@@ -255,6 +263,89 @@ fn fog_glows_where_lit() {
     );
     assert!((lit.emitted(fog) - want).abs().max_element() < 1e-2 * want.max_element());
     assert_eq!(lit.emitted(floor), Vec3::ZERO);
+}
+
+/// Fog with an albedo scatters light in its hue, as much of its brightest
+/// channel as fog with none does, and shades what's behind it no differently.
+#[test]
+fn coloured_fog_tints_what_it_scatters() {
+    let Some(gpu) = gpu() else { return };
+    let haze = Material::medium(Vec3::splat(0.9));
+    let lamp = Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(4.0)));
+    let fog = Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln()));
+    let blue = fog.with_albedo(Vec3::new(0.1, 0.2, 0.4));
+    let run = |fog, bounce, frames| run(&gpu, &[lamp, fog], bounce, frames);
+    // The lamp itself reflects a little, as walls do.
+    let bounce = Some(Bounce {
+        walls: 0.0,
+        ..Bounce::default()
+    });
+    let (grey, blue_fog) = (run(fog, bounce, 2), run(blue, bounce, 2));
+    let cell = across(20);
+    let (white, tinted) = (grey.emitted(cell), blue_fog.emitted(cell));
+    println!("grey fog emits {white}, blue {tinted}");
+    assert!(white.min_element() > 0.0);
+    let want = white * Vec3::new(0.25, 0.5, 1.0);
+    assert!((tinted - want).abs().max_element() < 1e-3 * want.max_element());
+    // Back beside the lamp, on the fog's side and the other.
+    for cell in [across(10), across(-20)] {
+        let more = |lit: &Lit| lit.at(cell) - run(fog, None, 1).at(cell);
+        let (white, tinted) = (more(&grey), more(&blue_fog));
+        assert!(tinted.x < 0.5 * tinted.z, "{cell}: {tinted}");
+        assert!((tinted.z / white.z - 1.0).abs() < 0.02, "{white} {tinted}");
+    }
+    let shade = |fog| run(fog, None, 1).at(across(40));
+    assert_eq!(shade(fog), shade(blue));
+}
+
+/// Light that shines one way comes back off a wall or out of fog going every
+/// way, so it reaches what the lamp itself doesn't.
+#[test]
+fn aimed_light_bounces_all_round() {
+    let Some(gpu) = gpu() else { return };
+    let mut shapes = room(Vec3::new(0.9, 0.1, 0.1));
+    let lamp = shapes.pop().expect("the room's lamp");
+    shapes.push(lamp.aimed(Aim {
+        lobe: 0,
+        angle: 0.0,
+    }));
+    let haze = Material::medium(Vec3::splat(0.9));
+    shapes.push(Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln())));
+    let settings = Settings {
+        aimed: true,
+        ..Settings::default()
+    };
+    let run = |bounce, frames| {
+        let previous = Some(IVec2::ZERO);
+        run_with_settings(&gpu, &shapes, bounce, frames, previous, settings, |_| {})
+    };
+    let ahead = across(30);
+    let behind = across(-20);
+    // Beside the fog, and out of the lamp's light.
+    let beside = across(20) - IVec2::new(0, 24);
+
+    let plain = run(None, 1);
+    let brightest = plain.at(ahead).max_element();
+    assert!(brightest > 0.1, "ahead: {}", plain.at(ahead));
+    for dark in [behind, beside] {
+        let light = plain.at(dark).max_element();
+        assert!(light < 1e-3 * brightest, "{dark}: {light} of {brightest}");
+    }
+
+    // Fog's glow alone, white from a white lamp.
+    let fog = Bounce {
+        walls: 0.0,
+        ..Bounce::default()
+    };
+    let glow = run(Some(fog), 2).at(beside);
+    println!("ahead {brightest}, beside the fog {glow}");
+    assert!(glow.min_element() > 1e-3 * brightest, "{glow}");
+    assert!((glow.x / glow.y - 1.0).abs() < 1e-3, "{glow}");
+
+    // And the red wall's.
+    let lit = run(Some(Bounce::default()), 20).at(behind);
+    println!("behind the lamp {lit}");
+    assert!(lit.x > 1e-2 * brightest && lit.x > 2.0 * lit.y, "{lit}");
 }
 
 /// The direction texture's channels are where light comes from: `.x` from

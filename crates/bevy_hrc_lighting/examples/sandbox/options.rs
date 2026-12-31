@@ -5,15 +5,18 @@ use bevy_hrc_lighting::{LightView, Upscale};
 
 use crate::scenes::SceneChoice;
 use crate::sky::{START_SUN_ANGLE, Sky};
+use crate::swatches::Shadows;
 
 /// Light grid cell sizes to pick from, in world units: grids of 1024² to
 /// 128².
 pub const CELL_SIZES: [f32; 4] = [2.0, 4.0, 8.0, 16.0];
 /// Starts at 512² cells, about two screen pixels each at the start zoom.
-const START_CELL: usize = 1;
+pub const START_CELL: usize = 1;
 /// World units per screen pixel at the start: the canvas fits a 1080p
 /// window.
-const START_ZOOM: f32 = 2.0;
+pub const START_ZOOM: f32 = 2.0;
+/// The world point at the window's centre at the start.
+pub const START_CENTRE: Vec2 = Vec2::new(-120.0, 0.0);
 
 /// How the sandbox starts, from the command line, or in a browser from the
 /// page's address (`?scene=materials&gi`):
@@ -24,10 +27,11 @@ const START_ZOOM: f32 = 2.0;
 /// --upscale wall|bilinear|nearest
 /// --zoom F                    world units per screen pixel
 /// --centre X,Y                world point at the window's centre
-/// --scene gallery|materials|demo|u
+/// --scene gallery|materials|shadows|torches|demo|u
 ///                             nine bays of features, nine of bounce light
-///                             and surfaces, two rooms, or a
-///                             U-shaped hull in space
+///                             and surfaces, rooms with people and furniture,
+///                             the same with torches and headlights, two
+///                             rooms, or a U-shaped hull in space
 /// --sky dark|sun|planet|sun+planet|sun-ring
 ///                             light from outside (each scene has its own);
 ///                             sun-ring is the sun in the edge ring, to compare
@@ -44,6 +48,20 @@ const START_ZOOM: f32 = 2.0;
 ///                             no normal maps, shine or the rest (`X`)
 /// --no-lean                   shade with light from four fixed directions,
 ///                             not from where its lamps are (`E`)
+/// --no-spread                 don't keep how far light spreads (`/`), so
+///                             all lamps' shadows are as soft
+/// --no-aimed                  torches, headlights and screens shine all
+///                             round (`;`)
+/// --no-steady                 lamps that move have crisp edges, and their
+///                             light shimmers (`'`)
+/// --no-smoke                  no clouds of coloured smoke in the bounce light
+///                             bay
+/// --no-shadows                people and furniture cast none (`9`)
+/// --shadow-length F           lamps' shadows' length over what casts them's
+///                             height (1)
+/// --sun-shadow-length F       the same for the sun's (2)
+/// --shadow-softness F         how soft lamps' shadows are, 0 to 1 (0.2),
+///                             with --no-spread
 /// --grime                     dirty the control desk
 /// --dirt-cover N              how much of a screen's glow dirt hides, 0 to 1
 /// --range METRES              how far light travels (16 units a metre)
@@ -56,13 +74,16 @@ const START_ZOOM: f32 = 2.0;
 ///                             pixels, a power of two (4)
 /// --no-hud                    hide the text
 /// --no-labels                 hide the scene's labels
-/// --no-vsync                  don't wait for the display (to time frames)
+/// --no-vsync                  don't wait for the display, to time frames (`\`)
 /// --fullscreen                borderless fullscreen at the monitor's resolution
 /// --oblong W:H                light only a band of the canvas shaped like a
 ///                             W:H screen (16:9, 3:2), on an oblong grid
 /// --screenshot PATH           save one frame as PNG, print the frame time
 ///                             and exit
 /// --frames N                  frames to run before the screenshot (30)
+/// --shots N                   save N frames in a row, PATH numbered (1)
+/// --step SECONDS              have each frame take this long whatever it
+///                             takes, so pictures come out the same each time
 /// --pan UNITS                 move the camera right this many world units a
 ///                             second (to watch for shimmer)
 /// --sweep SECONDS             zoom in and out by up to 2x and back over this
@@ -85,6 +106,11 @@ pub struct Options {
     pub fog: bool,
     pub shading: bool,
     pub lean: bool,
+    pub shadows: Shadows,
+    pub spread: bool,
+    pub aimed: bool,
+    pub steady: bool,
+    pub smoke: bool,
     pub grime: bool,
     pub dirt_cover: f32,
     pub range: Option<f32>,
@@ -95,6 +121,10 @@ pub struct Options {
     pub vsync: bool,
     pub screenshot: Option<String>,
     pub frames: u32,
+    /// Frames in a row to save.
+    pub shots: u32,
+    /// Seconds each frame counts as, if not how long it takes.
+    pub step: Option<f32>,
     /// Borderless fullscreen at the monitor's own resolution.
     pub fullscreen: bool,
     /// Whether the lamps move and flicker.
@@ -121,7 +151,7 @@ impl Options {
             view: LightView::Lit,
             upscale: Upscale::WallAware,
             zoom: START_ZOOM,
-            centre: Vec2::new(-120.0, 0.0),
+            centre: START_CENTRE,
             scene: SceneChoice::Gallery,
             sky: None,
             sun_angle: START_SUN_ANGLE,
@@ -131,6 +161,11 @@ impl Options {
             fog: true,
             shading: true,
             lean: true,
+            shadows: Shadows::default(),
+            spread: true,
+            aimed: true,
+            steady: true,
+            smoke: true,
             grime: false,
             dirt_cover: 1.0,
             range: None,
@@ -141,6 +176,8 @@ impl Options {
             vsync: true,
             screenshot: None,
             frames: 30,
+            shots: 1,
+            step: None,
             fullscreen: false,
             oblong: None,
             animate: true,
@@ -150,11 +187,13 @@ impl Options {
             pan: 0.0,
             sweep: None,
         };
+        // The view is the scene's own, but for what's given.
+        let (mut cell, mut zoom, mut centre) = (None, None, None);
         let mut args = arguments().into_iter();
         while let Some(arg) = args.next() {
             let mut value = || args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
             match arg.as_str() {
-                "--cell" => options.cell = value().parse::<usize>().expect("--cell 0-3").min(3),
+                "--cell" => cell = Some(value().parse::<usize>().expect("--cell 0-3").min(3)),
                 "--view" => {
                     options.view = match value().as_str() {
                         "light" => LightView::Light,
@@ -171,7 +210,7 @@ impl Options {
                         _ => Upscale::WallAware,
                     }
                 }
-                "--zoom" => options.zoom = value().parse().expect("--zoom F"),
+                "--zoom" => zoom = Some(value().parse().expect("--zoom F")),
                 "--fullscreen" => options.fullscreen = true,
                 "--oblong" => {
                     let v = value();
@@ -182,13 +221,15 @@ impl Options {
                 "--centre" => {
                     let v = value();
                     let (x, y) = v.split_once(',').expect("--centre X,Y");
-                    options.centre = Vec2::new(x.parse().unwrap(), y.parse().unwrap());
+                    centre = Some(Vec2::new(x.parse().unwrap(), y.parse().unwrap()));
                 }
                 "--scene" => {
                     options.scene = match value().as_str() {
                         "u" => SceneChoice::U,
                         "demo" => SceneChoice::Demo,
                         "materials" => SceneChoice::Materials,
+                        "shadows" => SceneChoice::Shadows,
+                        "torches" => SceneChoice::Torches,
                         _ => SceneChoice::Gallery,
                     }
                 }
@@ -204,6 +245,22 @@ impl Options {
                 "--no-fog" => options.fog = false,
                 "--no-shading" => options.shading = false,
                 "--no-lean" => options.lean = false,
+                "--no-spread" => options.spread = false,
+                "--shots" => options.shots = value().parse().expect("--shots N"),
+                "--step" => options.step = Some(value().parse().expect("--step SECONDS")),
+                "--no-aimed" => options.aimed = false,
+                "--no-steady" => options.steady = false,
+                "--no-smoke" => options.smoke = false,
+                "--no-shadows" => options.shadows.on = false,
+                "--shadow-length" => {
+                    options.shadows.length = value().parse().expect("--shadow-length F");
+                }
+                "--sun-shadow-length" => {
+                    options.shadows.sun_length = value().parse().expect("--sun-shadow-length F");
+                }
+                "--shadow-softness" => {
+                    options.shadows.softness = value().parse().expect("--shadow-softness F");
+                }
                 "--grime" => options.grime = true,
                 "--dirt-cover" => {
                     options.dirt_cover = value().parse().expect("--dirt-cover 0 to 1");
@@ -230,6 +287,10 @@ impl Options {
                 other => panic!("unknown option {other}"),
             }
         }
+        let view = options.scene.view();
+        options.cell = cell.unwrap_or(view.cell);
+        options.zoom = zoom.unwrap_or(view.zoom);
+        options.centre = centre.unwrap_or(view.centre);
         options
     }
 }

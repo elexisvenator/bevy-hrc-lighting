@@ -5,8 +5,10 @@
 // storing them.
 
 import package::cascade::{DIRECTIONAL, HEIGHT, NEAR_FIELD, OVERWRITE, QUADRANT, WIDTH, grid, inside, quadrant, side, span_count, span_first, table_slot, thread_index, wrapped, WORKGROUP};
-import package::march::{NEAR_PATH, march};
-import package::merging::{merged, params, table, through};
+import package::interval::seen;
+import package::light::{Light, from_all_over, through, weighed};
+import package::march::{NEAR_CELLS, NEAR_PATH, march};
+import package::merging::{merged, params, table};
 import package::quadrant::to_world;
 import package::storage::{StoredLight, load_light, store_light};
 
@@ -39,16 +41,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
         i32(span_first(params.rows) + (tile / tiles) * h + within % h),
     );
     let next = local + vec2(1, 0);
-    var value: vec4<f32>;
+    var value: Light;
     if inside(next) {
         value = merged(next, 0u);
     } else {
-        value = vec4(table[table_slot(quadrant(), 0u, 0u)].rgb, 0.0);
+        value = from_all_over(table[table_slot(quadrant(), 0u, 0u)].rgb);
     }
     if (params.flags & NEAR_FIELD) != 0u {
         // Straight ahead, so with no tilt of its own.
-        let t = march(local, NEAR_PATH, grid(), quadrant());
-        value = vec4(QUARTER_TURN * t.radiance.rgb, 0.0) + through(t.transmittance.rgb, value);
+        let t = march(local, NEAR_PATH, NEAR_CELLS, grid(), quadrant());
+        value = from_all_over(QUARTER_TURN * seen(t, 0u, 0u)) + through(t.transmittance.rgb, value);
     }
     // Each group of threads runs down a local column. In quadrants 1 and 3
     // that's along a world row, in 0 and 2 down a world column, so those
@@ -81,6 +83,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) g
     if (params.flags & OVERWRITE) != 0u {
         fluence[slot] = store_light(value);
     } else {
-        fluence[slot] = store_light(load_light(fluence[slot]) + value);
+        fluence[slot] = store_light(weighed(vec3(1.0), load_light(fluence[slot])) + value);
     }
 }

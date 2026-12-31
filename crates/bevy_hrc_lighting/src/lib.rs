@@ -51,7 +51,7 @@ pub use hrc_lighting::gpu::Background;
 pub use hrc_lighting::reference::hrc::{Quadrant, Settings};
 pub use hrc_lighting::shapes::Shape;
 use hrc_lighting::shapes::{Painting, Placement};
-pub use hrc_lighting::{Bounce, EdgeRing, Material, Scene, Sun};
+pub use hrc_lighting::{Aim, Bounce, EdgeRing, Lobe, Material, Scene, Sun};
 pub use lit_sprite::{LitSprite, LitSpriteMap, TurnedMap};
 pub use mask::{LightMask, LightMaskCamera, LightMaskImage};
 pub use surfaces::{LightSurfaceCamera, LightSurfaceImages, LightSurfaces, SurfaceMap};
@@ -62,7 +62,8 @@ pub struct LightingPlugin;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ExtractComponentPlugin::<RadianceCascades2d>::default());
+        app.add_plugins(ExtractComponentPlugin::<RadianceCascades2d>::default())
+            .init_resource::<LightLobes>();
         follow::build(app);
         mask::build(app);
         surfaces::build(app);
@@ -171,9 +172,21 @@ pub struct GlowImage {
 /// capsule's radius scales by the mean of x and y). Hidden entities aren't
 /// drawn. Change it every frame if you like: shapes are sent to the GPU
 /// every frame anyway.
+///
+/// With [`Shape::aim`] its light shines one way, which turns with the entity
+/// too: for screens, spotlights and torches, as many as you like (see
+/// [`LightLobes`]).
 #[derive(Component, Clone, Copy, Debug)]
 #[require(Transform, Visibility)]
 pub struct LightShape(pub Shape);
+
+/// The sorts of light that shine one way, at most [`Lobe::MOST`]: how wide
+/// each spreads, for [`Aim::lobe`] to pick from. Grids need
+/// [`Settings::aimed`] to go by them; without it, or with a lobe that isn't
+/// here, light shines all round. See [`aim`](hrc_lighting::aim) for how it
+/// works and what it can't do.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct LightLobes(pub Vec<Lobe>);
 
 /// An image of materials per world unit stretched over a rectangle `size`
 /// world units, centred on the entity (rotation and scale are ignored):
@@ -276,7 +289,7 @@ pub struct Shading {
     /// 0 to 1: their highlights stretch across the brushing.
     pub brushing: f32,
     /// How high, in world units, a normal map's height of 1 stands, for
-    /// ambient occlusion.
+    /// ambient occlusion and shadows.
     pub height: f32,
     /// How high walls (dense cells) stand, in world units, for ambient
     /// occlusion of the floor beside them. 0 leaves walls out of it.
@@ -302,6 +315,28 @@ pub struct Shading {
     /// lamp lights bumps from where it is rather than from one of four
     /// directions; lamps sharing a wedge light from between them.
     pub lean: f32,
+    /// How much light the shadows of low things take, 0 (none, and no cost)
+    /// to 1. Whatever stands in the normal map's height casts them: tables,
+    /// crates, people, which shouldn't be in the grid, whose walls reach the
+    /// ceiling. They fall on the floor and on anything lower, but not on
+    /// walls or on anything as high, and only where the view shows what casts
+    /// them. Each quadrant's light casts its own, so lamps on opposite sides
+    /// make two fainter shadows; lamps sharing a quadrant make one between
+    /// them. Needs [`Settings::directional`].
+    pub shadows: f32,
+    /// How long lamps' shadows are for each unit what casts them is high,
+    /// above 0. The same however far the lamp is.
+    pub shadow_length: f32,
+    /// How soft lamps' shadows get away from what casts them: about half the
+    /// angle a lamp is taken to fill, in radians. Only without
+    /// [`Settings::spread`], with which each shadow is as soft as its light is
+    /// wide. Then the light doesn't say how wide its lamps are, so it's the
+    /// same for all, but softer for a quadrant that looks lit by walls (with
+    /// [`LightGrid::bounce`]).
+    pub shadow_softness: f32,
+    /// As [`shadow_length`](Self::shadow_length), for the sun's shadows,
+    /// which are crisp: longer for a lower sun.
+    pub sun_shadow_length: f32,
 }
 
 impl Default for Shading {
@@ -318,6 +353,10 @@ impl Default for Shading {
             dirt_cover: 1.0,
             wet_darkening: 0.5,
             lean: 1.0,
+            shadows: 0.0,
+            shadow_length: 1.0,
+            shadow_softness: 0.2,
+            sun_shadow_length: 2.0,
         }
     }
 }

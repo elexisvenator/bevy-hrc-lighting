@@ -19,10 +19,12 @@
 //! Then the fluence goes through the cross blur into the output texture
 //! (`resolve.wesl`).
 //!
-//! With a [`Sun`] ([`set_sun`](HrcEngine::set_sun)), a pass before the
-//! quadrants (`sun.wesl`) works out each cell's direct sunlight and adds the
-//! bounce to a copy of the emission, which the quadrants read instead; the
-//! blur pass then adds the direct sunlight, unblurred.
+//! Before the quadrants, a pass (`prepare.wesl`) makes the two textures they
+//! read the scene from: the emission with what surfaces send on added, and
+//! the absorption with which cells emit any. With a [`Sun`]
+//! ([`set_sun`](HrcEngine::set_sun)), one before that (`sun.wesl`) works out
+//! how much of it each cell sees; the blur pass then adds the direct
+//! sunlight, unblurred.
 //!
 //! The grid size, the level, where the cascade stops and the quadrant are
 //! compiled into the shaders as pipeline constants (`cascade.wesl`), so the
@@ -56,11 +58,14 @@ use crate::reference::hrc::rays::{
 };
 use crate::scene::{SIDE_STEP, valid_side};
 use crate::sun::SunLines;
-use crate::{EdgeRing, Material, Medium, Sun, march};
+use crate::{EdgeRing, Lobe, Material, Medium, Sun, march};
 
-/// Threads per workgroup in every pass but the sun's: `WORKGROUP` in
+/// Threads per workgroup in every pass: `WORKGROUP` in
 /// `cascade.wesl`.
-const WORKGROUP: u32 = 256;
+const WORKGROUP: u32 = 128;
+/// Lines of cells each workgroup of the sun pass covers: `LINES` in
+/// `sun.wesl`.
+const SUN_LINES: u32 = 8;
 const NEAR_FIELD: u32 = 1;
 const BLUR: u32 = 2;
 /// Accumulate writes the fluence rather than adding to it (`cascade.wesl`).
@@ -83,8 +88,13 @@ const HELD_BYTES: u64 = 96;
 /// facing it, often a small part of it all, and 8 bits' rounding of that
 /// flipped from frame to frame, so bounce light flickered by about 1%.
 pub const DIRECTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
+/// The format of [`HrcEngine::sunlit_view`]: the least that every GPU can
+/// write from a shader.
+const SUNLIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 /// The tilt texture's format (see [`HrcEngine::tilt_texture`]).
 const TILT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The spread texture's format (see [`HrcEngine::spread_texture`]).
+const SPREAD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Fluence values per cell: one per quadrant when directional, else two
 /// halves that pairs of quadrants add into.
@@ -173,7 +183,13 @@ impl Storage {
         }
     }
 
-    /// Bytes per cone's light, RGB.
+    /// [`interval_bytes`](Self::interval_bytes), and as much again for light
+    /// that shines one way if `settings` keep that (`storage.wesl`).
+    fn interval_bytes_with(self, settings: Settings) -> u64 {
+        self.interval_bytes() * if settings.aimed { 2 } else { 1 }
+    }
+
+    /// Bytes per cone's light, RGB, and its tilt.
     pub fn light_bytes(self) -> u64 {
         match self {
             Self::F32 => 16,
@@ -181,11 +197,17 @@ impl Storage {
         }
     }
 
-    fn passes(self) -> shaders::Passes {
+    /// [`light_bytes`](Self::light_bytes), with how far the light spreads if
+    /// `settings` keep that: half floats have room for it.
+    fn light_bytes_with(self, settings: Settings) -> u64 {
         match self {
-            Self::F32 => shaders::F32,
-            Self::F16 => shaders::F16,
+            Self::F32 if settings.spreads() => 32,
+            _ => self.light_bytes(),
         }
+    }
+
+    fn passes(self, settings: Settings) -> shaders::Passes {
+        shaders::Passes::new(self == Self::F16, settings.spreads(), settings.aimed)
     }
 }
 
@@ -199,13 +221,20 @@ pub struct Inputs<'a> {
     /// [`Painter`](super::Painter) draws it: what each cell reflects, for
     /// bounce light. `None` reflects [`Bounce::wall_albedo`] from walls.
     pub surface: Option<&'a TextureView>,
+    /// With [`Settings::aimed`], which way each cell's light shines
+    /// ([`Tag::bits`](crate::Tag::bits)), in [`TAG_FORMAT`]. `None` if none
+    /// is aimed.
+    pub tags: Option<&'a TextureView>,
 }
+
+/// The format of the texture of cells' tags ([`Inputs::tags`]).
+pub const TAG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
 /// The engine's passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pass {
     Sun,
-    Bounce,
+    Prepare,
     Trace,
     Extend,
     Merge,
@@ -472,6 +501,8 @@ enum Binding {
     Read,
     /// A 2D float texture read with `textureLoad`.
     Texture,
+    /// A 2D texture of whole numbers, the same.
+    Whole,
 }
 
 fn bind_group_layout(device: &Device, label: &str, bindings: &[Binding]) -> BindGroupLayout {
@@ -496,6 +527,11 @@ fn bind_group_layout(device: &Device, label: &str, bindings: &[Binding]) -> Bind
                 },
                 Binding::Texture => BindingType::Texture {
                     sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                Binding::Whole => BindingType::Texture {
+                    sample_type: TextureSampleType::Uint,
                     view_dimension: TextureViewDimension::D2,
                     multisampled: false,
                 },
@@ -554,7 +590,7 @@ struct Pipelines {
     accumulate: Levels,
     resolve: ComputePipeline,
     sun: ComputePipeline,
-    bounce: ComputePipeline,
+    prepare: ComputePipeline,
 }
 
 /// `Held` in `resolve.wesl`.
@@ -568,6 +604,22 @@ fn held_bytes(held: [Area; 4], origin: IVec2, view: Area) -> Vec<u8> {
     let bytes = u32s_to_bytes(&values);
     debug_assert_eq!(bytes.len() as u64, HELD_BYTES);
     bytes
+}
+
+/// `lobes` in `aim.wesl`.
+fn lobe_bytes(lobes: &[Lobe]) -> Vec<u8> {
+    debug_assert!(lobes.len() <= Lobe::MOST);
+    let rest = std::iter::repeat(&Lobe::ROUND);
+    let values: Vec<f32> = lobes
+        .iter()
+        .chain(rest)
+        .take(Lobe::MOST)
+        .flat_map(|lobe| {
+            let [full, gone] = lobe.fades();
+            [full, gone, 0.0, 0.0]
+        })
+        .collect();
+    floats_to_bytes(&values)
 }
 
 /// Nothing panics while it has a table of runs.
@@ -591,12 +643,9 @@ struct Working {
     fluence: Buffer,
     /// The engine whose light `fluence` holds from every quadrant, or 0.
     owner: AtomicU64,
-    /// The emission with the sun's bounce, visibility in alpha. Made when a
-    /// sun first shines.
-    sunlit: OnceLock<(Texture, TextureView)>,
-    /// The emission with last frame's light bounced, sun visibility in
-    /// alpha. Made when bounce is first on.
-    bounced: OnceLock<(Texture, TextureView)>,
+    /// The scene as `prepare.wesl` leaves it (`scene.wesl`).
+    emission: (Texture, TextureView),
+    absorption: (Texture, TextureView),
 }
 
 /// Holographic radiance cascades for one grid size, on the GPU.
@@ -636,12 +685,22 @@ pub struct HrcEngine {
     /// (see [`tilt_texture`](Self::tilt_texture)).
     tilt: Texture,
     tilt_view: TextureView,
-    /// `BounceParams` in `bounce.wesl`, but for the previous cell offset
+    /// How far each quadrant's light spreads, with [`Settings::spreads`]
+    /// (see [`spread_texture`](Self::spread_texture)).
+    spread: Option<(Texture, TextureView)>,
+    /// How much of the sun each cell sees. Made when a sun first shines. The
+    /// composite reads it after the frame, so it isn't shared.
+    sunlit: OnceLock<TextureView>,
+    /// `BounceParams` in `prepare.wesl`, but for the previous cell offset
     /// and flags, which change per frame.
     bounce_params: Buffer,
     bounce: Option<Bounce>,
-    /// One texel of zeros, for a missing surface.
+    /// One texel of zeros, for a missing surface or sun.
     no_surface: TextureView,
+    /// One texel of zeros, for missing tags.
+    no_tags: TextureView,
+    /// `lobes` in `aim.wesl`, with [`Settings::aimed`].
+    lobes: Option<Buffer>,
     /// The cells it lights, and those it lit the frame before.
     lit: Area,
     lit_before: Area,
@@ -654,10 +713,10 @@ pub struct HrcEngine {
 }
 
 /// Light that bounces off walls and media, carried from one frame to the
-/// next (see `bounce.wesl`): colour bleeding off painted walls, and fog
+/// next (see `prepare.wesl`): colour bleeding off painted walls, and fog
 /// that glows where light crosses it. Each frame adds one bounce, so the
 /// light settles over a few frames. Set with [`HrcEngine::set_bounce`].
-/// (Floors don't bounce: see `bounce.wesl`.)
+/// (Floors don't bounce: see `prepare.wesl`.)
 ///
 /// It reads last frame's light from the output texture (and the direction
 /// texture, with [`Settings::directional`], without which walls take half
@@ -686,7 +745,7 @@ impl Default for Bounce {
     }
 }
 
-/// `BounceParams` in `bounce.wesl`.
+/// `BounceParams` in `prepare.wesl`.
 const BOUNCE_PARAMS_BYTES: u64 = 32;
 
 /// What one quadrant sees: the grid in its local frame (quadrants 1 and 3
@@ -767,6 +826,8 @@ impl Pipelines {
                         ("9", f64::from(u8::from(paired(size)))),
                     ],
                     Constant::StopRays => vec![("7", f64::from(u8::from(shape.cut.stop_rays)))],
+                    // Always kept with the spread, so those shaders don't ask.
+                    Constant::Tilts if settings.spreads() => vec![],
                     Constant::Tilts => vec![("8", f64::from(u8::from(settings.directional)))],
                 })
                 .collect()
@@ -825,9 +886,9 @@ impl Pipelines {
                 per_quadrant,
             }
         };
-        use Binding::{Read, Texture, Uniform, Write};
+        use Binding::{Read, Texture, Uniform, Whole, Write};
         use Constant::{Level, Size, Stop};
-        let shaders = storage.passes();
+        let shaders = storage.passes(settings);
         let trace_levels = |q: usize| -> Vec<u32> {
             shapes[q]
                 .stored_rays()
@@ -849,7 +910,11 @@ impl Pipelines {
             Constant::StopRays,
             Constant::Tilts,
         ];
-        let scene: &[Binding] = &[Texture, Texture, Uniform];
+        let scene: &[Binding] = if settings.aimed {
+            &[Texture, Texture, Uniform, Whole, Uniform]
+        } else {
+            &[Texture, Texture, Uniform]
+        };
         let merging: &[Binding] = &[Uniform, Write, Read, Read, Read, Read];
         let trace = pipelines(
             "hrc trace",
@@ -884,12 +949,12 @@ impl Pipelines {
         let resolve = only(pipelines(
             "hrc resolve",
             shaders.resolve,
-            &[Size],
+            &[Size, Constant::Tilts],
             &[],
             &|q| if q == 0 { vec![0] } else { vec![] },
         ));
         let sun = only(pipelines("hrc sun", shaders.sun, &[], &[], &|_| vec![0]));
-        let bounce = only(pipelines("hrc bounce", shaders.bounce, &[], &[], &|_| {
+        let prepare = only(pipelines("hrc prepare", shaders.prepare, &[], &[], &|_| {
             vec![0]
         }));
         Self {
@@ -899,7 +964,7 @@ impl Pipelines {
             accumulate,
             resolve,
             sun,
-            bounce,
+            prepare,
         }
     }
 }
@@ -946,13 +1011,17 @@ impl Working {
         let rays: Vec<Buffer> = (0..=top)
             .map(|n| {
                 let values = shapes.iter().filter_map(|s| s.rays(n)).max().unwrap_or(1);
-                buffer("hrc rays", values as u64 * storage.interval_bytes())
+                buffer(
+                    "hrc rays",
+                    values as u64 * storage.interval_bytes_with(settings),
+                )
             })
             .collect();
         let values: Vec<u32> = (0..=top)
             .map(|n| shapes.iter().filter_map(|s| s.cones(n)).max().unwrap_or(1))
             .collect();
-        let cone_buffer = |values: u32| buffer("hrc cones", values as u64 * storage.light_bytes());
+        let light_bytes = storage.light_bytes_with(settings);
+        let cone_buffer = |values: u32| buffer("hrc cones", values as u64 * light_bytes);
         let cones: Vec<Buffer> = match keep {
             Keep::All => values.iter().map(|&v| cone_buffer(v)).collect(),
             Keep::Used => {
@@ -964,18 +1033,20 @@ impl Working {
             }
         };
         let cells = (size.x * size.y) as u64;
-        let fluence = buffer(
-            "hrc fluence",
-            fluence_parts(settings) * cells * storage.light_bytes(),
-        );
+        let fluence = buffer("hrc fluence", fluence_parts(settings) * cells * light_bytes);
+        let scene = |label| {
+            let texture = cell_texture(device, label, size, storage.scene_format());
+            let view = texture.create_view(&Default::default());
+            (texture, view)
+        };
         Self {
             cones,
             rays,
             runs: [shapes[0], shapes[1]].map(|s| Mutex::new(RunTable::new(device, s, keep))),
             fluence,
             owner: AtomicU64::new(0),
-            sunlit: OnceLock::new(),
-            bounced: OnceLock::new(),
+            emission: scene("hrc emission"),
+            absorption: scene("hrc absorption"),
         }
     }
 }
@@ -1193,9 +1264,18 @@ impl HrcEngine {
                 label: Some("hrc no surface"),
                 format: wgpu::TextureFormat::Rgba16Float,
                 usage: TextureUsages::TEXTURE_BINDING,
-                ..sunlit_descriptor(UVec2::ONE, storage)
+                ..cell_descriptor(UVec2::ONE)
             })
             .create_view(&Default::default());
+        let no_tags = cell_texture(device, "hrc no tags", UVec2::ONE, TAG_FORMAT)
+            .create_view(&Default::default());
+        let lobes = settings.aimed.then(|| {
+            device.create_buffer_init(&BufferInitDescriptor {
+                label: Some("hrc lobes"),
+                contents: &lobe_bytes(&[]),
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            })
+        });
         let bounce_params = uniform("hrc bounce", BOUNCE_PARAMS_BYTES);
         // Only written when directional: otherwise a texel to fill the
         // binding.
@@ -1208,6 +1288,11 @@ impl HrcEngine {
         let direction_view = direction.create_view(&Default::default());
         let tilt = cell_texture(device, "hrc tilt", directions, TILT_FORMAT);
         let tilt_view = tilt.create_view(&Default::default());
+        let spread = settings.spreads().then(|| {
+            let spread = cell_texture(device, "hrc spread", size, SPREAD_FORMAT);
+            let view = spread.create_view(&Default::default());
+            (spread, view)
+        });
         let mut engine = Self {
             device: device.clone(),
             size,
@@ -1229,9 +1314,13 @@ impl HrcEngine {
             direction_view,
             tilt,
             tilt_view,
+            spread,
+            sunlit: OnceLock::new(),
             bounce_params,
             bounce: None,
             no_surface,
+            no_tags,
+            lobes,
             working,
             lit: Area::all(size),
             lit_before: Area::all(size),
@@ -1408,34 +1497,11 @@ impl HrcEngine {
         self.bounce
     }
 
-    /// After a frame with bounce light: the emission the cascade read, with
-    /// last frame's light bounced, in the storage's scene format.
-    pub fn bounced_texture(&self) -> &Texture {
-        &self.bounced().0
-    }
-
-    fn bounced(&self) -> &(Texture, TextureView) {
-        self.scene_copy(&self.working.bounced, "hrc bounced emission")
-    }
-
-    fn sunlit(&self) -> &(Texture, TextureView) {
-        self.scene_copy(&self.working.sunlit, "hrc sunlit emission")
-    }
-
-    /// `slot`'s emission texture, made the first time it's asked for.
-    fn scene_copy<'a>(
-        &self,
-        slot: &'a OnceLock<(Texture, TextureView)>,
-        label: &str,
-    ) -> &'a (Texture, TextureView) {
-        slot.get_or_init(|| {
-            let texture = self.device.create_texture(&TextureDescriptor {
-                label: Some(label),
-                ..sunlit_descriptor(self.size, self.storage)
-            });
-            let view = texture.create_view(&Default::default());
-            (texture, view)
-        })
+    /// After a frame: the emission the cascade read, with all that surfaces
+    /// and media sent on of the sun's light and last frame's, `.rgb`, and how
+    /// much of the sun each cell sees, `.a`, in the storage's scene format.
+    pub fn emission_texture(&self) -> &Texture {
+        &self.working.emission.0
     }
 
     /// The settings the engine was built with.
@@ -1472,12 +1538,36 @@ impl HrcEngine {
         &self.tilt_view
     }
 
+    /// After a frame with [`Settings::spread`], how far each quadrant's light
+    /// spreads round where it comes from, in the order of
+    /// [`direction_texture`](Self::direction_texture): the standard deviation
+    /// of the sine that [`tilt_texture`](Self::tilt_texture) has the average
+    /// of, over √½, the most it can be. The sun's light is left out: it hardly
+    /// spreads. A lamp of radius `r` at a distance `d` comes to about
+    /// `0.58 r / d`, and light from all over a quadrant to 0.43 (0.6 as
+    /// stored).
+    pub fn spread_texture(&self) -> Option<&Texture> {
+        self.spread.as_ref().map(|(texture, _)| texture)
+    }
+
+    /// A view of [`spread_texture`](Self::spread_texture).
+    pub fn spread_view(&self) -> Option<&TextureView> {
+        self.spread.as_ref().map(|(_, view)| view)
+    }
+
     /// The grid's size in cells: across (`x`) and down (`y`).
     pub fn size(&self) -> UVec2 {
         self.size
     }
 
-    /// The largest buffer a grid of `size` needs, in bytes. It must fit the
+    /// How it stores rays and cones.
+    pub fn storage(&self) -> Storage {
+        self.storage
+    }
+
+    /// The largest buffer a grid of `size` needs, in bytes, with any
+    /// settings but [`Settings::spread`] in [`Storage::F32`] and
+    /// [`Settings::aimed`], which can each need twice as much. It must fit the
     /// device's `max_buffer_size` and `max_storage_buffer_binding_size`.
     pub fn largest_buffer(size: UVec2, storage: Storage) -> u64 {
         let rays = Shape::all(size, Settings::default())
@@ -1490,12 +1580,13 @@ impl HrcEngine {
         (rays as u64 * storage.interval_bytes()).max(fluence)
     }
 
-    /// Every buffer's and texture's size added up, in bytes, without the sun
-    /// or bounce, which add a texture each ([`Storage::scene_format`]) when
-    /// they're first on. A light range ([`Settings::range`]) leaves out the
-    /// levels past it. An engine [`sharing`](Self::sharing) another's needs
-    /// only its direction and tilt textures more: 24 bytes a cell if
-    /// directional, else nothing to speak of.
+    /// Every buffer's and texture's size added up, in bytes, without the
+    /// sun's, which takes 4 more a cell when it's first on. A light range
+    /// ([`Settings::range`]) leaves out the levels past it. An engine
+    /// [`sharing`](Self::sharing) another's needs only its direction and tilt
+    /// textures more: 24 bytes a cell if directional, 28 with
+    /// [`Settings::spread`], else nothing to speak of (and the sun's, if it
+    /// has one).
     pub fn memory(size: UVec2, settings: Settings, storage: Storage) -> u64 {
         let shapes = Shape::all(size, settings);
         let top = top_level(size.max_element());
@@ -1509,14 +1600,33 @@ impl HrcEngine {
             .collect();
         let cones: u64 = taking_turns(&cones).map(u64::from).iter().sum();
         // Directional, the engine's own direction and tilt textures: 16 and
-        // 8 bytes a texel.
-        let direction = if settings.directional { 24 } else { 0 };
+        // 8 bytes a texel, and 4 for the spread.
+        let direction = match (settings.directional, settings.spreads()) {
+            (false, _) => 0,
+            (true, false) => 24,
+            (true, true) => 28,
+        };
+        let light_bytes = storage.light_bytes_with(settings);
         let runs = RunTable::bytes(shapes[0]) + RunTable::bytes(shapes[1]);
-        rays * storage.interval_bytes()
-            + cones * storage.light_bytes()
+        // The emission and the absorption that the quadrants read.
+        let scene_bytes = match storage {
+            Storage::F32 => 16,
+            Storage::F16 => 8,
+        };
+        rays * storage.interval_bytes_with(settings)
+            + cones * light_bytes
             + runs
             + (size.x * size.y) as u64
-                * (fluence_parts(settings) * storage.light_bytes() + direction)
+                * (fluence_parts(settings) * light_bytes + 2 * scene_bytes + direction)
+    }
+
+    /// Sets how the lights that tags refer to spread, with
+    /// [`Settings::aimed`]: the rest shine all round, as they do in a new
+    /// engine. Takes effect from the next submission.
+    pub fn set_lobes(&self, queue: &Queue, lobes: &[Lobe]) {
+        if let Some(buffer) = &self.lobes {
+            queue.write_buffer(buffer, 0, &lobe_bytes(lobes));
+        }
     }
 
     /// Lights the grid with direct sunlight too, or not (`None`, the
@@ -1567,11 +1677,12 @@ impl HrcEngine {
         self.sun
     }
 
-    /// After a frame with the sun: the scene's emission with the sun's
-    /// bounce added, `.rgb`, and each cell's visibility of the sun, `.a`, in
-    /// the storage's scene format.
-    pub fn sunlit_texture(&self) -> &Texture {
-        &self.sunlit().0
+    /// After a frame with the sun: how much of it each cell sees, `.r`.
+    pub fn sunlit_view(&self) -> &TextureView {
+        self.sunlit.get_or_init(|| {
+            cell_texture(&self.device, "hrc sunlit", self.size, SUNLIT_FORMAT)
+                .create_view(&Default::default())
+        })
     }
 
     /// Sets the light from outside the grid. Takes effect from the next
@@ -1625,13 +1736,11 @@ impl HrcEngine {
                 level: 0,
             });
         }
-        if self.bounce.is_some() {
-            all.push(Dispatch {
-                pass: Pass::Bounce,
-                quadrant: None,
-                level: 0,
-            });
-        }
+        all.push(Dispatch {
+            pass: Pass::Prepare,
+            quadrant: None,
+            level: 0,
+        });
         all.extend(self.pairs.iter().flatten().map(|s| Dispatch {
             pass: s.pass,
             quadrant: Some(Quadrant::ALL[s.quadrant as usize]),
@@ -1670,38 +1779,43 @@ impl HrcEngine {
         let mut timer = Timer::new(queries);
         timer.mark(&mut pass);
         let painted = inputs.emission;
-        let lit = self.run_sun(&mut pass, inputs, &mut timer);
-        let inputs = &self.run_bounce(&mut pass, inputs, lit, outputs, &mut timer);
+        self.run_sun(&mut pass, inputs, &mut timer);
+        let inputs = &self.prepare(&mut pass, inputs, Some(outputs), &mut timer);
         let scene = self.scene_groups(inputs);
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::TextureView(inputs.emission),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(inputs.absorption),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::TextureView(output),
+            },
+            BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(direction),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::TextureView(&self.tilt_view),
+            },
+            BindGroupEntry {
+                binding: 5,
+                resource: BindingResource::TextureView(painted),
+            },
+        ];
+        entries.extend(self.spread_view().map(|view| BindGroupEntry {
+            binding: 6,
+            resource: BindingResource::TextureView(view),
+        }));
         let resolve_inputs = self.device.create_bind_group(&BindGroupDescriptor {
             label: Some("hrc resolve inputs"),
             layout: &self.pipelines.resolve.get_bind_group_layout(1),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(inputs.emission),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(inputs.absorption),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(output),
-                },
-                BindGroupEntry {
-                    binding: 3,
-                    resource: BindingResource::TextureView(direction),
-                },
-                BindGroupEntry {
-                    binding: 4,
-                    resource: BindingResource::TextureView(&self.tilt_view),
-                },
-                BindGroupEntry {
-                    binding: 5,
-                    resource: BindingResource::TextureView(painted),
-                },
-            ],
+            entries: &entries,
         });
         for steps in &self.pairs {
             self.run(&mut pass, steps, &scene, only, &mut timer);
@@ -1732,8 +1846,9 @@ impl HrcEngine {
         );
     }
 
-    /// Records one quadrant's passes only (after the sun's, if it's on),
-    /// after clearing the fluence buffer, and stops before the blur.
+    /// Records one quadrant's passes only (after those that make the scene
+    /// ready, without bounce light), after clearing the fluence buffer, and
+    /// stops before the blur.
     /// Afterwards the buffers hold that quadrant's ray levels, cone levels
     /// and light, for comparing with the CPU.
     pub fn encode_quadrant(
@@ -1748,7 +1863,8 @@ impl HrcEngine {
             label: Some("hrc quadrant"),
             timestamp_writes: None,
         });
-        let inputs = &self.run_sun(&mut pass, inputs, &mut Timer::new(None));
+        self.run_sun(&mut pass, inputs, &mut Timer::new(None));
+        let inputs = &self.prepare(&mut pass, inputs, None, &mut Timer::new(None));
         let scene = self.scene_groups(inputs);
         self.run(
             &mut pass,
@@ -1873,34 +1989,18 @@ impl HrcEngine {
             .collect()
     }
 
-    /// With the sun on, records its pass and returns the inputs with the
-    /// sunlit emission in place of the scene's; otherwise returns `inputs`.
-    fn run_sun<'a>(
-        &'a self,
-        pass: &mut ComputePass,
-        inputs: &Inputs<'a>,
-        timer: &mut Timer,
-    ) -> Inputs<'a> {
-        let Some(_) = self.sun else {
-            return Inputs {
-                emission: inputs.emission,
-                absorption: inputs.absorption,
-                surface: inputs.surface,
-            };
-        };
+    /// Records the sun's pass, if it's on.
+    fn run_sun(&self, pass: &mut ComputePass, inputs: &Inputs, timer: &mut Timer) {
+        if self.sun.is_none() {
+            return;
+        }
         let scene = self.device.create_bind_group(&BindGroupDescriptor {
             label: Some("hrc sun scene"),
             layout: &self.pipelines.sun.get_bind_group_layout(1),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(inputs.emission),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(inputs.absorption),
-                },
-            ],
+            entries: &[BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(inputs.absorption),
+            }],
         });
         let own = self.device.create_bind_group(&BindGroupDescriptor {
             label: Some("hrc sun"),
@@ -1912,52 +2012,48 @@ impl HrcEngine {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: BindingResource::TextureView(&self.sunlit().1),
+                    resource: BindingResource::TextureView(self.sunlit_view()),
                 },
             ],
         });
         pass.set_pipeline(&self.pipelines.sun);
         pass.set_bind_group(0, &own, &[]);
         pass.set_bind_group(1, &scene, &[]);
-        // One 64-thread workgroup per line (`sun.wesl`).
-        dispatch(pass, (self.size.x + self.size.y) * WORKGROUP);
+        let lines = self.size.x + self.size.y;
+        dispatch(pass, lines.div_ceil(SUN_LINES) * WORKGROUP);
         timer.mark(pass);
-        Inputs {
-            emission: &self.sunlit().1,
-            absorption: inputs.absorption,
-            surface: inputs.surface,
-        }
     }
 
-    /// Records the bounce pass, if bounce is on, and returns the inputs with
-    /// the bounced emission in place of `lit`'s (the painted emission, or
-    /// the sun pass's output); otherwise returns `lit`.
-    fn run_bounce<'a>(
+    /// Records the pass that makes the scene ready for the quadrants, and
+    /// returns the inputs with what it makes in place of the painted ones.
+    /// Bounce light, if it's on, comes from last frame's `outputs`.
+    fn prepare<'a>(
         &'a self,
         pass: &mut ComputePass,
         painted: &Inputs<'a>,
-        lit: Inputs<'a>,
-        outputs: &Outputs<'a>,
+        outputs: Option<&Outputs>,
         timer: &mut Timer,
     ) -> Inputs<'a> {
-        if self.bounce.is_none() {
-            return lit;
-        }
+        let last = outputs.filter(|_| self.bounce.is_some());
+        let previous = last.and_then(|outputs| outputs.previous);
         let mut flags = 0;
         if self.settings.directional {
             flags |= 1;
         }
-        if outputs.previous.is_some() {
+        if previous.is_some() {
             flags |= 2;
         }
         if painted.surface.is_some() {
             flags |= 4;
         }
-        let previous = outputs.previous.unwrap_or_default();
+        if self.sun.is_some() {
+            flags |= 8;
+        }
+        let previous = previous.unwrap_or_default();
         let before = self.lit_before;
         // `BounceFrame`: 32 bytes, new each frame, as the bind groups are.
         let frame = self.device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("hrc bounce frame"),
+            label: Some("hrc prepare frame"),
             contents: &u32s_to_bytes(&[
                 previous.x as u32,
                 previous.y as u32,
@@ -1971,9 +2067,16 @@ impl HrcEngine {
             usage: BufferUsages::UNIFORM,
         });
         let texture = |view| BindingResource::TextureView(view);
+        let sunlit = match self.sun {
+            Some(_) => self.sunlit_view(),
+            None => &self.no_surface,
+        };
+        let light = last.map_or(&self.no_surface, |outputs| outputs.light);
+        let direction = last.and_then(|outputs| outputs.direction);
+        let direction = direction.unwrap_or(&self.direction_view);
         let group0 = self.device.create_bind_group(&BindGroupDescriptor {
-            label: Some("hrc bounce"),
-            layout: &self.pipelines.bounce.get_bind_group_layout(0),
+            label: Some("hrc prepare"),
+            layout: &self.pipelines.prepare.get_bind_group_layout(0),
             entries: &[
                 BindGroupEntry {
                     binding: 0,
@@ -1981,25 +2084,33 @@ impl HrcEngine {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: texture(&self.bounced().1),
+                    resource: texture(&self.working.emission.1),
                 },
                 BindGroupEntry {
                     binding: 2,
                     resource: frame.as_entire_binding(),
                 },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: texture(&self.working.absorption.1),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: self.sun_params.as_entire_binding(),
+                },
             ],
         });
         let group1 = self.device.create_bind_group(&BindGroupDescriptor {
-            label: Some("hrc bounce scene"),
-            layout: &self.pipelines.bounce.get_bind_group_layout(1),
+            label: Some("hrc prepare scene"),
+            layout: &self.pipelines.prepare.get_bind_group_layout(1),
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: texture(lit.emission),
+                    resource: texture(sunlit),
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: texture(lit.absorption),
+                    resource: texture(painted.absorption),
                 },
                 BindGroupEntry {
                     binding: 2,
@@ -2011,23 +2122,24 @@ impl HrcEngine {
                 },
                 BindGroupEntry {
                     binding: 4,
-                    resource: texture(outputs.light),
+                    resource: texture(light),
                 },
                 BindGroupEntry {
                     binding: 5,
-                    resource: texture(outputs.direction.unwrap_or(&self.direction_view)),
+                    resource: texture(direction),
                 },
             ],
         });
-        pass.set_pipeline(&self.pipelines.bounce);
+        pass.set_pipeline(&self.pipelines.prepare);
         pass.set_bind_group(0, &group0, &[]);
         pass.set_bind_group(1, &group1, &[]);
         pass.dispatch_workgroups(self.size.x.div_ceil(8), self.size.y.div_ceil(8), 1);
         timer.mark(pass);
         Inputs {
-            emission: &self.bounced().1,
-            absorption: lit.absorption,
-            surface: lit.surface,
+            emission: &self.working.emission.1,
+            absorption: &self.working.absorption.1,
+            surface: painted.surface,
+            tags: painted.tags,
         }
     }
 
@@ -2054,7 +2166,19 @@ impl HrcEngine {
             binding: 2,
             resource: self.paths.as_entire_binding(),
         };
-        let all = [emission, absorption, paths];
+        let mut all = vec![emission, absorption, paths];
+        if let Some(lobes) = &self.lobes {
+            all.extend([
+                BindGroupEntry {
+                    binding: 3,
+                    resource: BindingResource::TextureView(inputs.tags.unwrap_or(&self.no_tags)),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: lobes.as_entire_binding(),
+                },
+            ]);
+        }
         // One group per pass: its pipelines share one layout.
         let groups = |levels: &Levels| levels.any().map(|p| group(p, &all));
         SceneGroups {
@@ -2096,9 +2220,11 @@ impl HrcEngine {
                     self.pipelines.accumulate.at(step.quadrant % 2, 0),
                     scene.accumulate.as_ref(),
                 ),
-                Pass::Resolve => unreachable!("the blur runs once, after the quadrants"),
-                Pass::Sun | Pass::Bounce => {
-                    unreachable!("the sun and bounce run once, before the quadrants")
+                Pass::Resolve => {
+                    unreachable!("the blur runs once, after the quadrants")
+                }
+                Pass::Sun | Pass::Prepare => {
+                    unreachable!("these run once, before the quadrants")
                 }
             };
             pass.set_pipeline(pipeline);
@@ -2109,29 +2235,6 @@ impl HrcEngine {
             dispatch(pass, step.count);
             timer.mark(pass);
         }
-    }
-}
-
-/// Dispatches `count` threads in 64-thread workgroups, spread over two
-/// dimensions to stay under the per-dimension limit.
-/// A scene texture the engine writes (the sunlit or bounced emission), in
-/// the storage's format.
-fn sunlit_descriptor(size: UVec2, storage: Storage) -> TextureDescriptor<'static> {
-    TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: size.x,
-            height: size.y,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: storage.scene_format(),
-        usage: TextureUsages::STORAGE_BINDING
-            | TextureUsages::TEXTURE_BINDING
-            | TextureUsages::COPY_SRC,
-        view_formats: &[],
     }
 }
 
@@ -2153,6 +2256,14 @@ pub fn unpack_light(packed: u32) -> Vec3 {
 fn cell_texture(device: &Device, label: &str, size: UVec2, format: wgpu::TextureFormat) -> Texture {
     device.create_texture(&TextureDescriptor {
         label: Some(label),
+        format,
+        ..cell_descriptor(size)
+    })
+}
+
+fn cell_descriptor(size: UVec2) -> TextureDescriptor<'static> {
+    TextureDescriptor {
+        label: None,
         size: wgpu::Extent3d {
             width: size.x,
             height: size.y,
@@ -2161,14 +2272,16 @@ fn cell_texture(device: &Device, label: &str, size: UVec2, format: wgpu::Texture
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
-        format,
+        format: wgpu::TextureFormat::Rgba16Float,
         usage: TextureUsages::STORAGE_BINDING
             | TextureUsages::TEXTURE_BINDING
             | TextureUsages::COPY_SRC,
         view_formats: &[],
-    })
+    }
 }
 
+/// Dispatches `count` threads in `WORKGROUP`-thread workgroups, spread over
+/// two dimensions to stay under the per-dimension limit.
 fn dispatch(pass: &mut ComputePass, count: u32) {
     if count == 0 {
         return;
@@ -2261,10 +2374,9 @@ const PATHS: usize = 11;
 /// The cells crossed by each ray traced where it's used, for `march.wesl`:
 /// every direction of ray levels 0 to [`TRACED_LEVELS`], then the near
 /// field's one cell along +x. Each path is [`PATH_CELLS`] entries, nearest
-/// cell first, of the cell's offset from the start's, the length crossed in
-/// it and (in the first entry) the path's cell count. The lengths are the
-/// CPU march's own: it marches each path through a scene that glows in one
-/// cell only, once per cell.
+/// cell first, of the cell's offset from the start's and the length crossed
+/// in it. The lengths are the CPU march's own: it marches each path through a
+/// scene that glows in one cell only, once per cell.
 fn path_table() -> Vec<f32> {
     /// Glows with unit emission in one cell, so a march's radiance is the
     /// length it crosses there.
@@ -2303,16 +2415,19 @@ fn path_table() -> Vec<f32> {
             let along = |cell: IVec2| (centre(cell) - from).dot(direction);
             along(a.0).total_cmp(&along(b.0))
         });
-        assert!(
-            cells.len() <= PATH_CELLS,
-            "path {offset} crosses too many cells"
+        // `cells` in `march.wesl`.
+        let steep = offset.x == 4 && offset.y.abs() == 2;
+        let count = if steep { 7 } else { offset.x as usize + 1 };
+        assert_eq!(
+            cells.len(),
+            count,
+            "path {offset} isn't as long as march.wesl has it"
         );
         for (i, (cell, length)) in cells.iter().enumerate() {
             let d = cell - start;
             let at = (p * PATH_CELLS + i) * 4;
             table[at..at + 3].copy_from_slice(&[d.x as f32, d.y as f32, *length]);
         }
-        table[p * PATH_CELLS * 4 + 3] = cells.len() as f32;
     }
     table
 }

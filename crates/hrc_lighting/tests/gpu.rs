@@ -17,7 +17,7 @@ use hrc_lighting::reference::hrc::cones::Cones;
 use hrc_lighting::reference::hrc::rays::{ray_angle, ray_levels};
 use hrc_lighting::reference::hrc::{self, Quadrant, QuadrantView, Settings};
 use hrc_lighting::reference::sun;
-use hrc_lighting::{EdgeRing, Fluence, Material, Scene, Sun};
+use hrc_lighting::{EdgeRing, Fluence, Lobe, Material, Scene, Sun, Tag};
 
 const SIZE: u32 = 64;
 
@@ -372,6 +372,7 @@ fn a_view_is_lit_the_same() {
     let settings = settings.map(|(range, directional)| Settings {
         range,
         directional,
+        spread: range.is_some(),
         ..Settings::default()
     });
     let mut views = 0;
@@ -395,7 +396,8 @@ fn a_view_is_lit_the_same() {
             let read = |engine: &HrcEngine| {
                 let parts = s.directional.then(|| {
                     let parts = gpu.read_directions(engine.direction_texture());
-                    (parts, gpu.read_texture(engine.tilt_texture()))
+                    let spreads = engine.spread_texture().map(|s| gpu.read_texture(s));
+                    (parts, gpu.read_texture(engine.tilt_texture()), spreads)
                 });
                 (gpu.read_texture(&output), parts)
             };
@@ -422,7 +424,10 @@ fn a_view_is_lit_the_same() {
                         assert_eq!(all[texel.clone()], some[texel.clone()], "{}", at());
                         if let (Some(a), Some(b)) = (&all_parts, &some_parts) {
                             assert_eq!(a.0[i], b.0[i], "parts of {}", at());
-                            assert_eq!(a.1[texel.clone()], b.1[texel], "tilts of {}", at());
+                            assert_eq!(a.1[texel.clone()], b.1[texel.clone()], "tilts of {}", at());
+                            if let (Some(a), Some(b)) = (&a.2, &b.2) {
+                                assert_eq!(a[texel.clone()], b[texel], "spread of {}", at());
+                            }
                         }
                     }
                 }
@@ -724,6 +729,166 @@ fn tilts_of_the_sky_and_sun() {
     }
 }
 
+/// One lamp's light on a grid that keeps how far light spreads: its engine,
+/// after a frame.
+fn spread_from(gpu: &Headless, storage: Storage, scene: &Scene) -> HrcEngine {
+    let settings = Settings {
+        directional: true,
+        spread: true,
+        ..Settings::default()
+    };
+    let engine = HrcEngine::new(&gpu.device, scene.size(), settings, storage);
+    engine.set_edge(&gpu.queue, &EdgeRing::dark());
+    let output = output_texture(&gpu.device, scene.size(), storage);
+    let view = output.create_view(&Default::default());
+    let textures = SceneTextures::new(&gpu.device, &gpu.queue, scene, storage.scene_format());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    engine.encode(&mut encoder, &textures.inputs(), &view);
+    gpu.queue.submit([encoder.finish()]);
+    engine
+}
+
+/// The spread from the quadrant that a cell takes most of its light from, as a
+/// standard deviation in radians.
+fn spreads(gpu: &Headless, engine: &HrcEngine) -> Vec<f32> {
+    let wedges = gpu.read_directions(engine.direction_texture());
+    let tilts = gpu.read_texture(engine.tilt_texture());
+    let texture = engine.spread_texture().expect("spreads");
+    let spreads = gpu.read_texture(texture);
+    let luminance = |light: Vec3| light.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    (0..wedges.len())
+        .map(|i| {
+            let light = |q: usize| luminance(wedges[i][q]);
+            let q = (0..4)
+                .max_by(|&a, &b| light(a).total_cmp(&light(b)))
+                .expect("four quadrants");
+            let sine = tilts[i * 4 + q] / light(q).max(1e-9);
+            spreads[i * 4 + q] * std::f32::consts::FRAC_1_SQRT_2 / (1.0 - sine * sine).sqrt()
+        })
+        .collect()
+}
+
+/// Light spreads as wide as its lamp looks: from a disc of radius `r` at a
+/// distance `d`, evenly over ±asin(r / d). The cascade blurs that by a cell or
+/// two at the lamp, however far it is.
+#[test]
+fn light_spreads_as_wide_as_its_lamp() {
+    let Some(gpu) = gpu() else { return };
+    for (storage, radii) in [
+        (Storage::F32, &[6.0][..]),
+        (gpu.storage, &[2.0, 6.0, 16.0f32][..]),
+    ] {
+        for &radius in radii {
+            let lamp = Vec2::new(100.0, 120.0);
+            let mut scene = Scene::with_size(UVec2::splat(256));
+            scene.fill_circle(lamp, radius, Material::lamp(Vec3::new(4.0, 3.0, 2.0)));
+            let engine = spread_from(&gpu, storage, &scene);
+            let found = spreads(&gpu, &engine);
+            let mut rows = std::collections::BTreeMap::<i32, Vec<f32>>::new();
+            for y in (4..252).step_by(5) {
+                for x in (4..252).step_by(5) {
+                    let to_lamp = lamp - Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let distance = to_lamp.length();
+                    let half = (radius / distance.max(radius)).asin();
+                    // Wholly in one quadrant.
+                    let off = to_lamp
+                        .abs()
+                        .min_element()
+                        .atan2(to_lamp.abs().max_element());
+                    if distance < 3.0 * radius || off + half > 0.7 {
+                        continue;
+                    }
+                    // In cells at the lamp: the radius it seems to have.
+                    let seems = found[y * 256 + x] * 3.0f32.sqrt() * distance;
+                    rows.entry(distance as i32 / 30 * 30)
+                        .or_default()
+                        .push(seems);
+                }
+            }
+            for (distance, mut seen) in rows {
+                seen.sort_by(f32::total_cmp);
+                let at = |share: f32| seen[((seen.len() - 1) as f32 * share) as usize];
+                let (low, middle, high) = (at(0.05), at(0.5), at(0.95));
+                println!(
+                    "{storage:?} radius {radius} from {distance}: {low:.1} {middle:.1} {high:.1}"
+                );
+                assert!(
+                    low > radius && high < radius + 2.6,
+                    "{storage:?}: a lamp {radius} in radius seems {low} to {high}, {distance} off"
+                );
+            }
+        }
+    }
+}
+
+/// Keeping how far light spreads doesn't change the light: in full floats, but
+/// for rounding, and packed, it's as close to that as half floats are without
+/// it. It does change directions a little, where light comes from all over:
+/// the average of the sines is less than the sine of the average, and only
+/// how far light spreads says by how much.
+#[test]
+fn spread_leaves_the_light_alone() {
+    let Some(gpu) = gpu() else { return };
+    // Smoke, a building with an edge ring, and an oblong grid: every way light
+    // is merged, in a third of the time all the scenes take.
+    for (name, scene, ring) in examples().into_iter().skip(3).step_by(3).take(3) {
+        let lights = [
+            (Storage::F32, false),
+            (Storage::F32, true),
+            (gpu.storage, false),
+            (gpu.storage, true),
+        ];
+        let lights = lights.map(|(storage, spread)| {
+            let settings = Settings {
+                directional: true,
+                spread,
+                ..Settings::default()
+            };
+            let engine = HrcEngine::new(&gpu.device, scene.size(), settings, storage);
+            engine.set_edge(&gpu.queue, &ring);
+            let format = storage.scene_format();
+            let textures = SceneTextures::new(&gpu.device, &gpu.queue, &scene, format);
+            let output = output_texture(&gpu.device, scene.size(), storage);
+            let view = output.create_view(&Default::default());
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            engine.encode(&mut encoder, &textures.inputs(), &view);
+            gpu.queue.submit([encoder.finish()]);
+            assert_eq!(engine.spread_texture().is_some(), spread);
+            (
+                gpu.read_texture(&output),
+                gpu.read_texture(engine.tilt_texture()),
+            )
+        });
+        let [plain, spread, half, packed] = &lights;
+        // The furthest apart any cell is, over its brightest channel.
+        let apart = |a: &[f32], b: &[f32], values: usize| {
+            let cells = a.chunks(4).zip(b.chunks(4)).zip(plain.0.chunks(4));
+            cells
+                .map(|((a, b), light)| {
+                    let most = light[0].max(light[1]).max(light[2]).max(1e-3);
+                    let off = (0..values).map(|i| (a[i] - b[i]).abs() / most);
+                    off.fold(0.0, f32::max)
+                })
+                .fold(0.0, f32::max)
+        };
+        let [full, half, packed] = [(plain, spread), (plain, half), (spread, packed)]
+            .map(|(a, b)| [apart(&a.0, &b.0, 3), apart(&a.1, &b.1, 4)]);
+        println!("{name}: full floats {full:?}, half {half:?}, packed {packed:?}");
+        assert!(full[0] < 1e-5, "{name}: {full:?}");
+        assert!(full[1] < 0.1, "{name}: {full:?}");
+        assert!(
+            packed[0] < half[0] + 1e-3,
+            "{name}: {packed:?}, not {half:?}"
+        );
+        // Packed with the spread, where light comes from has 8 bits.
+        let steps = 1.0 / 254.0;
+        assert!(
+            packed[1] < half[1] + steps,
+            "{name}: {packed:?}, not {half:?}"
+        );
+    }
+}
+
 /// Suns from several directions, steep and shallow, that bounce.
 fn suns() -> Vec<Sun> {
     [0.0, 0.4, std::f32::consts::FRAC_PI_2, 2.0, -2.6, -0.8]
@@ -736,7 +901,8 @@ fn suns() -> Vec<Sun> {
         .collect()
 }
 
-/// The sun pass writes the CPU's visibility and bounce, cell for cell.
+/// What the sun adds to the scene is the CPU's visibility and bounce, cell for
+/// cell.
 #[test]
 fn sun_pass_matches_cpu() {
     let Some(gpu) = gpu() else { return };
@@ -751,7 +917,7 @@ fn sun_pass_matches_cpu() {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             engine.encode_quadrant(&mut encoder, &textures.inputs(), Quadrant::ALL[0]);
             gpu.queue.submit([encoder.finish()]);
-            let g = gpu.read_texture(engine.sunlit_texture());
+            let g = gpu.read_texture(engine.emission_texture());
             let seen = sun::visibility(&scene, s.angle);
             let bounced = sun::with_bounce(&scene, &s, &seen);
             for (i, (texel, &v)) in g.as_chunks::<4>().0.iter().zip(&seen).enumerate() {
@@ -875,6 +1041,192 @@ fn f16_storage_stays_close_to_cpu() {
     println!("f16: display RMSE up to {worst_display:.2e}");
     assert!(worst_display < 1e-3, "display RMSE {worst_display}");
     worst.assert_below(3e-2, "f16 whole engine");
+}
+
+/// Lamps that shine one way, big and small, near each other, in each other's
+/// light, in haze, behind walls and at the grid's edges, among ordinary ones.
+/// None as bright as another, so which is the brighter isn't up to rounding.
+fn aimed_scenes() -> Vec<(String, Scene, EdgeRing)> {
+    let mut all = examples();
+    for (i, (name, scene, _)) in all.iter_mut().enumerate() {
+        let size = scene.size().as_vec2();
+        scene.set_lobes(vec![
+            Lobe {
+                half_angle: 0.3,
+                softness: 0.4,
+            },
+            Lobe {
+                half_angle: 1.5,
+                softness: 1.0,
+            },
+            Lobe {
+                half_angle: 3.0,
+                softness: 0.2,
+            },
+        ]);
+        let turn = i as f32;
+        for (j, (x, y, radius, lobe, angle)) in [
+            (0.3, 0.3, 1.6, 0, 0.2 + turn),
+            (0.36, 0.33, 1.2, 0, 0.5 + turn),
+            (0.7, 0.35, 2.2, 1, 2.0 + turn),
+            (0.62, 0.6, 1.0, 1, 4.0),
+            (0.5, 0.8, 0.8, 2, 5.0 - turn),
+            (0.0, 0.5, 1.5, 0, 0.0),
+            // One that isn't set, so it shines all round.
+            (0.9, 0.9, 1.0, 9, 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = size * Vec2::new(x, y);
+            let light = Vec3::new(1.0, 0.7, 0.4) * (1.0 + 0.37 * j as f32);
+            let tag = Tag::new(lobe, angle);
+            scene.fill_circle(at, radius, Material::lamp(light));
+            for y in 0..scene.size().y as i32 {
+                for x in 0..scene.size().x as i32 {
+                    let cell = IVec2::new(x, y);
+                    if (cell.as_vec2() + 0.5).distance(at) <= radius {
+                        scene.set_tag(cell, tag);
+                    }
+                }
+            }
+        }
+        name.push_str(", aimed");
+    }
+    all
+}
+
+/// Lights `scene` with `engine`.
+fn lit_with(gpu: &Headless, engine: &HrcEngine, scene: &Scene, ring: &EdgeRing) -> Fluence {
+    let format = engine.storage().scene_format();
+    let textures = SceneTextures::new(&gpu.device, &gpu.queue, scene, format);
+    let output = output_texture(&gpu.device, scene.size(), engine.storage());
+    engine.set_edge(&gpu.queue, ring);
+    engine.set_lobes(&gpu.queue, scene.lobes());
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let view = output.create_view(&Default::default());
+    engine.encode(&mut encoder, &textures.inputs(), &view);
+    gpu.queue.submit([encoder.finish()]);
+    fluence_from_rgba(scene.size(), &gpu.read_texture(&output))
+}
+
+const AIMED: Settings = Settings {
+    blur: true,
+    near_field: true,
+    range: None,
+    directional: false,
+    spread: false,
+    aimed: true,
+};
+
+/// An engine with `settings`, and the [`aimed_scenes`] of its size.
+fn aimed_scenes_with(
+    gpu: &Headless,
+    size: UVec2,
+    settings: Settings,
+    storage: Storage,
+) -> (HrcEngine, Vec<(String, Scene, EdgeRing)>) {
+    let mut scenes = aimed_scenes();
+    scenes.retain(|(_, scene, _)| scene.size() == size);
+    assert!(!scenes.is_empty());
+    (HrcEngine::new(&gpu.device, size, settings, storage), scenes)
+}
+
+/// Light that shines one way does as on the CPU.
+fn aimed_light_matches_cpu(size: UVec2, settings: Settings) {
+    let Some(gpu) = gpu() else { return };
+    let mut worst = Worst::new();
+    let (engine, scenes) = aimed_scenes_with(&gpu, size, settings, Storage::F32);
+    for (name, scene, ring) in scenes {
+        let cpu = hrc::fluence_with(&scene, &ring, settings);
+        compare(
+            &mut worst,
+            &cpu,
+            &lit_with(&gpu, &engine, &scene, &ring),
+            &name,
+        );
+    }
+    worst.assert_below(1e-4, "aimed light");
+}
+
+#[test]
+fn aimed_light_matches_cpu_square() {
+    aimed_light_matches_cpu(UVec2::splat(SIZE), AIMED);
+}
+
+#[test]
+fn aimed_light_matches_cpu_with_a_range() {
+    let range = Some(12);
+    aimed_light_matches_cpu(UVec2::new(64, 192), Settings { range, ..AIMED });
+}
+
+/// The other variant of the passes.
+#[test]
+fn aimed_light_matches_cpu_with_spread() {
+    let settings = Settings {
+        directional: true,
+        spread: true,
+        ..AIMED
+    };
+    aimed_light_matches_cpu(UVec2::new(128, 32), settings);
+}
+
+/// Without [`Settings::aimed`], lamps that shine one way shine all round.
+#[test]
+fn aimed_light_can_be_off() {
+    let Some(gpu) = gpu() else { return };
+    let settings = Settings {
+        aimed: false,
+        ..AIMED
+    };
+    let mut worst = Worst::new();
+    let (engine, scenes) = aimed_scenes_with(&gpu, UVec2::splat(SIZE), settings, Storage::F32);
+    for (name, scene, ring) in scenes {
+        let mut round = scene.clone();
+        round.set_lobes(Vec::new());
+        let [cpu, one_way] = [&round, &scene].map(|s| hrc::fluence_with(s, &ring, settings));
+        let sum = |light: &Fluence| light.values().iter().map(|v| v.x).sum::<f32>();
+        assert!(sum(&one_way) < 0.97 * sum(&cpu), "{name}: nothing aimed");
+        compare(
+            &mut worst,
+            &cpu,
+            &lit_with(&gpu, &engine, &scene, &ring),
+            &name,
+        );
+    }
+    worst.assert_below(1e-4, "aimed light, off");
+}
+
+/// Half floats, 4096 ways to shine and one tag to a ray lose next to nothing.
+fn aimed_light_fits_in_half_floats(size: UVec2, settings: Settings) {
+    let Some(gpu) = gpu() else { return };
+    if gpu.storage != Storage::F16 {
+        println!("{} can't pack half floats; skipping", gpu.name);
+        return;
+    }
+    let (engine, scenes) = aimed_scenes_with(&gpu, size, settings, Storage::F16);
+    for (name, scene, ring) in scenes {
+        let cpu = hrc::fluence_with(&scene, &ring, settings);
+        let lit = lit_with(&gpu, &engine, &scene, &ring);
+        let error = hrc_lighting::debug::display_rmse(&cpu, &lit, 1.0);
+        println!("{name}: display RMSE {error:.2e}");
+        assert!(error < 1e-3, "{name}: display RMSE {error}");
+    }
+}
+
+#[test]
+fn aimed_light_fits_in_half_floats_square() {
+    aimed_light_fits_in_half_floats(UVec2::splat(SIZE), AIMED);
+}
+
+#[test]
+fn aimed_light_fits_in_half_floats_with_spread() {
+    let settings = Settings {
+        directional: true,
+        spread: true,
+        ..AIMED
+    };
+    aimed_light_fits_in_half_floats(UVec2::new(192, 64), settings);
 }
 
 fn compare(worst: &mut Worst, cpu: &Fluence, gpu: &Fluence, what: &str) {
@@ -1149,4 +1501,114 @@ fn output_says_what_blocks() {
         assert!(blocks(20, 50) > 7.0, "a dead lamp: {}", blocks(20, 50));
         assert!(blocks(27, 20) < -7.0, "a glimmer: {}", blocks(27, 20));
     }
+}
+
+/// A steady torch that touches a wall a cell thick, or is just off it, shows
+/// next to nothing on the other side, whichever way the wall leans.
+#[test]
+fn steady_torches_stay_on_their_side_of_walls() {
+    use hrc_lighting::shapes::{Painting, Placement, Shape};
+
+    let Some(gpu) = gpu() else { return };
+    let size = UVec2::splat(64);
+    let placement = Placement {
+        top_left: Vec2::ZERO,
+        cell_size: 1.0,
+    };
+    let engine = HrcEngine::new(&gpu.device, size, Settings::default(), gpu.storage);
+    // The world's y is up.
+    let world = |grid: Vec2| grid * Vec2::new(1.0, -1.0);
+    for lean in [0.0, 0.15, 0.35, 0.6] {
+        let along = Vec2::from_angle(lean);
+        for (off, gap) in [(0.0, 0.05), (0.3, 0.05), (0.55, 0.05), (0.8, 0.5)] {
+            let middle = Vec2::splat(32.0) + along.perp() * off;
+            let ends = [-90.0, 90.0].map(|d| world(middle + along * d));
+            let wall = Shape::line(ends[0], ends[1], 1.0, Material::wall());
+            let at = middle + along.perp() * (0.5 + gap + 1.0);
+            let lamp = Material::lamp(Vec3::splat(10.0));
+            let torch = Shape::disc(world(at), 1.0, lamp).steady();
+            let mut painting = Painting::new(size, Material::EMPTY, 0.0);
+            painting.draw_shapes(&[torch, wall].map(|s| s.in_grid(&placement)));
+            let light = lit_with(&gpu, &engine, &painting.scene(), &EdgeRing::dark());
+            let (mut behind, mut before) = (0.0_f32, 0.0_f32);
+            for y in 0..size.y {
+                for x in 0..size.x {
+                    let from = Vec2::new(x as f32, y as f32) + 0.5 - middle;
+                    let light_here = light.get(UVec2::new(x, y)).x;
+                    match from.dot(along.perp()) {
+                        side if side < -2.0 => behind = behind.max(light_here),
+                        side if side > 5.0 => before = before.max(light_here),
+                        _ => {}
+                    }
+                }
+            }
+            println!("leaning {lean}, {gap} off: {behind:.2e} behind, {before:.2} before");
+            assert!(before > 0.1, "{before}");
+            assert!(behind < 5e-4 * before, "{behind} behind, {before} before");
+        }
+    }
+}
+
+/// A torch's light wavers as it moves by less than a cell, falling between
+/// the rays now and on one then, and hardly at all if it's steady.
+#[test]
+fn a_steady_torch_doesnt_shimmer() {
+    use hrc_lighting::Aim;
+    use hrc_lighting::shapes::{Painting, Placement, Shape};
+
+    const STEPS: usize = 12;
+    let Some(gpu) = gpu() else { return };
+    let size = UVec2::splat(128);
+    let lobe = Lobe {
+        half_angle: 0.4,
+        softness: 0.6,
+    };
+    let engine = HrcEngine::new(&gpu.device, size, AIMED, gpu.storage);
+    let placement = Placement {
+        top_left: Vec2::ZERO,
+        cell_size: 1.0,
+    };
+    let (aim, start) = (0.3, Vec2::new(16.3, 40.2));
+    let wavers = |steady: bool| {
+        let frames: Vec<Fluence> = (0..STEPS)
+            .map(|step| {
+                let at = start + Vec2::from_angle(0.6) * step as f32 * 0.25;
+                let lamp = Material::lamp(Vec3::splat(10.0));
+                let mut torch = Shape::disc(at * Vec2::new(1.0, -1.0), 1.0, lamp).aimed(Aim {
+                    lobe: 0,
+                    angle: -aim,
+                });
+                if steady {
+                    torch = torch.steady();
+                }
+                let mut painting = Painting::new(size, Material::EMPTY, 0.0);
+                painting.draw_shape(&torch.in_grid(&placement));
+                let mut scene = painting.scene();
+                scene.set_lobes(vec![lobe]);
+                lit_with(&gpu, &engine, &scene, &EdgeRing::dark())
+            })
+            .collect();
+        // How far each frame is from halfway between the last and the next,
+        // well inside the beam.
+        let (mut off, mut count) = (0.0, 0);
+        for y in 0..size.y {
+            for x in 0..size.x {
+                let from = Vec2::new(x as f32, y as f32) + 0.5 - start;
+                if from.length() < 32.0 || (from.to_angle() - aim).abs() > 0.15 {
+                    continue;
+                }
+                let light = |step: usize| frames[step].get(UVec2::new(x, y)).x;
+                for step in 1..STEPS - 1 {
+                    let between = (light(step - 1) + light(step + 1)) / 2.0;
+                    off += (light(step) / between - 1.0).powi(2);
+                    count += 1;
+                }
+            }
+        }
+        (off / count as f32).sqrt()
+    };
+    let (crisp, steady) = (wavers(false), wavers(true));
+    println!("a torch wavers by {crisp:.4}, and a steady one by {steady:.4}");
+    assert!(steady < 0.002, "{steady}");
+    assert!(steady < crisp / 5.0, "{steady}, not far from {crisp}");
 }

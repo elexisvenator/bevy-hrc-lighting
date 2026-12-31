@@ -25,8 +25,9 @@
 
 use glam::{IVec2, UVec2, Vec2, Vec3};
 
+use crate::aim::Sight;
 use crate::scene::inside;
-use crate::{Interval, Medium, march};
+use crate::{Interval, Lobe, Medium, march};
 
 /// Levels traced directly. Above this they are built from shorter rays.
 pub const TRACED_LEVELS: u32 = 2;
@@ -206,8 +207,11 @@ fn levels_stepping(medium: &impl Medium, step: impl Fn(u32) -> i32) -> Vec<RayLe
                     Some(below) if n > TRACED_LEVELS && below.step < level.step => {
                         halve(medium, below, probe, k)
                     }
-                    Some(below) if n > TRACED_LEVELS => extend(below, probe, k),
-                    _ => march(medium, centre(probe), centre(probe + ray_offset(n, k))),
+                    Some(below) if n > TRACED_LEVELS => extend(below, probe, k, medium.lobes()),
+                    _ => {
+                        let end = centre(probe + ray_offset(n, k));
+                        march(medium, centre(probe), end)
+                    }
                 };
                 level.set(probe, k, interval);
             }
@@ -223,24 +227,29 @@ fn levels_stepping(medium: &impl Medium, step: impl Fn(u32) -> i32) -> Vec<RayLe
 /// in the same direction. Odd `k` has no level-`n` direction, so it averages
 /// the two bent paths that end in the right place, each a step along
 /// direction `k ± ½` and then one along `k ∓ ½` (equations 19 and 20).
-fn extend(below: &RayLevel, p: IVec2, k: u32) -> Interval {
+fn extend(below: &RayLevel, p: IVec2, k: u32, lobes: &[Lobe]) -> Interval {
     let n = below.n();
+    let sight = Some(&Sight { lobes, n: n + 1, k });
     if k.is_multiple_of(2) {
         let half = k / 2;
         below
             .get(p, half)
-            .then(below.get(p + ray_offset(n, half), half))
+            .then_in(below.get(p + ray_offset(n, half), half), sight)
     } else {
         let (low, high) = (k / 2, k / 2 + 1);
         let via_high = below
             .get(p, high)
-            .then(below.get(p + ray_offset(n, high), low));
+            .then_in(below.get(p + ray_offset(n, high), low), sight);
         let via_low = below
             .get(p, low)
-            .then(below.get(p + ray_offset(n, low), high));
+            .then_in(below.get(p + ray_offset(n, low), high), sight);
         Interval {
             radiance: (via_high.radiance + via_low.radiance) * 0.5,
             transmittance: (via_high.transmittance + via_low.transmittance) * 0.5,
+            aimed: via_high
+                .aimed
+                .times(0.5)
+                .and(via_low.aimed.times(0.5), sight),
         }
     }
 }
@@ -265,19 +274,26 @@ fn halve(medium: &impl Medium, below: &RayLevel, p: IVec2, k: u32) -> Interval {
     }
     let (starts, ends) = (clear(medium, p), clear(medium, end));
     let beside = 0.25 * starts * ends;
-    let own = extend(below, p, k);
-    let low = extend(below, p - IVec2::Y, k);
-    let high = extend(below, p + IVec2::Y, k);
+    let lobes = medium.lobes();
+    let own = extend(below, p, k, lobes);
+    let low = extend(below, p - IVec2::Y, k, lobes);
+    let high = extend(below, p + IVec2::Y, k, lobes);
     // How much of what the rays see is brighter than what this one ends in.
     let stop = medium.get(end);
     let glow = (stop.emission / stop.absorption.max(Vec3::splat(1e-6))).max_element();
-    let most = own.radiance.max(low.radiance).max(high.radiance);
+    let light = |t: &Interval| t.radiance + t.aimed.light;
+    let most = light(&own).max(light(&low)).max(light(&high));
     let over = (1.0 - glow / most.max_element().max(1e-20)).max(0.0);
     let blocked = |side: IVec2| 1.0 - clear(medium, end + side);
     let past = 0.25 * starts * (1.0 - ends) * over;
     let from_low = beside + past * blocked(IVec2::NEG_Y);
     let from_high = beside + past * blocked(IVec2::Y);
+    let n = below.n() + 1;
+    let sight = Some(&Sight { lobes, n, k });
     Interval {
+        aimed: (own.aimed.times(1.0 - from_low - from_high))
+            .and(low.aimed.times(from_low), sight)
+            .and(high.aimed.times(from_high), sight),
         radiance: own.radiance * (1.0 - from_low - from_high)
             + low.radiance * from_low
             + high.radiance * from_high,
@@ -445,7 +461,7 @@ mod tests {
         }
         assert!(blended > 100 && alone > 10, "{blended}, {alone}");
         let p = IVec2::new(0, 12);
-        assert_eq!(halved[n + 1].get(p, 5), extend(&halved[n], p, 5));
+        assert_eq!(halved[n + 1].get(p, 5), extend(&halved[n], p, 5, &[]));
     }
 
     /// An odd row beside a wall takes the row on its other side, the grid's

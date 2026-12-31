@@ -8,15 +8,16 @@ use wgpu::{
     TextureUsages, TextureView,
 };
 
-use super::{Inputs, Storage};
+use super::{Inputs, Storage, TAG_FORMAT};
 use crate::{Fluence, Scene};
 
-/// A scene's emission and absorption as float textures.
+/// A scene's emission and absorption as float textures, and its tags.
 pub struct SceneTextures {
     pub emission: Texture,
     pub absorption: Texture,
     emission_view: TextureView,
     absorption_view: TextureView,
+    tags_view: TextureView,
 }
 
 impl SceneTextures {
@@ -60,7 +61,28 @@ impl SceneTextures {
         let absorption = upload("absorption", scene.absorption(), &|i| {
             f32::from(u8::from(open[i]))
         });
+        let tags: Vec<u8> = scene
+            .tags()
+            .iter()
+            .flat_map(|tag| tag.bits().to_le_bytes())
+            .collect();
+        let tags = device.create_texture_with_data(
+            queue,
+            &TextureDescriptor {
+                label: Some("tags"),
+                size: extent(scene.size()),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TAG_FORMAT,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            TextureDataOrder::LayerMajor,
+            &tags,
+        );
         Self {
+            tags_view: tags.create_view(&Default::default()),
             emission_view: emission.create_view(&Default::default()),
             absorption_view: absorption.create_view(&Default::default()),
             emission,
@@ -74,6 +96,7 @@ impl SceneTextures {
             emission: &self.emission_view,
             absorption: &self.absorption_view,
             surface: None,
+            tags: Some(&self.tags_view),
         }
     }
 }

@@ -14,7 +14,7 @@ use hrc_lighting::gpu::textures::{fluence_from_rgba, output_texture};
 use hrc_lighting::gpu::{Background, GpuLayer, Headless, HrcEngine, Painter, Storage};
 use hrc_lighting::reference::hrc::{self, Settings};
 use hrc_lighting::shapes::{Layer, Painting, Placement, Shape};
-use hrc_lighting::{EdgeRing, Material};
+use hrc_lighting::{Aim, EdgeRing, Lobe, Material, Tag};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 fn gpu() -> Option<Headless> {
@@ -57,11 +57,32 @@ fn building() -> (Vec<Shape>, Layer) {
         0.4,
         Material::medium(Vec3::new(0.9, 0.95, 0.8)),
     ));
-    shapes.push(Shape::disc(
-        Vec2::new(-6.2, 3.3),
-        1.3,
-        Material::lamp(Vec3::new(4.0, 3.0, 2.0)),
-    ));
+    shapes.push(
+        Shape::disc(
+            Vec2::new(-6.2, 3.3),
+            1.3,
+            Material::lamp(Vec3::new(4.0, 3.0, 2.0)),
+        )
+        .aimed(Aim {
+            lobe: 0,
+            angle: -0.6,
+        }),
+    );
+    // Over the edge of the last, so some cells are its instead.
+    shapes.push(
+        Shape::triangle(
+            [
+                Vec2::new(-7.0, 1.0),
+                Vec2::new(-5.0, 1.0),
+                Vec2::new(-6.0, 2.6),
+            ],
+            Material::lamp(Vec3::new(1.0, 1.0, 5.0)),
+        )
+        .aimed(Aim {
+            lobe: 200,
+            angle: 3.9,
+        }),
+    );
     shapes.push(Shape::disc(
         Vec2::new(6.07, -3.81),
         0.12,
@@ -73,6 +94,41 @@ fn building() -> (Vec<Shape>, Layer) {
         0.08,
         Material::glow(Vec3::new(0.0, 20.0, 5.0)),
     ));
+    // Lamps that move, whose edges fade: a torch, and a strip light.
+    shapes.push(
+        Shape::disc(
+            Vec2::new(3.3, 4.4),
+            0.4,
+            Material::lamp(Vec3::new(9.0, 8.0, 7.0)),
+        )
+        .aimed(Aim {
+            lobe: 3,
+            angle: 2.0,
+        })
+        .steady(),
+    );
+    shapes.push(
+        Shape::line(
+            Vec2::new(-3.1, -1.2),
+            Vec2::new(-1.4, 0.3),
+            1.2,
+            Material::lamp(Vec3::new(1.0, 2.0, 3.0)),
+        )
+        .steady(),
+    );
+    // And a torch that touches a wall, which hides some of its light.
+    shapes.push(
+        Shape::disc(
+            Vec2::new(1.1, 1.7),
+            0.4,
+            Material::lamp(Vec3::new(5.0, 6.0, 9.0)),
+        )
+        .aimed(Aim {
+            lobe: 4,
+            angle: 0.5,
+        })
+        .steady(),
+    );
     let mut smoke = Painting::new(UVec2::new(8, 6), Material::EMPTY, 0.0);
     for y in 0..6 {
         for x in 0..8 {
@@ -167,9 +223,7 @@ fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, P
 
     let mut cpu = Painting::new(size, Material::EMPTY, 1.0);
     cpu.draw_layer(&layer, placement);
-    for s in &in_grid {
-        cpu.draw_shape(s);
-    }
+    cpu.draw_shapes(&in_grid);
 
     let (emission, absorption) = layer_textures(gpu, &layer);
     let (ev, av) = (
@@ -177,6 +231,7 @@ fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, P
         absorption.create_view(&Default::default()),
     );
     let mut painter = Painter::new(&gpu.device, size);
+    painter.set_aimed(&gpu.device, true);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     painter.paint(
         &gpu.device,
@@ -206,6 +261,13 @@ fn gpu_paints_what_the_cpu_does() {
         let (painter, cpu) = paint_both(&gpu, size, &placement);
         let emission = gpu.read_texture(painter.emission());
         let absorption = gpu.read_texture(painter.absorption());
+        let tags = gpu.read_tags(painter.tags().expect("drawn"));
+        let wanted: Vec<u32> = cpu.tags().iter().map(|tag| tag.bits()).collect();
+        assert_eq!(tags, wanted, "{size} at {placement:?}");
+        for lobe in [0, 200] {
+            let of_lobe = |tag: &&Tag| tag.is_aimed() && tag.lobe() == lobe;
+            assert!(cpu.tags().iter().filter(of_lobe).count() > 1, "{lobe}");
+        }
         let mut covered = 0;
         for y in 0..size.y as i32 {
             for x in 0..size.x as i32 {
@@ -247,11 +309,24 @@ fn painted_building_lights_like_the_cpu() {
     let mut worst: f32 = 0.0;
     for (size, placement) in placements() {
         let (painter, cpu) = paint_both(&gpu, size, &placement);
-        let scene = cpu.scene();
+        let mut scene = cpu.scene();
+        scene.set_lobes(vec![Lobe {
+            half_angle: 0.5,
+            softness: 0.4,
+        }]);
         let output = output_texture(&gpu.device, size, Storage::F32);
         let view = output.create_view(&Default::default());
-        let engine = HrcEngine::new(&gpu.device, size, Settings::default(), Storage::F32);
+        let engine = HrcEngine::new(
+            &gpu.device,
+            size,
+            Settings {
+                aimed: true,
+                ..Settings::default()
+            },
+            Storage::F32,
+        );
         engine.set_edge(&gpu.queue, &ring);
+        engine.set_lobes(&gpu.queue, scene.lobes());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         engine.encode(&mut encoder, &painter.inputs(), &view);
         gpu.queue.submit([encoder.finish()]);

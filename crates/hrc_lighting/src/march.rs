@@ -42,7 +42,7 @@ pub fn march(scene: &impl Medium, from: Vec2, to: Vec2) -> Interval {
     loop {
         let t_leave = t_next_edge.min_element().min(t_end);
         let piece = Interval::through_cell(scene.get(cell), (t_leave - t).max(0.0));
-        result = result.then(piece);
+        result = result.then(piece.aimed(scene.tag(cell)));
         t = t_leave;
         if t >= t_end || result.transmittance.max_element() < CUTOFF {
             return result;

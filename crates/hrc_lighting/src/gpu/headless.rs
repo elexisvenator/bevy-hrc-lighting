@@ -11,8 +11,8 @@ use std::task::{Context, Poll, Waker};
 use super::{Storage, unpack_light};
 use glam::Vec3;
 use wgpu::{
-    Buffer, BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Device, DeviceDescriptor,
-    Extent3d, Features, Instance, InstanceDescriptor, MapMode, PollType, Queue,
+    Backends, Buffer, BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Device,
+    DeviceDescriptor, Extent3d, Features, Instance, InstanceDescriptor, MapMode, PollType, Queue,
     RequestAdapterOptions, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo,
     Texture,
 };
@@ -35,9 +35,19 @@ impl Headless {
     /// and close many, and when the last closed, the GPU's driver was
     /// unloaded with a thread of its own still running, which at times
     /// crashed (NVIDIA, Vulkan).
+    ///
+    /// Leaves OpenGL out, unless `WGPU_BACKEND` asks for it: wgpu starts all
+    /// it may use to see what there is, and with many tests starting it at
+    /// once, NVIDIA's OpenGL driver at times never came back.
     pub fn new() -> Option<Self> {
         static KEPT: OnceLock<Device> = OnceLock::new();
-        let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = Instance::new(
+            InstanceDescriptor {
+                backends: Backends::PRIMARY,
+                ..InstanceDescriptor::new_without_display_handle()
+            }
+            .with_env(),
+        );
         let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default())).ok()?;
         let info = adapter.get_info();
         // Timing and f16 when the adapter has them (`SHADER_F16` lets Mesa's
@@ -73,8 +83,8 @@ impl Headless {
         self.map(&staging)
     }
 
-    /// A 2D `Rgba32Float` or `Rgba16Float` texture as `f32`s, row by row,
-    /// four per texel. The texture needs `COPY_SRC`.
+    /// A 2D `Rgba32Float`, `Rgba16Float` or `Rgba8Unorm` texture as `f32`s,
+    /// row by row, four per texel. The texture needs `COPY_SRC`.
     pub fn read_texture(&self, texture: &Texture) -> Vec<f32> {
         match texture.format() {
             wgpu::TextureFormat::Rgba32Float => self
@@ -91,8 +101,24 @@ impl Headless {
                 .iter()
                 .map(|&b| half::f16::from_le_bytes(b).to_f32())
                 .collect(),
+            wgpu::TextureFormat::Rgba8Unorm => self
+                .read_texels(texture, 4)
+                .iter()
+                .map(|&b| f32::from(b) / 255.0)
+                .collect(),
             format => panic!("can't read back {format:?}"),
         }
+    }
+
+    /// A texture of tags ([`Tag::bits`](crate::Tag::bits)), row by row.
+    pub fn read_tags(&self, texture: &Texture) -> Vec<u32> {
+        assert_eq!(texture.format(), super::TAG_FORMAT);
+        self.read_texels(texture, 4)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| u32::from_le_bytes(b))
+            .collect()
     }
 
     /// A direction texture ([`HrcEngine::direction_texture`]) as each

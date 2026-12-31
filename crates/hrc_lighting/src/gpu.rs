@@ -14,7 +14,7 @@ pub mod textures;
 mod view;
 
 pub use engine::{
-    Bounce, DIRECTION_FORMAT, Dispatch, HrcEngine, Inputs, Outputs, Pass, Storage,
+    Bounce, DIRECTION_FORMAT, Dispatch, HrcEngine, Inputs, Outputs, Pass, Storage, TAG_FORMAT,
     direction_texture, unpack_light,
 };
 pub use headless::Headless;

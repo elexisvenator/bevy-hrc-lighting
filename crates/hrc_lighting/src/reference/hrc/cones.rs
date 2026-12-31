@@ -12,10 +12,10 @@
 
 use glam::{IVec2, UVec2, Vec3};
 
-use crate::Medium;
 use crate::scene::inside;
+use crate::{Interval, Medium};
 
-use super::rays::{RayLevel, cone_arc, ray_offset, row_shares, row_step, top_level};
+use super::rays::{RayLevel, cone_arc, ray_angle, ray_offset, row_shares, row_step, top_level};
 
 /// One level of cone fluence: `Rₙ(p, c)` for every probe inside the grid.
 #[derive(Clone, Debug)]
@@ -176,6 +176,12 @@ impl<'a, M: Medium, F: Fn(u32, u32) -> Vec3> Cones<'a, M, F> {
         &self.levels
     }
 
+    /// What ray `t` adds to cone `c` of level `n`: by now its light goes that
+    /// way, so light that shines another isn't seen.
+    fn seen(&self, t: &Interval, n: u32, c: u32) -> Vec3 {
+        t.seen(self.medium.lobes(), ray_angle(n, c), ray_angle(n, c + 1))
+    }
+
     /// `Rₙ(p, c)` from the levels above it: the cone split into halves, each
     /// continued by the matching cone one level up.
     fn merge_cone(&self, n: u32, p: IVec2, c: u32) -> Vec3 {
@@ -202,7 +208,7 @@ impl<'a, M: Medium, F: Fn(u32, u32) -> Vec3> Cones<'a, M, F> {
                     // continue with its cone.
                     let t = self.rays[n as usize].get(p, ray);
                     let q = p + ray_offset(n, ray);
-                    arc * t.radiance + t.transmittance * self.lookup(n + 1, q, half)
+                    arc * self.seen(&t, n + 1, half) + t.transmittance * self.lookup(n + 1, q, half)
                 } else {
                     // Equations 15 to 17: p is also a level n + 1 probe.
                     // Average its own cone with the edge traced twice as far
@@ -210,7 +216,8 @@ impl<'a, M: Medium, F: Fn(u32, u32) -> Vec3> Cones<'a, M, F> {
                     let own = self.lookup(n + 1, p, half);
                     let t = self.rays[n as usize + 1].get(p, 2 * ray);
                     let q = p + ray_offset(n + 1, 2 * ray);
-                    let far = arc * t.radiance + t.transmittance * self.lookup(n + 1, q, half);
+                    let far = arc * self.seen(&t, n + 1, half)
+                        + t.transmittance * self.lookup(n + 1, q, half);
                     (own + far) * 0.5
                 }
             })
@@ -262,7 +269,8 @@ impl<'a, M: Medium, F: Fn(u32, u32) -> Vec3> Cones<'a, M, F> {
             let edges: Vec3 = self
                 .rows(n, q)
                 .map(|(row, share)| {
-                    share * (rays.get(row, c).radiance + rays.get(row, c + 1).radiance)
+                    let edges = [rays.get(row, c), rays.get(row, c + 1)];
+                    share * edges.iter().map(|t| self.seen(t, n, c)).sum::<Vec3>()
                 })
                 .sum();
             return sky + cone_arc(n, c) * 0.5 * edges;

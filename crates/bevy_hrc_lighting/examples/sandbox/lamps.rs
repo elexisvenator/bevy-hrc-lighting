@@ -2,10 +2,13 @@
 //! flicker and go dark every frame at no cost the frame time shows (the
 //! plugin sends every shape to the GPU each frame anyway).
 
+use std::f32::consts::FRAC_PI_2;
+
 use bevy::prelude::*;
 use bevy_hrc_lighting::LightShape;
 use hrc_lighting::Material;
-use hrc_lighting::shapes::Shape;
+use hrc_lighting::shapes::{STEADY_FADE, Shape};
+use hrc_lighting::{Aim, Lobe};
 
 use crate::canvas::canvas_to_world;
 use crate::kinds::per_unit;
@@ -13,6 +16,28 @@ use crate::settings::Settings;
 
 /// Lamp radius in world units unless a scene says otherwise.
 pub const LAMP_RADIUS: f32 = 16.0;
+
+/// How the lights that shine one way spread, for `LightLobes`.
+pub const LOBES: [Lobe; 3] = [
+    // A torch.
+    Lobe {
+        half_angle: 0.4,
+        softness: 0.6,
+    },
+    // A headlight.
+    Lobe {
+        half_angle: 0.42,
+        softness: 0.7,
+    },
+    // A screen: brightest from straight ahead, and gone from the side.
+    Lobe {
+        half_angle: 1.5,
+        softness: 1.0,
+    },
+];
+pub const TORCH_LOBE: u8 = 0;
+pub const HEADLIGHT_LOBE: u8 = 1;
+pub const SCREEN_LOBE: u8 = 2;
 
 /// A lamp a scene places.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +51,11 @@ pub struct LampSpec {
     /// Half its length along x in world units: 0 for a round lamp, more for
     /// a strip light.
     pub half_length: f32,
+    /// How far it's turned, radians anticlockwise.
+    pub turn: f32,
+    /// Which of the [`LOBES`] it shines as, across its length (up, before
+    /// it's turned), if not all round.
+    pub lobe: Option<u8>,
     pub motion: Motion,
     pub power: Power,
 }
@@ -38,6 +68,8 @@ impl LampSpec {
             radiance: colour * brightness,
             radius: LAMP_RADIUS,
             half_length: 0.0,
+            turn: 0.0,
+            lobe: None,
             motion: Motion::Still,
             power: Power::Always,
         }
@@ -60,14 +92,26 @@ impl LampSpec {
         }
     }
 
+    /// Shining one way: a strip's across it, `turn` radians anticlockwise
+    /// from up.
+    pub fn facing(self, lobe: u8, turn: f32) -> Self {
+        Self {
+            lobe: Some(lobe),
+            turn,
+            ..self
+        }
+    }
+
     fn shape(&self) -> Shape {
         let half = Vec2::new(self.half_length, 0.0);
-        Shape::capsule(
-            -half,
-            half,
-            self.radius,
-            per_unit(Material::lamp(self.radiance)),
-        )
+        let material = per_unit(Material::lamp(self.radiance));
+        Shape {
+            aim: self.lobe.map(|lobe| Aim {
+                lobe,
+                angle: FRAC_PI_2,
+            }),
+            ..Shape::capsule(-half, half, self.radius, material)
+        }
     }
 }
 
@@ -113,6 +157,20 @@ pub struct Lamp {
     home: Vec2,
 }
 
+/// A light that moves, itself or with what carries it.
+#[derive(Component)]
+pub struct Moves;
+
+/// Keeps the light of those that move steady, if that's on.
+pub fn steady_lamps(settings: Res<Settings>, mut lamps: Query<&mut LightShape, With<Moves>>) {
+    for mut lamp in &mut lamps {
+        let fade = if settings.steady { STEADY_FADE } else { 0.0 };
+        if lamp.0.fade != fade {
+            lamp.0.fade = fade;
+        }
+    }
+}
+
 /// Spawns `lamps`, a disc or bar mesh each, white so the light shows it in
 /// its own colour.
 pub fn spawn_lamps(
@@ -131,14 +189,15 @@ pub fn spawn_lamps(
         };
         // A capsule mesh stands upright; the shape lies along x.
         let turn = if spec.half_length > 0.0 {
-            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+            Quat::from_rotation_z(FRAC_PI_2)
         } else {
             Quat::IDENTITY
         };
-        commands.spawn((
+        let mut lamp = commands.spawn((
             Lamp { spec: *spec, home },
             LightShape(spec.shape()),
-            Transform::from_translation(home.extend(1.0)),
+            Transform::from_translation(home.extend(1.0))
+                .with_rotation(Quat::from_rotation_z(spec.turn)),
             Visibility::Inherited,
             children![(
                 Mesh2d(mesh),
@@ -146,6 +205,9 @@ pub fn spawn_lamps(
                 Transform::from_rotation(turn),
             )],
         ));
+        if matches!(spec.motion, Motion::Circle { .. } | Motion::Sweep { .. }) {
+            lamp.insert(Moves);
+        }
     }
 }
 

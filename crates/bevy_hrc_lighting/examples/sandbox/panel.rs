@@ -33,6 +33,7 @@ use bevy_hrc_lighting::{LightGrid, RadianceCascades2d};
 
 use crate::UNITS_PER_METRE;
 use crate::canvas::Canvas;
+use crate::fps::{self, FpsGraphPlugin};
 use crate::kinds::{self, FLOOR, KIND_COUNT, Kind};
 use crate::options::Options;
 use crate::settings::{self, BRUSH_KEYS, Control, SECTIONS, Setting, Settings};
@@ -50,7 +51,7 @@ pub struct PanelPlugin;
 
 impl Plugin for PanelPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(FeathersPlugins)
+        app.add_plugins((FeathersPlugins, FpsGraphPlugin))
             .insert_resource(UiTheme(create_dark_theme()))
             .init_resource::<PointerOnPanel>()
             .add_systems(Startup, spawn.after(crate::setup))
@@ -193,6 +194,22 @@ fn panel(settings: &Settings) -> impl SceneList + use<> {
                     key: {Some("Z".to_string())},
                 }
             ]
+            --
+            Node {
+                flex_shrink: 0.0,
+                padding: UiRect { left: px(6), top: px(4), right: px(14), bottom: px(4) },
+            }
+            ThemeBackgroundColor(tokens::PANE_BODY_BG)
+            Hovered
+            Help {
+                title: "Frame rate",
+                about: {format!(
+                    "Frames a second over the last {} seconds, now at the right. A dip is \
+                     a slow frame. The scale starts at 0 and grows to fit.",
+                    fps::SPAN,
+                )},
+            }
+            Children [ @fps::graph() Node { flex_grow: 1.0 } ]
             --
             @pane_body()
             Node {
