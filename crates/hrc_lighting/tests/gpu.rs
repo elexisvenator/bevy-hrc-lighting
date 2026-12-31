@@ -1503,6 +1503,52 @@ fn output_says_what_blocks() {
     }
 }
 
+/// A steady torch that touches a wall a cell thick, or is just off it, shows
+/// next to nothing on the other side, whichever way the wall leans.
+#[test]
+fn steady_torches_stay_on_their_side_of_walls() {
+    use hrc_lighting::shapes::{Painting, Placement, Shape};
+
+    let Some(gpu) = gpu() else { return };
+    let size = UVec2::splat(64);
+    let placement = Placement {
+        top_left: Vec2::ZERO,
+        cell_size: 1.0,
+    };
+    let engine = HrcEngine::new(&gpu.device, size, Settings::default(), gpu.storage);
+    // The world's y is up.
+    let world = |grid: Vec2| grid * Vec2::new(1.0, -1.0);
+    for lean in [0.0, 0.15, 0.35, 0.6] {
+        let along = Vec2::from_angle(lean);
+        for (off, gap) in [(0.0, 0.05), (0.3, 0.05), (0.55, 0.05), (0.8, 0.5)] {
+            let middle = Vec2::splat(32.0) + along.perp() * off;
+            let ends = [-90.0, 90.0].map(|d| world(middle + along * d));
+            let wall = Shape::line(ends[0], ends[1], 1.0, Material::wall());
+            let at = middle + along.perp() * (0.5 + gap + 1.0);
+            let lamp = Material::lamp(Vec3::splat(10.0));
+            let torch = Shape::disc(world(at), 1.0, lamp).steady();
+            let mut painting = Painting::new(size, Material::EMPTY, 0.0);
+            painting.draw_shapes(&[torch, wall].map(|s| s.in_grid(&placement)));
+            let light = lit_with(&gpu, &engine, &painting.scene(), &EdgeRing::dark());
+            let (mut behind, mut before) = (0.0_f32, 0.0_f32);
+            for y in 0..size.y {
+                for x in 0..size.x {
+                    let from = Vec2::new(x as f32, y as f32) + 0.5 - middle;
+                    let light_here = light.get(UVec2::new(x, y)).x;
+                    match from.dot(along.perp()) {
+                        side if side < -2.0 => behind = behind.max(light_here),
+                        side if side > 5.0 => before = before.max(light_here),
+                        _ => {}
+                    }
+                }
+            }
+            println!("leaning {lean}, {gap} off: {behind:.2e} behind, {before:.2} before");
+            assert!(before > 0.1, "{before}");
+            assert!(behind < 5e-4 * before, "{behind} behind, {before} before");
+        }
+    }
+}
+
 /// A torch's light wavers as it moves by less than a cell, falling between
 /// the rays now and on one then, and hardly at all if it's steady.
 #[test]

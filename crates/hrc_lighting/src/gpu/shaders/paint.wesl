@@ -2,6 +2,10 @@
 // absorption textures (render targets one cell a pixel, cleared to the
 // background first, blended by adding). The formulas match the CPU's in
 // `shapes.rs`, which says what they mean. Layers are `layer.wesl`.
+//
+// Lamps that fade are drawn after the rest, in a pass of their own, so that
+// walls can hide what fades past them: first how solid each cell round them
+// is (`solid_fragment`), then the lamps, which look it up.
 
 import package::targets::Targets;
 
@@ -35,10 +39,16 @@ const SAMPLES: i32 = 4;
 const SURE: f32 = 0.54;
 /// The optical depth under which a lamp's cover is as good as linear.
 const THIN: f32 = 1e-3;
+/// `SOLID` in `src/sun.rs`.
+const SOLID: f32 = 0.1;
 
 /// The grid's width and height in cells; `.zw` unused.
 @group(0) @binding(0) var<uniform> grid: vec4<f32>;
 @group(0) @binding(1) var<storage, read> shapes: array<Shape>;
+/// What's drawn before the lamps that fade.
+@group(0) @binding(2) var absorption_map: texture_2d<f32>;
+/// How solid cells are, from 0 to 1 for a wall, round lamps that fade.
+@group(0) @binding(3) var solid_map: texture_2d<f32>;
 
 struct ShapeVaryings {
     @builtin(position) position: vec4<f32>,
@@ -64,11 +74,25 @@ fn shape_vertex(
     @builtin(vertex_index) corner: u32,
     @builtin(instance_index) index: u32,
 ) -> ShapeVaryings {
+    return corner_of(index, corner, 0.0);
+}
+
+/// The same with a cell more round it, for all that a line from the shape's
+/// middle to a cell in it can cross.
+@vertex
+fn solid_vertex(
+    @builtin(vertex_index) corner: u32,
+    @builtin(instance_index) index: u32,
+) -> ShapeVaryings {
+    return corner_of(index, corner, 1.0);
+}
+
+fn corner_of(index: u32, corner: u32, margin: f32) -> ShapeVaryings {
     let s = shapes[index];
     // Cover reaches half a cell past a capsule's edge, and a triangle's
     // points are within ⅜ of a cell of its centre; a little more so pixel
     // centres on the edge are drawn.
-    let reach = s.radius + 0.51;
+    let reach = s.radius + 0.51 + margin;
     let corners = array(
         vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
         vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
@@ -91,6 +115,10 @@ fn shape_vertex(
 }
 
 fn distance_to_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    return distance(p, nearest_on_segment(p, a, b));
+}
+
+fn nearest_on_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     let pa = p - a;
     let ba = b - a;
     let along = dot(ba, ba);
@@ -98,7 +126,7 @@ fn distance_to_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     if along > 0.0 {
         h = clamp(dot(pa, ba) / along, 0.0, 1.0);
     }
-    return length(pa - ba * h);
+    return a + ba * h;
 }
 
 fn perp_dot(a: vec2<f32>, b: vec2<f32>) -> f32 {
@@ -130,18 +158,11 @@ fn in_triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> bool {
     return (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0);
 }
 
-/// Whether it's a lamp whose edge fades (`Shape::steady`).
-fn fades(s: Shape) -> bool {
-    return kind_of(s) == CAPSULE && s.p2.x > 0.0;
-}
-
-/// How much of the cell centred on `centre` the shape covers.
+/// How much of the cell centred on `centre` the shape covers, if its edge
+/// is crisp.
 fn cover(s: Shape, centre: vec2<f32>) -> f32 {
     if kind_of(s) == CAPSULE {
         let d = distance_to_segment(centre, s.p0, s.p1) - s.radius;
-        if fades(s) {
-            return smoothstep(0.0, 1.0, -d / s.p2.x);
-        }
         return clamp(0.5 - d, 0.0, 1.0);
     }
     // Cells well inside or outside need no counting.
@@ -163,6 +184,68 @@ fn cover(s: Shape, centre: vec2<f32>) -> f32 {
 }
 
 @fragment
+fn solid_fragment(in: ShapeVaryings) -> @location(0) vec4<f32> {
+    let absorption = textureLoad(absorption_map, vec2<i32>(in.position.xy), 0).rgb;
+    let through = exp(-(absorption.r + absorption.g + absorption.b) / 3.0);
+    return vec4(1.0 - min(through / SOLID, 1.0), 0.0, 0.0, 0.0);
+}
+
+/// How much of a lamp that fades is seen from the cell centred on `centre`:
+/// `Walls::seen` in `shapes.rs`.
+fn seen(s: Shape, centre: vec2<f32>) -> f32 {
+    let start = nearest_on_segment(centre, s.p0, s.p1);
+    let along = centre - start;
+    let far = length(along);
+    let way = vec2<i32>(sign(along));
+    var cell = vec2<i32>(floor(start));
+    let crossed = abs(vec2<i32>(floor(centre)) - cell);
+    // How far along the line it next crosses into another column and row.
+    let each = select(1.0 / abs(along), vec2(0.0), along == vec2(0.0));
+    let edge = vec2<f32>(cell + max(way, vec2(0)));
+    var next = select((edge - start) / along, vec2(1e9), along == vec2(0.0));
+    let last = vec2<i32>(textureDimensions(solid_map)) - 1;
+    var at = 0.0;
+    var hidden = 0.0;
+    let steps = crossed.x + crossed.y;
+    for (var i = 0; i <= steps; i++) {
+        let end = select(min(next.x, next.y), 1.0, i == steps);
+        let through = max(end - at, 0.0) * far;
+        if i > 0 && all(cell >= vec2(0)) && all(cell <= last) {
+            hidden += through * textureLoad(solid_map, cell, 0).r;
+        }
+        at = max(at, end);
+        if next.x < next.y {
+            cell.x += way.x;
+            next.x += each.x;
+        } else {
+            cell.y += way.y;
+            next.y += each.y;
+        }
+    }
+    return 1.0 - smoothstep(0.0, 1.0, hidden);
+}
+
+/// `shape_fragment` for lamps that fade.
+@fragment
+fn fading_fragment(in: ShapeVaryings) -> Targets {
+    let s = shapes[in.index];
+    let c = fading_cover(s, in.position.xy);
+    if c <= 0.0 {
+        discard;
+    }
+    return Targets(s.emission * c, s.absorption * c, s.albedo * c);
+}
+
+fn fading_cover(s: Shape, centre: vec2<f32>) -> f32 {
+    let d = distance_to_segment(centre, s.p0, s.p1);
+    let c = smoothstep(0.0, 1.0, (s.radius - d) / s.p2.x);
+    if c <= 0.0 {
+        return 0.0;
+    }
+    return c * seen(s, centre);
+}
+
+@fragment
 fn shape_fragment(in: ShapeVaryings) -> Targets {
     let s = shapes[in.index];
     // The fragment's position is its pixel's centre: the cell's, in cells.
@@ -173,9 +256,8 @@ fn shape_fragment(in: ShapeVaryings) -> Targets {
     var emission = s.emission * c;
     var absorption = s.absorption * c;
     let full = s.absorption.rgb;
-    // A lamp's cover is an alpha (`filling` in `shapes.rs`), but for one that
-    // fades.
-    if !fades(s) && any(s.emission.rgb > vec3(0.0)) && all(full > vec3(0.0)) {
+    // A lamp's cover is an alpha (`filling` in `shapes.rs`).
+    if any(s.emission.rgb > vec3(0.0)) && all(full > vec3(0.0)) {
         let clear = max(exp(-full), vec3(1e-30));
         let alpha = -log(max(1.0 - c * (1.0 - clear), clear));
         let depth = select(alpha, full * c, full < vec3(THIN));
@@ -192,6 +274,16 @@ fn shape_fragment(in: ShapeVaryings) -> Targets {
 fn tag_fragment(in: ShapeVaryings) -> @location(0) u32 {
     let s = shapes[in.index];
     if cover(s, in.position.xy) <= 0.0 {
+        discard;
+    }
+    return s.kind >> KIND_BITS;
+}
+
+/// The same for lamps that fade.
+@fragment
+fn fading_tag_fragment(in: ShapeVaryings) -> @location(0) u32 {
+    let s = shapes[in.index];
+    if fading_cover(s, in.position.xy) <= 0.0 {
         discard;
     }
     return s.kind >> KIND_BITS;

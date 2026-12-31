@@ -419,7 +419,7 @@ pub const SECTIONS: &[Section] = &[
             Setting {
                 name: "Steady lamps",
                 about: "Lamps that move fade at their edges, over a few cells, so their light \
-                        doesn't shimmer. It costs nothing.",
+                        doesn't shimmer. It costs next to nothing.",
                 keys: Keys::Next(KeyCode::Quote, "'"),
                 control: Control::Switch {
                     get: |s| s.steady,

@@ -163,7 +163,7 @@ HRC keeps nothing from frame to frame, so it has no ghosting, but whatever chang
 - Following grids move in whole steps of 16 cells. A step that size changes the light by 1% at most, where a one-cell step can change it by 15% near small lamps.
 - Cell sizes are powers of two. `LightFollow` crossfades between them as the camera zooms.
 - A grid isn't drawn or lit again while nothing in it changes. One moving lamp lights the whole grid again.
-- Lamps that move can be made steady (`Shape::steady`). Rays are two to four cells apart, so a small lamp, or any lamp's hard edge, falls between them now and then, and its light shimmers and is streaked. A steady lamp's edge fades over two cells either side, and it's made just as much less dense as keeps it as wide, seen from any side, as it was. So it lights and shades as before, as bright, and always has rays through it.
+- Lamps that move can be made steady (`Shape::steady`). Rays are two to four cells apart, so a small lamp, or any lamp's hard edge, falls between them now and then, and its light shimmers and is streaked. A steady lamp's edge fades over two cells either side, and it's made just as much less dense as keeps it as wide, seen from any side, as it was. So it lights and shades as before, as bright, and always has rays through it. What fades past a wall is left out: such lamps are drawn last, and each cell looks along the line to the lamp's middle for walls that are there by then.
 
 How much the light of a lamp circling in a room wavers from frame to frame, at the middle point on the floor (`bench --shimmer`):
 
@@ -173,7 +173,7 @@ How much the light of a lamp circling in a room wavers from frame to frame, at t
 | 4 | 5.1% | 0.12% | 0.42% | 0.08% |
 | 8 | 1.9% | 0.07% | 0.44% | 0.06% |
 
-It costs nothing on the GPU. It isn't the default since the faded edge reaches two cells out: past a wall thinner than that, a little light gets through, and against a thick one a little is lost in it.
+It costs under 0.01 ms on the GPU in the sandbox's torches scene, and 2 bytes a cell. It isn't the default since the faded edge reaches two cells out, and what a wall hides of it is lost: a torch that touches one lights the room about a quarter less. One whose middle is inside a wall a cell thick still shows on both sides.
 
 ## Limits
 

@@ -116,6 +116,19 @@ fn building() -> (Vec<Shape>, Layer) {
         )
         .steady(),
     );
+    // And a torch that touches a wall, which hides some of its light.
+    shapes.push(
+        Shape::disc(
+            Vec2::new(1.1, 1.7),
+            0.4,
+            Material::lamp(Vec3::new(5.0, 6.0, 9.0)),
+        )
+        .aimed(Aim {
+            lobe: 4,
+            angle: 0.5,
+        })
+        .steady(),
+    );
     let mut smoke = Painting::new(UVec2::new(8, 6), Material::EMPTY, 0.0);
     for y in 0..6 {
         for x in 0..8 {
@@ -210,9 +223,7 @@ fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, P
 
     let mut cpu = Painting::new(size, Material::EMPTY, 1.0);
     cpu.draw_layer(&layer, placement);
-    for s in &in_grid {
-        cpu.draw_shape(s);
-    }
+    cpu.draw_shapes(&in_grid);
 
     let (emission, absorption) = layer_textures(gpu, &layer);
     let (ev, av) = (

@@ -54,7 +54,8 @@
 //! That's not all that makes a moving lamp's light waver. Rays are two to
 //! four cells apart, so a small lamp, or a crisp edge, falls between them now
 //! and on one then. [`Shape::steady`] has a lamp fade over a few cells
-//! instead, with as much light as before.
+//! instead, with as much light as before. What fades past a wall is left out
+//! ([`Painting::draw_shapes`]).
 //!
 //! The GPU draws with the same formulas (`paint.wesl`), so [`Painting`]
 //! here is its reference.
@@ -68,6 +69,7 @@
 
 use glam::{IVec2, UVec2, Vec2, Vec3, Vec4};
 
+use crate::sun::{how_open, step_transmittance};
 use crate::{Aim, Material, Scene, Tag};
 
 /// Where a grid sits in the world: its top left corner and its cell size,
@@ -236,9 +238,9 @@ impl Shape {
     /// torch two cells across wavers by 4% without it, and 0.2% with.
     ///
     /// It gives as much light as before, but from up to [`STEADY_FADE`] cells
-    /// further out, and looks that much bigger and softer itself. Against a
-    /// wall some of that is lost in it, and gets through one thinner than
-    /// that. So leave lamps that stay put as they are.
+    /// further out, and looks that much bigger and softer itself. Walls hide
+    /// what would be behind them, so it's dimmer right beside one, by up to a
+    /// quarter for a torch. So leave lamps that stay put as they are.
     #[must_use]
     pub fn steady(self) -> Self {
         Self {
@@ -409,7 +411,11 @@ pub const STEADY_FADE: f32 = 2.0;
 /// How much of a cell `d` cells from its middle a capsule of `radius` fills,
 /// whose light fades over `fade` cells at its edge. Smoothly at both ends.
 fn faded(radius: f32, fade: f32, d: f32) -> f32 {
-    let u = ((radius - d) / fade).clamp(0.0, 1.0);
+    smooth(((radius - d) / fade).clamp(0.0, 1.0))
+}
+
+/// From 0 to 1, level at both ends.
+fn smooth(u: f32) -> f32 {
     u * u * (3.0 - 2.0 * u)
 }
 
@@ -485,6 +491,65 @@ impl Views {
             }
         }
         density
+    }
+}
+
+/// What hides lamps that fade.
+struct Walls {
+    size: UVec2,
+    /// How solid each cell is: 1 for a wall, 0 for what light gets through
+    /// (from [`SOLID`](crate::sun::SOLID) up), such as smoke.
+    solid: Vec<f32>,
+}
+
+impl Walls {
+    fn at(&self, cell: IVec2) -> f32 {
+        if crate::scene::inside(cell, self.size) {
+            self.solid[(cell.y as u32 * self.size.x + cell.x as u32) as usize]
+        } else {
+            0.0
+        }
+    }
+
+    /// How much of the capsule `shape` is seen from the cell centred on
+    /// `centre`: nothing if there's a cell's width of wall between it and the
+    /// nearest of the shape's middle line. Smoothly, or the steps in a leaning
+    /// wall would have light blink as lamps go along it. The cell the middle
+    /// is in doesn't count, as it's often only partly wall.
+    fn seen(&self, shape: &GridShape, centre: Vec2) -> f32 {
+        let start = nearest_on_segment(centre, shape.points[0], shape.points[1]);
+        let along = centre - start;
+        let far = along.length();
+        let way = along.signum().as_ivec2();
+        let mut cell = start.floor().as_ivec2();
+        let crossed = (centre.floor().as_ivec2() - cell).abs();
+        // How far along the line it next crosses into another column and row.
+        let still = along.cmpeq(Vec2::ZERO);
+        let each = Vec2::select(still, Vec2::ZERO, along.abs().recip());
+        let edge = (cell + way.max(IVec2::ZERO)).as_vec2();
+        let mut next = Vec2::select(still, Vec2::splat(1e9), (edge - start) / along);
+        let (mut at, mut hidden) = (0.0_f32, 0.0);
+        let steps = crossed.x + crossed.y;
+        for step in 0..=steps {
+            let end = if step == steps {
+                1.0
+            } else {
+                next.min_element()
+            };
+            let through = (end - at).max(0.0) * far;
+            if step > 0 {
+                hidden += through * self.at(cell);
+            }
+            at = at.max(end);
+            if next.x < next.y {
+                cell.x += way.x;
+                next.x += each.x;
+            } else {
+                cell.y += way.y;
+                next.y += each.y;
+            }
+        }
+        1.0 - smooth(hidden.min(1.0))
     }
 }
 
@@ -573,7 +638,7 @@ pub struct GridShape {
 
 impl GridShape {
     /// How much of the cell centred on `centre` (in cells) the shape covers,
-    /// 0 to 1.
+    /// 0 to 1. What walls hide of one that fades isn't left out.
     pub fn cover(&self, centre: Vec2) -> f32 {
         match self.kind {
             ShapeKind::Capsule => {
@@ -646,6 +711,10 @@ impl GridShape {
 }
 
 fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    p.distance(nearest_on_segment(p, a, b))
+}
+
+fn nearest_on_segment(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
     let (pa, ba) = (p - a, b - a);
     let along = ba.length_squared();
     let h = if along > 0.0 {
@@ -653,7 +722,7 @@ fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     } else {
         0.0
     };
-    (pa - ba * h).length()
+    a + ba * h
 }
 
 /// How far `p` is inside the triangle (negative outside): the least of its
@@ -746,24 +815,66 @@ impl Painting {
         }
     }
 
-    /// Adds a shape.
+    /// Adds shapes: those with crisp edges, then the lamps that fade
+    /// ([`Shape::steady`]), less what's behind a wall. Walls, layers' too, have
+    /// to be there by then to hide any.
+    pub fn draw_shapes(&mut self, shapes: &[GridShape]) {
+        let (fading, crisp): (Vec<_>, Vec<_>) = shapes.iter().partition(|s| s.fade > 0.0);
+        for shape in crisp {
+            self.fill(shape, |centre| shape.cover(centre));
+        }
+        let walls = (!fading.is_empty()).then(|| self.walls());
+        let cover = |shape: &GridShape, centre: Vec2| {
+            let cover = shape.cover(centre);
+            match &walls {
+                Some(walls) if shape.fade > 0.0 && cover > 0.0 => cover * walls.seen(shape, centre),
+                _ => cover,
+            }
+        };
+        for shape in fading {
+            self.fill(shape, |centre| cover(shape, centre));
+        }
+        // The last to cover any of a cell has its light, whichever they are.
+        for shape in shapes.iter().filter(|s| s.tag.is_aimed()) {
+            for cell in self.cells_of(shape) {
+                if cover(shape, cell.as_vec2() + 0.5) > 0.0
+                    && let Some(i) = self.index(cell)
+                {
+                    self.tags[i] = shape.tag;
+                }
+            }
+        }
+    }
+
+    /// Adds a shape, as [`draw_shapes`](Self::draw_shapes) does.
     pub fn draw_shape(&mut self, shape: &GridShape) {
+        self.draw_shapes(std::slice::from_ref(shape));
+    }
+
+    /// Adds what fills `shape` to the cells it has some `cover` of.
+    fn fill(&mut self, shape: &GridShape, cover: impl Fn(Vec2) -> f32) {
+        for cell in self.cells_of(shape) {
+            let cover = cover(cell.as_vec2() + 0.5);
+            if cover > 0.0 {
+                self.add(cell, shape.filling(cover), shape.open * cover);
+            }
+        }
+    }
+
+    /// The cells here that `shape` can cover.
+    fn cells_of(&self, shape: &GridShape) -> impl Iterator<Item = IVec2> + use<> {
         let (min, max) = shape.cells();
         let min = min.max(IVec2::ZERO);
         let max = max.min(self.size.as_ivec2() - 1);
-        for y in min.y..=max.y {
-            for x in min.x..=max.x {
-                let cell = IVec2::new(x, y);
-                let cover = shape.cover(cell.as_vec2() + 0.5);
-                if cover > 0.0 {
-                    self.add(cell, shape.filling(cover), shape.open * cover);
-                    if shape.tag.is_aimed()
-                        && let Some(i) = self.index(cell)
-                    {
-                        self.tags[i] = shape.tag;
-                    }
-                }
-            }
+        (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| IVec2::new(x, y)))
+    }
+
+    /// How solid each cell is now.
+    fn walls(&self) -> Walls {
+        let solid = |&absorption: &Vec3| 1.0 - how_open(step_transmittance(absorption, 1.0));
+        Walls {
+            size: self.size,
+            solid: self.absorption.iter().map(solid).collect(),
         }
     }
 

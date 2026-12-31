@@ -7,13 +7,17 @@
 //! blending. The CPU sends only the shapes (80 bytes each) and a few bytes
 //! a layer, so the cost follows what's drawn, not the grid's size, and
 //! moving the grid or changing its cell size costs nothing extra.
+//!
+//! Lamps that fade ([`Shape::steady`](crate::shapes::Shape::steady)) take two
+//! more, over the cells round them: how solid those are now, and then the
+//! lamps, less what's behind a wall.
 
 use glam::{UVec2, Vec2};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BlendComponent, BlendFactor, BlendOperation,
     BlendState, Buffer, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites,
-    CommandEncoder, Device, Extent3d, FragmentState, LoadOp, Operations, Queue,
+    CommandEncoder, Device, Extent3d, FragmentState, LoadOp, Operations, Queue, RenderPass,
     RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
     StoreOp, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
     TextureView, VertexState,
@@ -29,6 +33,9 @@ pub const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// Bytes a shape takes in the shape buffer (`Shape` in `paint.wesl`).
 const SHAPE_BYTES: u64 = 80;
+
+/// How solid cells are, round lamps that fade.
+const SOLID_FORMAT: TextureFormat = TextureFormat::R16Float;
 
 /// What fills every cell before anything is drawn: a material per world
 /// unit, and openness.
@@ -82,6 +89,12 @@ pub struct Painter {
     no_surface: TextureView,
     shape_pipeline: RenderPipeline,
     layer_pipeline: RenderPipeline,
+    /// Draws the lamps that fade.
+    fading_pipeline: RenderPipeline,
+    /// Draws how solid the cells round those are.
+    solid_pipeline: RenderPipeline,
+    /// What it draws to, from the first of them on.
+    solid: Option<TextureView>,
     /// The grid's size, for `paint.wesl`.
     grid: Buffer,
     shapes: Buffer,
@@ -96,6 +109,8 @@ struct Tags {
     texture: Texture,
     view: TextureView,
     pipeline: RenderPipeline,
+    /// For lamps that fade.
+    fading_pipeline: RenderPipeline,
 }
 
 impl Painter {
@@ -109,7 +124,7 @@ impl Painter {
         // Render targets start as zeros, and this one is never drawn to.
         let no_surface =
             input_texture(device, "no surface", UVec2::ONE).create_view(&Default::default());
-        let [shape_pipeline, layer_pipeline] = pipelines(device, true);
+        let [shape_pipeline, layer_pipeline, fading_pipeline] = pipelines(device, true);
         let grid = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("paint grid"),
             contents: &floats(&[size.x as f32, size.y as f32, 0.0, 0.0]),
@@ -127,6 +142,15 @@ impl Painter {
             tags: None,
             shape_pipeline,
             layer_pipeline,
+            fading_pipeline,
+            solid_pipeline: pipeline(
+                device,
+                "paint solid",
+                shaders::PAINT,
+                ["solid_vertex", "solid_fragment"],
+                &[Some(SOLID_FORMAT.into())],
+            ),
+            solid: None,
             grid,
             shapes: shape_buffer(device, capacity),
             capacity,
@@ -140,7 +164,11 @@ impl Painter {
     pub fn set_surface(&mut self, device: &Device, on: bool) {
         if on != self.surface.is_some() {
             self.surface = on.then(|| surface_texture(device, self.size));
-            [self.shape_pipeline, self.layer_pipeline] = pipelines(device, on);
+            [
+                self.shape_pipeline,
+                self.layer_pipeline,
+                self.fading_pipeline,
+            ] = pipelines(device, on);
         }
     }
 
@@ -153,7 +181,8 @@ impl Painter {
                 Tags {
                     view: texture.create_view(&Default::default()),
                     texture,
-                    pipeline: tag_pipeline(device),
+                    pipeline: tag_pipeline(device, "tag_fragment"),
+                    fading_pipeline: tag_pipeline(device, "fading_tag_fragment"),
                 }
             });
         }
@@ -204,7 +233,8 @@ impl Painter {
 
     /// Records drawing the grid's inputs at `placement` into `encoder`: the
     /// background, then `layers`, then `shapes` (already in this grid's
-    /// cells, from [`Shape::in_grid`](crate::shapes::Shape::in_grid)).
+    /// cells, from [`Shape::in_grid`](crate::shapes::Shape::in_grid)), lamps
+    /// that fade last.
     pub fn paint(
         &mut self,
         device: &Device,
@@ -224,7 +254,11 @@ impl Painter {
             let bytes: Vec<u8> = shapes.iter().flat_map(shape_bytes).collect();
             queue.write_buffer(&self.shapes, 0, &bytes);
         }
-        let shape_group = self.shape_group(device, &self.shape_pipeline);
+        let fades = shapes.iter().any(|shape| shape.fade > 0.0);
+        if fades && self.solid.is_none() {
+            let texture = target_texture(device, "painted solid", self.size, SOLID_FORMAT);
+            self.solid = Some(texture.create_view(&Default::default()));
+        }
         let layer_groups: Vec<_> = layers
             .iter()
             .map(|layer| {
@@ -281,35 +315,20 @@ impl Painter {
                 a: f64::from(alpha),
             }
         };
-        let attachment = |view, colour| {
-            Some(RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(colour),
-                    store: StoreOp::Store,
-                },
-            })
-        };
-        let mut attachments = vec![
-            attachment(&self.emission_view, clear(material.emission, 0.0)),
-            attachment(
+        let mut targets = vec![
+            (
+                &self.emission_view,
+                LoadOp::Clear(clear(material.emission, 0.0)),
+            ),
+            (
                 &self.absorption_view,
-                clear(material.absorption, background.open),
+                LoadOp::Clear(clear(material.absorption, background.open)),
             ),
         ];
         if let Some((_, view)) = &self.surface {
-            attachments.push(attachment(view, Color::TRANSPARENT));
+            targets.push((view, LoadOp::Clear(Color::TRANSPARENT)));
         }
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("paint"),
-            color_attachments: &attachments,
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut pass = begin_pass(encoder, "paint", &targets);
         if !layer_groups.is_empty() {
             pass.set_pipeline(&self.layer_pipeline);
             for group in &layer_groups {
@@ -317,18 +336,36 @@ impl Painter {
                 pass.draw(0..3, 0..1);
             }
         }
-        if !shapes.is_empty() {
-            pass.set_pipeline(&self.shape_pipeline);
-            pass.set_bind_group(0, &shape_group, &[]);
-            pass.draw(0..6, 0..self.count);
-        }
+        let crisp = self.shape_group(device, &self.shape_pipeline, None);
+        draw(&mut pass, &self.shape_pipeline, &crisp, shapes, |s| {
+            s.fade == 0.0
+        });
         drop(pass);
+        if fades && let Some(solid) = &self.solid {
+            let cleared = [(solid, LoadOp::Clear(Color::TRANSPARENT))];
+            let mut pass = begin_pass(encoder, "paint solid", &cleared);
+            let drawn = Some((2, &self.absorption_view));
+            let group = self.shape_group(device, &self.solid_pipeline, drawn);
+            draw(&mut pass, &self.solid_pipeline, &group, shapes, |s| {
+                s.fade > 0.0
+            });
+            drop(pass);
+            for (_, load) in &mut targets {
+                *load = LoadOp::Load;
+            }
+            let mut pass = begin_pass(encoder, "paint fading", &targets);
+            let group = self.shape_group(device, &self.fading_pipeline, Some((3, solid)));
+            draw(&mut pass, &self.fading_pipeline, &group, shapes, |s| {
+                s.fade > 0.0
+            });
+        }
         if let Some(tags) = &self.tags {
             self.paint_tags(device, encoder, tags, shapes);
         }
     }
 
-    /// Draws the tags of the `shapes` that have one.
+    /// Draws the tags of the `shapes` that have one, in order: the last to cover
+    /// any of a cell has it.
     fn paint_tags(
         &self,
         device: &Device,
@@ -336,54 +373,113 @@ impl Painter {
         tags: &Tags,
         shapes: &[GridShape],
     ) {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("paint tags"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: &tags.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(Color::TRANSPARENT),
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let cleared = [(&tags.view, LoadOp::Clear(Color::TRANSPARENT))];
+        let mut pass = begin_pass(encoder, "paint tags", &cleared);
         if !shapes.iter().any(|shape| shape.tag.is_aimed()) {
             return;
         }
-        pass.set_pipeline(&tags.pipeline);
-        pass.set_bind_group(0, &self.shape_group(device, &tags.pipeline), &[]);
+        let crisp = self.shape_group(device, &tags.pipeline, None);
+        let fading = self
+            .solid
+            .as_ref()
+            .map(|solid| self.shape_group(device, &tags.fading_pipeline, Some((3, solid))));
+        // Aimed ones, those that fade apart.
+        let kind = |shape: &GridShape| shape.tag.is_aimed().then_some(shape.fade > 0.0);
         let mut first = 0;
-        for alike in shapes.chunk_by(|a, b| a.tag.is_aimed() == b.tag.is_aimed()) {
+        for alike in shapes.chunk_by(|a, b| kind(a) == kind(b)) {
             let next = first + alike.len() as u32;
-            if alike[0].tag.is_aimed() {
+            let by = match kind(&alike[0]) {
+                Some(false) => Some((&tags.pipeline, &crisp)),
+                Some(true) => fading.as_ref().map(|group| (&tags.fading_pipeline, group)),
+                None => None,
+            };
+            if let Some((pipeline, group)) = by {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
                 pass.draw(0..6, first..next);
             }
             first = next;
         }
     }
 
-    /// The grid and the shapes, for a pipeline that draws them.
-    fn shape_group(&self, device: &Device, pipeline: &RenderPipeline) -> BindGroup {
+    /// The grid and the shapes, for a pipeline that draws them, and a texture
+    /// it reads.
+    fn shape_group(
+        &self,
+        device: &Device,
+        pipeline: &RenderPipeline,
+        texture: Option<(u32, &TextureView)>,
+    ) -> BindGroup {
+        let mut entries = vec![
+            BindGroupEntry {
+                binding: 0,
+                resource: self.grid.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: self.shapes.as_entire_binding(),
+            },
+        ];
+        entries.extend(texture.map(|(binding, view)| BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        }));
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("paint shapes"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: self.grid.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: self.shapes.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         })
     }
+}
+
+/// Draws those of `shapes` that are `wanted`.
+fn draw(
+    pass: &mut RenderPass,
+    pipeline: &RenderPipeline,
+    group: &BindGroup,
+    shapes: &[GridShape],
+    wanted: impl Fn(&GridShape) -> bool,
+) {
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    let mut first = 0;
+    for alike in shapes.chunk_by(|a, b| wanted(a) == wanted(b)) {
+        let next = first + alike.len() as u32;
+        if wanted(&alike[0]) {
+            pass.draw(0..6, first..next);
+        }
+        first = next;
+    }
+}
+
+/// Begins a pass that draws to `targets`.
+fn begin_pass<'a>(
+    encoder: &'a mut CommandEncoder,
+    label: &str,
+    targets: &[(&TextureView, LoadOp<Color>)],
+) -> RenderPass<'a> {
+    let attachments: Vec<_> = targets
+        .iter()
+        .map(|&(view, load)| {
+            Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load,
+                    store: StoreOp::Store,
+                },
+            })
+        })
+        .collect();
+    encoder.begin_render_pass(&RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &attachments,
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 /// A texture of `size` cells to draw a grid's inputs into.
@@ -416,9 +512,9 @@ fn surface_texture(device: &Device, size: UVec2) -> (Texture, TextureView) {
     (texture, view)
 }
 
-/// The pipelines that draw shapes and layers, into the surface texture too
-/// or not.
-fn pipelines(device: &Device, surface: bool) -> [RenderPipeline; 2] {
+/// The pipelines that draw shapes, layers and lamps that fade, into the surface
+/// texture too or not.
+fn pipelines(device: &Device, surface: bool) -> [RenderPipeline; 3] {
     let adding = BlendComponent {
         src_factor: BlendFactor::One,
         dst_factor: BlendFactor::One,
@@ -449,16 +545,23 @@ fn pipelines(device: &Device, surface: bool) -> [RenderPipeline; 2] {
             ["layer_vertex", "layer_fragment"],
             &targets,
         ),
+        pipeline(
+            device,
+            "paint fading",
+            shaders::PAINT,
+            ["shape_vertex", "fading_fragment"],
+            &targets,
+        ),
     ]
 }
 
-/// The pipeline that draws shapes' tags.
-fn tag_pipeline(device: &Device) -> RenderPipeline {
+/// A pipeline that draws shapes' tags.
+fn tag_pipeline(device: &Device, fragment: &str) -> RenderPipeline {
     pipeline(
         device,
         "paint tags",
         shaders::PAINT,
-        ["shape_vertex", "tag_fragment"],
+        ["shape_vertex", fragment],
         &[Some(TAG_FORMAT.into())],
     )
 }
