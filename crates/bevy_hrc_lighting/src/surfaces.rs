@@ -52,7 +52,7 @@ pub(super) fn build(app: &mut App) {
 ///   [`Shading::dirt`](super::Shading)).
 /// - `emissive`: what the surface shows of itself, linear RGB in an HDR
 ///   target, added unlit. It lights nothing: light it sends into the room
-///   belongs in the grid, as a shape's or layer's emission. It shows even
+///   belongs in the grid, as a shape's or canvas's emission. It shows even
 ///   where a [`LightMask`](super::LightMask) or
 ///   [`unlit_space`](super::RadianceCascades2d::unlit_space) leaves pixels
 ///   unlit, so what covers a glowing thing (a wall, say) needs to cover it

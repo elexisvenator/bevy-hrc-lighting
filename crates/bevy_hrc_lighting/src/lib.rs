@@ -4,7 +4,7 @@
 //! - A [`LightGrid`] is a rectangle of lighting cells placed in the world.
 //!   Every frame, on Bevy's own device and before any camera renders, the
 //!   plugin draws its emission and absorption from the world's
-//!   [`LightShape`]s, [`LightShapes`] and [`LightLayer`]s over its background
+//!   [`LightShape`]s, [`LightShapes`] and [`LightCanvas`]es over its background
 //!   ([`Painter`](hrc_lighting::gpu::Painter)), then lights it with
 //!   [`HrcEngine`](hrc_lighting::gpu::HrcEngine).
 //! - [`LightFollow`] keeps a camera lit by grids that follow it, with a
@@ -16,10 +16,10 @@
 //! - A [`LightMask`] on that camera says which of its pixels are lit, at the
 //!   view's own resolution: the rest show as drawn, unlit.
 //!
-//! Shapes and layers are in world units, with materials per world unit (see
+//! Shapes and canvases are in world units, with materials per world unit (see
 //! [`shapes`](hrc_lighting::shapes)), so a grid can move, grow or change its cell
 //! size without anything being redrawn on the CPU. Every grid draws every
-//! shape and layer that falls inside it and shares a render layer with it (see
+//! shape and canvas that falls inside it and shares a render layer with it (see
 //! [`LightGrid`]).
 //!
 //! Most features are off until asked for, and some need more than one thing
@@ -29,13 +29,17 @@
 //! [`LitSprite`], a sprite with surface maps of its own, is all that uses Bevy's
 //! sprites. It's behind the `sprites` feature, which is on by default.
 //!
+//! The [`prelude`] holds what most games use. What's made of the engine's own
+//! types is here too, but the rest of [`hrc_lighting`] isn't: a game that wants
+//! it depends on it, at the version this has.
+//!
 //! To run a system before or after the plugin's own, order it by
 //! [`LightingSystems`].
 //!
 //! Directions and angles are the world's, as elsewhere in Bevy: `+y` is up,
 //! and angles turn anticlockwise from `+x`. That goes for [`LightSun`],
 //! [`Aim`] and [`EdgeRing`]. Only cells count downwards: grid cell `(x, y)`
-//! is row `y` from the top, as in an image, and so it is in a [`Scene`]. (The
+//! is row `y` from the top, as in an image, and so it is in a [`Painting`]. (The
 //! engine, [`hrc_lighting`], has its angles that way round too.)
 //!
 //! [`Core2dSystems::EarlyPostProcess`]: bevy::core_pipeline::Core2dSystems
@@ -60,18 +64,38 @@ use bevy::render::RenderApp;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-pub use follow::{LightFollow, LightFollowGrids, follow_cell_size, follow_centre, follow_size};
-pub use hrc_lighting;
+pub use follow::{LightFollow, LightFollowGrids};
 pub use hrc_lighting::gpu::Background;
-use hrc_lighting::reference::hrc::Settings;
+use hrc_lighting::reference::hrc::GridSettings;
 pub use hrc_lighting::reference::hrc::{LightDirection, Quadrant};
 use hrc_lighting::shapes::Placement;
-pub use hrc_lighting::shapes::{Painting, Shape};
-pub use hrc_lighting::{Aim, Bounce, EdgeRing, Material, Rgb, Scene};
+pub use hrc_lighting::shapes::{Painting, Shape, ShapeOutline};
+pub use hrc_lighting::{Aim, Bounce, EdgeRing, LightMaterial, Rgb};
 #[cfg(feature = "sprites")]
-pub use lit_sprite::{LitSprite, LitSpriteMap, TurnedMap};
+pub use lit_sprite::{LitSprite, LitSpriteMap};
 pub use mask::{LightMask, LightMaskCamera, LightMaskImage};
 pub use surfaces::{LightSurfaceCamera, LightSurfaceImages, LightSurfaces, SurfaceMap};
+
+/// What most games use, to import beside Bevy's own prelude.
+///
+/// ```
+/// use bevy::prelude::*;
+/// use bevy_hrc_lighting::prelude::*;
+///
+/// fn spawn_wall(mut commands: Commands) {
+///     let wall = Shape::disc(Vec2::ZERO, 60.0, LightMaterial::wall());
+///     commands.spawn(LightShape(wall));
+/// }
+/// ```
+pub mod prelude {
+    #[cfg(feature = "sprites")]
+    pub use crate::LitSprite;
+    pub use crate::{
+        Aim, Background, Bounce, EdgeRing, GridLighting, LightCanvas, LightDirection, LightFollow,
+        LightGrid, LightMask, LightMaterial, LightShape, LightShapes, LightSun, LightSurfaces,
+        LightView, LightingPlugin, LightingSystems, RadianceCascades2d, Shading, Shape,
+    };
+}
 
 /// Lights 2D cameras with holographic radiance cascades. See the module
 /// docs. Add it after `DefaultPlugins`.
@@ -91,8 +115,8 @@ impl Plugin for LightingPlugin {
         app.register_type::<LightGrid>()
             .register_type::<LightShape>()
             .register_type::<LightShapes>()
-            .register_type::<LightLayer>()
-            .register_type::<LightLayerSurface>()
+            .register_type::<LightCanvas>()
+            .register_type::<LightCanvasAlbedo>()
             .register_type::<RadianceCascades2d>()
             .register_type::<LightFollow>()
             .register_type::<LightFollowGrids>()
@@ -170,7 +194,7 @@ pub enum LightingSystems {
 /// A grid of lighting cells, `size.x` across and `size.y` down, centred on
 /// the entity's translation (rotation and scale are ignored).
 ///
-/// It draws the shapes and layers whose [`RenderLayers`] have one in common with
+/// It draws the shapes and canvases whose [`RenderLayers`] have one in common with
 /// its own, as Bevy's lights and cameras do, and entities without any are on
 /// layer 0. So a minimap can have a grid of its own, with other lamps. The layers
 /// of the camera that shows it don't matter, but the grids of a [`LightFollow`]
@@ -179,15 +203,15 @@ pub enum LightingSystems {
 /// ```
 /// # use bevy::camera::visibility::RenderLayers;
 /// # use bevy::prelude::*;
-/// # use bevy_hrc_lighting::{LightGrid, LightShape, Material, Shape};
+/// # use bevy_hrc_lighting::{LightGrid, LightShape, LightMaterial, Shape};
 /// # let mut world = World::new();
 /// # let mut commands = world.commands();
 /// const MINIMAP: RenderLayers = RenderLayers::layer(1);
 /// commands.spawn((LightGrid::new(UVec2::splat(128), 8.0), MINIMAP));
 /// // A lamp for the minimap alone, and a wall for it and the world.
-/// let lamp = Material::lamp(Color::WHITE);
+/// let lamp = LightMaterial::lamp(Color::WHITE);
 /// commands.spawn((LightShape(Shape::disc(Vec2::ZERO, 8.0, lamp)), MINIMAP));
-/// let wall = Shape::rect(Vec2::ZERO, Vec2::new(64.0, 8.0), Material::wall());
+/// let wall = Shape::rect(Vec2::ZERO, Vec2::new(64.0, 8.0), LightMaterial::wall());
 /// commands.spawn((LightShape(wall), RenderLayers::from_layers(&[0, 1])));
 /// ```
 ///
@@ -208,7 +232,7 @@ pub struct LightGrid {
 }
 
 /// How a [`LightGrid`] is lit, or the grids of a [`LightFollow`]: the light
-/// that shapes and layers don't make, and what's worked out. None of it goes by
+/// that shapes and canvases don't make, and what's worked out. None of it goes by
 /// the size of the grid's cells: lengths are in world units.
 ///
 /// ```
@@ -228,7 +252,7 @@ pub struct LightGrid {
 #[derive(Clone, Debug, Reflect)]
 #[reflect(Default, Debug, Clone)]
 pub struct GridLighting {
-    /// What fills every cell before shapes and layers are drawn: usually
+    /// What fills every cell before shapes and canvases are drawn: usually
     /// nothing ([`Background::EMPTY`]), or open space round a hull
     /// ([`Background::SPACE`]).
     pub background: Background,
@@ -236,7 +260,7 @@ pub struct GridLighting {
     /// Without it, each cell's glow comes from its emission and absorption,
     /// so a lamp looks as blocky as the cells and a partly covered cell
     /// glows almost as brightly as a full one.
-    pub glow: Option<GlowImage>,
+    pub glow_image: Option<GlowImage>,
     /// Light from outside the grid, by the world direction it comes from:
     /// angle 0 is `+x`, and π/2 is `+y`, up the screen.
     pub edge: EdgeRing,
@@ -245,8 +269,8 @@ pub struct GridLighting {
     /// Light bounced off walls and media from frame to frame, or
     /// none: see [`Bounce`]. Best with [`direction`](Self::direction); albedo
     /// comes from shapes' [`albedo`](Shape::albedo) and
-    /// [`LightLayerSurface`]s, scattering from shapes'
-    /// [`scatter`](Shape::scatter) and layers' emission alpha.
+    /// [`LightCanvasAlbedo`]s, scattering from shapes'
+    /// [`scatter`](Shape::scatter) and canvases' emission alpha.
     pub bounce: Option<Bounce>,
     /// How far light travels, in world units, if not across the whole grid.
     /// Every cell's light reaches at least this far, and carries on fainter for
@@ -281,11 +305,11 @@ pub struct GridLighting {
 }
 
 impl Default for GridLighting {
-    /// Nothing but what shapes and layers draw, and nothing that costs extra.
+    /// Nothing but what shapes and canvases draw, and nothing that costs extra.
     fn default() -> Self {
         Self {
             background: Background::EMPTY,
-            glow: None,
+            glow_image: None,
             edge: EdgeRing::dark(),
             sun: None,
             bounce: None,
@@ -303,8 +327,8 @@ impl Default for GridLighting {
 impl GridLighting {
     /// The engine's settings for a grid of `cell_size` world units: changing
     /// any of these builds it a new engine.
-    fn settings(&self, cell_size: f32) -> Settings {
-        Settings {
+    fn settings(&self, cell_size: f32) -> GridSettings {
+        GridSettings {
             blur: self.blur,
             near_field: self.near_field,
             range: self
@@ -318,7 +342,7 @@ impl GridLighting {
 
 impl Default for LightGrid {
     /// 256 cells each way, a world unit each, with nothing in them but what
-    /// shapes and layers draw.
+    /// shapes and canvases draw.
     fn default() -> Self {
         Self::new(UVec2::splat(256), 1.0)
     }
@@ -326,7 +350,7 @@ impl Default for LightGrid {
 
 impl LightGrid {
     /// A grid of `size` cells of `cell_size` world units, with nothing in
-    /// it but what shapes and layers draw.
+    /// it but what shapes and canvases draw.
     pub fn new(size: UVec2, cell_size: f32) -> Self {
         Self {
             size,
@@ -341,7 +365,7 @@ impl LightGrid {
     }
 
     /// Where the grid is for one centred on `centre`.
-    pub fn placement(&self, centre: Vec2) -> Placement {
+    fn placement(&self, centre: Vec2) -> Placement {
         Placement::centred(centre, self.size, self.cell_size)
     }
 
@@ -406,8 +430,8 @@ impl LightSun {
 }
 
 /// An image of what the scene shows of itself, over a world rectangle,
-/// row 0 at the top: a float image of any size, sampled bilinearly.
-/// [`glow_image`] makes one.
+/// row 0 at the top: a float image of any size, sampled bilinearly. Each texel
+/// is the radiance that shows there.
 #[derive(Clone, Debug, Reflect)]
 #[reflect(Debug, Clone)]
 pub struct GlowImage {
@@ -419,6 +443,33 @@ pub struct GlowImage {
 /// A `Handle` isn't `Unpin`, as Bevy's sign that a type can't be made in `bsn!`
 /// from its `Default`. What holds this one can: it has none by default.
 impl Unpin for GlowImage {}
+
+impl GlowImage {
+    /// What each of `painting`'s cells shows of itself, over the world from `min`
+    /// to `max`. It can be finer than the grid, which keeps lamps round. Its
+    /// materials are taken as per cell.
+    pub fn from_painting(
+        painting: &Painting,
+        min: Vec2,
+        max: Vec2,
+        images: &mut Assets<Image>,
+    ) -> Self {
+        let image = images.add(half_float_image(
+            painting.size(),
+            half_floats(&glow(painting)),
+        ));
+        Self { image, min, max }
+    }
+
+    /// Shows `painting` instead, which can have more cells or fewer, as a new image
+    /// under the same handle.
+    pub fn write_painting(&self, painting: &Painting, images: &mut Assets<Image>) {
+        let image = half_float_image(painting.size(), half_floats(&glow(painting)));
+        images
+            .insert(&self.image, image)
+            .expect("its handle keeps its place");
+    }
+}
 
 /// Something that lights or blocks light, in its entity's frame: its
 /// points move, turn and scale with the entity's `GlobalTransform` (a
@@ -433,12 +484,12 @@ impl Unpin for GlowImage {}
 ///
 /// ```
 /// # use bevy::prelude::*;
-/// # use bevy_hrc_lighting::{Aim, GridLighting, LightShape, Material, Shape};
+/// # use bevy_hrc_lighting::{Aim, GridLighting, LightShape, LightMaterial, Shape};
 /// let lighting = GridLighting {
 ///     aimed: true,
 ///     ..default()
 /// };
-/// let bulb = Shape::disc(Vec2::ZERO, 4.0, Material::lamp(Vec3::splat(20.0)));
+/// let bulb = Shape::disc(Vec2::ZERO, 4.0, LightMaterial::lamp(Vec3::splat(20.0)));
 /// // A torch, which shines the way its entity faces.
 /// let torch = LightShape(bulb.aimed(Aim::default()));
 /// // A spotlight pointing down, twice as wide.
@@ -455,9 +506,9 @@ impl Unpin for GlowImage {}
 /// ```
 /// # use bevy::color::palettes::tailwind;
 /// # use bevy::prelude::*;
-/// # use bevy_hrc_lighting::Material;
-/// let amber = Material::lamp(LinearRgba::from(tailwind::AMBER_300) * 20.0);
-/// let green_glass = Material::medium(Color::srgb(0.6, 0.95, 0.7));
+/// # use bevy_hrc_lighting::LightMaterial;
+/// let amber = LightMaterial::lamp(LinearRgba::from(tailwind::AMBER_300) * 20.0);
+/// let green_glass = LightMaterial::medium(Color::srgb(0.6, 0.95, 0.7));
 /// ```
 ///
 /// On one grid at a time there's room for 256 sorts of beam, by how wide and
@@ -472,16 +523,16 @@ pub struct LightShape(pub Shape);
 ///
 /// ```
 /// # use bevy::prelude::*;
-/// # use bevy_hrc_lighting::{LightShapes, Material, Shape};
+/// # use bevy_hrc_lighting::{LightShapes, LightMaterial, Shape};
 /// // A wall with a window in it.
-/// let wall = |x| Shape::rect(Vec2::new(x, 0.0), Vec2::new(40.0, 8.0), Material::wall());
-/// let glass = Material::medium(Vec3::new(0.7, 0.9, 1.0));
+/// let wall = |x| Shape::rect(Vec2::new(x, 0.0), Vec2::new(40.0, 8.0), LightMaterial::wall());
+/// let glass = LightMaterial::medium(Vec3::new(0.7, 0.9, 1.0));
 /// let window = Shape::rect(Vec2::ZERO, Vec2::new(20.0, 4.0), glass);
 /// let walls = LightShapes(vec![wall(-30.0), window, wall(30.0)]);
 ///
 /// // An L-shaped room, closed to the space around it.
 /// let corners = [(0., 0.), (90., 0.), (90., 40.), (40., 40.), (40., 80.), (0., 80.)];
-/// let room: LightShapes = Shape::polygon(&corners.map(Vec2::from), Material::EMPTY)
+/// let room: LightShapes = Shape::polygon(&corners.map(Vec2::from), LightMaterial::EMPTY)
 ///     .into_iter()
 ///     .map(|shape| shape.with_open(-1.0))
 ///     .collect();
@@ -501,39 +552,39 @@ impl FromIterator<Shape> for LightShapes {
 /// gas from a simulation, a painted canvas, or a painted ship. It's centred on
 /// the entity, and moves, turns and scales with it. Each grid averages the
 /// texels over its cells, by exactly how much of each they cover, so walls stay
-/// solid at any angle. A turned layer takes the GPU longer to draw than an upright
+/// solid at any angle. A turned canvas takes the GPU longer to draw than an upright
 /// one.
 ///
-/// Paint one with [`from_painting`](Self::from_painting) or
-/// [`from_scene`](Self::from_scene), or give it images of your own.
+/// Paint one with [`from_painting`](Self::from_painting), or give it images of
+/// your own.
 ///
 /// ```
 /// # use bevy::prelude::*;
-/// # use bevy_hrc_lighting::{LightLayer, Material, Painting};
+/// # use bevy_hrc_lighting::{LightCanvas, LightMaterial, Painting};
 /// #[derive(Component)]
 /// struct Smoke(Painting);
 ///
 /// fn spawn_smoke(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-///     let smoke = Painting::new(UVec2::new(64, 32), Material::EMPTY, 0.0);
+///     let smoke = Painting::new(UVec2::new(64, 32), LightMaterial::EMPTY, 0.0);
 ///     commands.spawn((
-///         LightLayer::from_painting(&smoke, Vec2::new(128.0, 64.0), &mut images),
+///         LightCanvas::from_painting(&smoke, Vec2::new(128.0, 64.0), &mut images),
 ///         Smoke(smoke),
 ///         Transform::from_rotation(Quat::from_rotation_z(0.5)),
 ///     ));
 /// }
 ///
-/// fn thicken_smoke(mut smoke: Query<(&LightLayer, &mut Smoke)>, mut images: ResMut<Assets<Image>>) {
-///     for (layer, mut smoke) in &mut smoke {
-///         let haze = Material::medium(Vec3::splat(0.99));
+/// fn thicken_smoke(mut smoke: Query<(&LightCanvas, &mut Smoke)>, mut images: ResMut<Assets<Image>>) {
+///     for (canvas, mut smoke) in &mut smoke {
+///         let haze = LightMaterial::medium(Vec3::splat(0.99));
 ///         smoke.0.set(IVec2::new(32, 16), haze, 0.0);
-///         layer.write_painting(&smoke.0, &mut images);
+///         canvas.write_painting(&smoke.0, &mut images);
 ///     }
 /// }
 /// ```
 #[derive(Component, Clone, Debug, Reflect, FromTemplate)]
 #[require(Transform, Visibility)]
 #[reflect(Component, Debug, Clone)]
-pub struct LightLayer {
+pub struct LightCanvas {
     /// Emission in `.rgb`, row 0 at the top, and scattering in `.a` (glowing
     /// fog, with [`Bounce`] on), per world unit.
     pub emission: Handle<Image>,
@@ -544,18 +595,11 @@ pub struct LightLayer {
     pub size: Vec2,
 }
 
-impl LightLayer {
-    /// A layer of `size` world units that shows `painting`, whose materials are
+impl LightCanvas {
+    /// A canvas of `size` world units that shows `painting`, whose materials are
     /// per world unit.
     pub fn from_painting(painting: &Painting, size: Vec2, images: &mut Assets<Image>) -> Self {
         Self::new(painting.size(), painting_texels(painting), size, images)
-    }
-
-    /// A layer of `size` world units that shows `scene`. The scene's values are
-    /// taken as per world unit, so where a texel is a world unit across, cells
-    /// hold what the scene says.
-    pub fn from_scene(scene: &Scene, size: Vec2, images: &mut Assets<Image>) -> Self {
-        Self::new(scene.size(), scene_texels(scene), size, images)
     }
 
     /// Shows `painting` instead, which can have more texels or fewer. It's new
@@ -563,11 +607,6 @@ impl LightLayer {
     /// changes too.
     pub fn write_painting(&self, painting: &Painting, images: &mut Assets<Image>) {
         self.write(painting.size(), painting_texels(painting), images);
-    }
-
-    /// Shows `scene` instead: see [`write_painting`](Self::write_painting).
-    pub fn write_scene(&self, scene: &Scene, images: &mut Assets<Image>) {
-        self.write(scene.size(), scene_texels(scene), images);
     }
 
     fn new(texels: UVec2, data: [Vec<u8>; 2], size: Vec2, images: &mut Assets<Image>) -> Self {
@@ -588,13 +627,13 @@ impl LightLayer {
     }
 }
 
-/// What a [`LightLayer`]'s surfaces reflect, for bounce light: an image the
+/// What a [`LightCanvas`]'s surfaces reflect, for bounce light: an image the
 /// size of its others, albedo in `.rgb` (linear, so an sRGB image is fine)
-/// and how much of each texel has that surface in `.a`. On the layer's
+/// and how much of each texel has that surface in `.a`. On the canvas's
 /// entity.
 #[derive(Component, Clone, Debug, Reflect, FromTemplate)]
 #[reflect(Component, Debug, Clone)]
-pub struct LightLayerSurface(pub Handle<Image>);
+pub struct LightCanvasAlbedo(pub Handle<Image>);
 
 /// What a lit camera shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -661,11 +700,12 @@ pub struct RadianceCascades2d {
     /// Scales the light. 1 shows a surface lit evenly by radiance 1 at its
     /// own colour.
     pub exposure: f32,
-    /// Scales each cell's own glow (lamps, glowing gas).
-    pub glow: f32,
+    /// Scales what lamps and glowing gas show of themselves, but not the light
+    /// they give: 0 hides them.
+    pub glow_strength: f32,
     /// Light outside the grid, RGB.
     pub outside: Vec3,
-    /// Show open space (see [`Scene::set_open`]) as the camera drew it,
+    /// Show open space (see [`Shape::open`]) as the camera drew it,
     /// unlit: a starfield behind a building stays as it is while the hull
     /// is lit. It fades in across the cells at a hull's edge.
     pub unlit_space: bool,
@@ -778,7 +818,7 @@ impl RadianceCascades2d {
             view: LightView::Lit,
             upscale: Upscale::WallAware,
             exposure: 1.0,
-            glow: 1.0,
+            glow_strength: 1.0,
             outside: Vec3::ZERO,
             unlit_space: false,
             crossfade: None,
@@ -809,12 +849,7 @@ fn half_float_image(size: UVec2, texels: Vec<u8>) -> Image {
     )
 }
 
-/// A [`LightLayer`]'s emission and absorption for `scene`.
-fn scene_texels(scene: &Scene) -> [Vec<u8>; 2] {
-    [half_floats(scene.emission()), absorption_texels(scene)]
-}
-
-/// A [`LightLayer`]'s emission and absorption for `painting`.
+/// A [`LightCanvas`]'s emission and absorption for `painting`.
 fn painting_texels(painting: &Painting) -> [Vec<u8>; 2] {
     let open = painting.openness();
     [
@@ -823,27 +858,14 @@ fn painting_texels(painting: &Painting) -> [Vec<u8>; 2] {
     ]
 }
 
-/// What each of `scene`'s cells shows of itself, as an `Rgba16Float` image
-/// for a [`GlowImage`]. `scene` can be finer than the grid (the painting
-/// the grid is made from), which keeps lamps round. Its values are taken
-/// as per cell of the image.
-pub fn glow_image(scene: &Scene, images: &mut Assets<Image>) -> Handle<Image> {
-    images.add(half_float_image(scene.size(), half_floats(&glow(scene))))
-}
-
-/// Rewrites an image from [`glow_image`] (of the same size) with `scene`.
-pub fn write_glow(scene: &Scene, glow_image: &mut Image) {
-    glow_image.data = Some(half_floats(&glow(scene)));
-}
-
 /// The radiance each cell shows of its own: what it emits across one cell,
 /// e (1 − e^−a) / a, so a thick cell shows its emission ÷ absorption (a
 /// lamp's radiance) and a thin one its emission. As in `composite.wesl`.
-fn glow(scene: &Scene) -> Vec<Vec3> {
-    scene
+fn glow(painting: &Painting) -> Vec<Vec3> {
+    painting
         .emission()
         .iter()
-        .zip(scene.absorption())
+        .zip(painting.absorption())
         .map(|(&e, &a)| {
             Vec3::from_array(std::array::from_fn(|i| {
                 if a[i] > 1e-4 {
@@ -858,12 +880,6 @@ fn glow(scene: &Scene) -> Vec<Vec3> {
 
 fn half_floats(values: &[Vec3]) -> Vec<u8> {
     half_floats_with_alpha(values, |_| 0.0)
-}
-
-/// The absorption image: alpha is 1 where the scene is open space.
-fn absorption_texels(scene: &Scene) -> Vec<u8> {
-    let open = scene.open_mask();
-    half_floats_with_alpha(scene.absorption(), |i| f32::from(u8::from(open[i])))
 }
 
 fn half_floats_with_alpha(values: &[Vec3], alpha: impl Fn(usize) -> f32) -> Vec<u8> {
@@ -939,8 +955,8 @@ mod tests {
             has(name, true);
         }
         for name in [
-            "LightLayer",
-            "LightLayerSurface",
+            "LightCanvas",
+            "LightCanvasAlbedo",
             "LightFollowGrids",
             "LightMaskImage",
             "LightMaskCamera",
@@ -963,7 +979,11 @@ mod tests {
             app.add_plugins((MinimalPlugins, AssetPlugin::default(), LightingPlugin));
             app
         };
-        let mut shape = Shape::rect(Vec2::ONE, Vec2::new(4.0, 2.0), Material::lamp(Vec3::ONE));
+        let mut shape = Shape::rect(
+            Vec2::ONE,
+            Vec2::new(4.0, 2.0),
+            LightMaterial::lamp(Vec3::ONE),
+        );
         shape = shape.with_albedo(Vec3::X).aimed(Aim::default());
         let mut grid = LightGrid::new(UVec2::new(64, 128), 0.5);
         grid.lighting.edge = EdgeRing::from_fn(8, Vec3::splat);
@@ -1008,6 +1028,25 @@ mod tests {
         assert_eq!(format!("{loaded:?}"), format!("{grid:?}"));
     }
 
+    /// A glow image can be drawn again, in any size, under the same handle.
+    #[test]
+    fn glow_images_show_what_paintings_do() {
+        let mut images = Assets::<Image>::default();
+        let mut painting = Painting::new(UVec2::splat(4), LightMaterial::EMPTY, 0.0);
+        painting.set(IVec2::new(2, 1), LightMaterial::glow(Vec3::X), 0.0);
+        let glow = GlowImage::from_painting(&painting, Vec2::ZERO, Vec2::ONE, &mut images);
+        let red = |images: &Assets<Image>, x, y| {
+            let image = images.get(&glow.image).unwrap();
+            image.get_color_at(x, y).unwrap().to_linear().red
+        };
+        assert_eq!((red(&images, 2, 1), red(&images, 1, 2)), (1.0, 0.0));
+        let mut finer = Painting::new(UVec2::splat(8), LightMaterial::EMPTY, 0.0);
+        finer.set(IVec2::new(7, 6), LightMaterial::lamp(Vec3::splat(0.5)), 0.0);
+        glow.write_painting(&finer, &mut images);
+        assert!((red(&images, 7, 6) - 0.5).abs() < 1e-3);
+        assert_eq!((red(&images, 2, 1), images.len()), (0.0, 1));
+    }
+
     /// Bevy's colours are taken as the light they stand for.
     #[test]
     fn bevys_colours_can_be_light() {
@@ -1015,9 +1054,12 @@ mod tests {
         let linear = orange.to_linear();
         let light = Vec3::new(linear.red, linear.green, linear.blue);
         assert!((light.y - 0.214).abs() < 1e-3, "{light}");
-        assert_eq!(Material::lamp(orange), Material::lamp(light));
-        assert_eq!(Material::glow(linear * 3.0), Material::glow(light * 3.0));
-        assert_eq!(Material::medium(orange), Material::medium(light));
+        assert_eq!(LightMaterial::lamp(orange), LightMaterial::lamp(light));
+        assert_eq!(
+            LightMaterial::glow(linear * 3.0),
+            LightMaterial::glow(light * 3.0)
+        );
+        assert_eq!(LightMaterial::medium(orange), LightMaterial::medium(light));
         assert_eq!(EdgeRing::uniform(orange), EdgeRing::uniform(light));
         assert_eq!(LightSun::new(Dir2::Y, orange).light, light);
         assert_eq!(
@@ -1025,7 +1067,7 @@ mod tests {
             Some(light)
         );
         let hue = Hsla::from(orange);
-        assert!(Material::glow(hue).emission.distance(light) < 1e-4);
+        assert!(LightMaterial::glow(hue).emission.distance(light) < 1e-4);
     }
 
     /// Bevy's scene macro can fill in parts of components, with the rest as
@@ -1043,7 +1085,7 @@ mod tests {
             .world_mut()
             .spawn_scene(bsn! {
                 LightGrid { cell_size: 2.0 }
-                LightShape(Shape { material: {Material::wall()}, min_width: 1.0 })
+                LightShape(Shape { material: {LightMaterial::wall()}, min_width: 1.0 })
                 LightMask { layers: {RenderLayers::layer(3)} }
                 RadianceCascades2d { exposure: 2.0 }
                 LightFollow { step: 32, lighting: GridLighting { aimed: true } }
@@ -1055,13 +1097,13 @@ mod tests {
         assert_eq!((grid.cell_size, grid.size), (2.0, UVec2::splat(256)));
         assert!(grid.lighting.blur);
         let shape = entity.get::<LightShape>().unwrap().0;
-        assert_eq!(shape.material, Material::wall());
+        assert_eq!(shape.material, LightMaterial::wall());
         assert_eq!(
             (shape.min_width, shape.outline),
             (1.0, Shape::default().outline)
         );
         let lit = entity.get::<RadianceCascades2d>().unwrap();
-        assert_eq!((lit.exposure, lit.glow), (2.0, 1.0));
+        assert_eq!((lit.exposure, lit.glow_strength), (2.0, 1.0));
         assert!(entity.contains::<Hdr>());
         let follow = entity.get::<LightFollow>().unwrap();
         assert_eq!((follow.step, follow.margin), (32, 32));
@@ -1085,15 +1127,18 @@ mod tests {
             let sun = lighting.sun.unwrap().in_grid(cell_size);
             assert!((sun.bounce / cell_size - 0.1).abs() < 1e-6, "{sun:?}");
         }
-        assert_eq!(GridLighting::default().settings(2.0), Settings::default());
+        assert_eq!(
+            GridLighting::default().settings(2.0),
+            GridSettings::default()
+        );
     }
 
     /// Open space reaches the engine as the absorption image's alpha.
     #[test]
     fn absorption_alpha_marks_open_space() {
-        let mut scene = Scene::new(4);
-        scene.set_open(IVec2::new(1, 2), true);
-        let texels = absorption_texels(&scene);
+        let mut painting = Painting::new(UVec2::splat(4), LightMaterial::EMPTY, 0.0);
+        painting.set(IVec2::new(1, 2), LightMaterial::EMPTY, 1.0);
+        let [_, texels] = painting_texels(&painting);
         let alpha: Vec<f32> = texels
             .as_chunks::<2>()
             .0

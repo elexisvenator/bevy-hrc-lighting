@@ -10,7 +10,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy_hrc_lighting::{Aim, LightShape, LightSurfaces, LitSprite, Material, Shading};
+use bevy_hrc_lighting::{Aim, LightMaterial, LightShape, LightSurfaces, LitSprite, Shading};
 use hrc_lighting::shapes::Shape;
 
 use crate::canvas::canvas_to_world;
@@ -317,7 +317,7 @@ pub fn spawn_swatches(
             for light in swatch.lights {
                 let at = Transform::from_translation(light.at.extend(0.0))
                     .with_rotation(Quat::from_rotation_z(light.turn));
-                let lamp = per_unit(Material::lamp(light.radiance));
+                let lamp = per_unit(LightMaterial::lamp(light.radiance));
                 let mut shape = Shape::disc(Vec2::ZERO, light.radius, lamp);
                 if let Some(beam) = light.beam {
                     shape = shape.aimed(beam);

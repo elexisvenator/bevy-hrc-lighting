@@ -89,7 +89,7 @@ pub struct Cut {
     /// and not the other: as a lamp moved, whole quadrants of its light
     /// would go dark. With it, light inside the range is as with no range,
     /// and every probe's reach ends between `2^stop` and `3 × 2^stop` cells
-    /// (see `Settings::reach`). Past the range it can come out a little
+    /// (see `GridSettings::reach`). Past the range it can come out a little
     /// brighter than with no range: it averages the cone's two edges where
     /// the full cascade would split the cone again.
     pub stop_rays: bool,

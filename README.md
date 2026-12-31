@@ -49,7 +49,7 @@ The idea and the algorithm are theirs. This project has no connection with them,
 - Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
 - Discs, lines, rectangles and polygons, at any angle, one to an entity or a whole tilemap on one (`LightShapes`)
 - Give a shape an `Aim` and it shines one way, as wide and soft as you say, turning with its entity: any number of screens, spotlights and torches (with `GridLighting::aimed`)
-- Images as light sources and blockers, for simulated smoke, painted maps or ships that turn (`LightLayer`)
+- Images as light sources and blockers, for simulated smoke, painted maps or ships that turn (`LightCanvas`)
 - Grids that follow the camera and change resolution as it zooms (`LightFollow`)
 - Masks for what's lit and what's left as drawn (`LightMask`)
 - Different light for a minimap or a second view, with Bevy's `RenderLayers`
@@ -94,7 +94,7 @@ bevy_hrc_lighting = { version = "0.1", default-features = false }
 
 ```rust
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::prelude::*;
 
 fn main() {
     App::new()
@@ -109,9 +109,9 @@ fn setup(mut commands: Commands) {
     // Something to light: any sprite will do.
     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
     // A wall and a lamp.
-    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, LightMaterial::wall())));
     commands.spawn((
-        LightShape(Shape::disc(Vec2::ZERO, 24.0, Material::lamp(Vec3::new(20.0, 15.0, 10.0)))),
+        LightShape(Shape::disc(Vec2::ZERO, 24.0, LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0)))),
         Transform::from_xyz(200.0, 0.0, 0.0),
     ));
 }
@@ -119,9 +119,11 @@ fn setup(mut commands: Commands) {
 
 For bounce light, give `LightFollow::new` a `GridLighting` with `direction: LightDirection::Mean` and `bounce: Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`. If something does nothing for want of another setting, a warning in the log says which.
 
+The prelude holds what most games use, and the rest is at the top of the crate. The engine isn't: for its own API, add [`hrc_lighting`](crates/hrc_lighting) to your dependencies.
+
 Good to know in a bigger game:
 
-- **Find your camera by something of its own**, such as `With<LightFollow>` or `With<RadianceCascades2d>`. `LightMask` and `LightSurfaces` add helper cameras that have a `Camera2d` too, so a `Single<_, With<Camera2d>>` stops matching.
+- **Find your camera by something of its own**, such as `With<LightFollow>` or `With<RadianceCascades2d>`. `LightMask` and `LightSurfaces` add helper cameras that have a `Camera2d` too, so a `Single<_, With<Camera2d>>` stops matching. In the same way `LitSprite` adds children with sprites of their own, which `Without<LitSpriteMap>` leaves out of a query.
 - **Lit cameras get `Hdr`**, as light goes above 1. If a second camera draws over the same window, give it `Hdr` as well.
 - **`RenderLayers` count.** Lamps and walls light only the grids that share a layer with them, and the grids of a `LightFollow` have their camera's layers.
 - **A server can add the plugin too.** Without a renderer (`MinimalPlugins`) it does nothing, and lamps and walls are just components. Anywhere else, add it after `DefaultPlugins`.

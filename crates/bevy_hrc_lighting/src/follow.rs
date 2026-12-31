@@ -36,11 +36,11 @@ pub(super) fn build(app: &mut App) {
 /// - Its size covers the viewport at the smallest zoom of its cell size,
 ///   plus a step and, on every side, the light [`range`](GridLighting::range) in
 ///   cells rounded up to a power of two
-///   ([`Settings::sure_reach`](hrc_lighting::reference::hrc::Settings::sure_reach);
+///   ([`GridSettings::sure_reach`](hrc_lighting::reference::hrc::GridSettings::sure_reach);
 ///   or [`margin`](Self::margin) cells without a range). Every cell's light
 ///   reaches at least that far, so no lamp whose light reaches the screen
 ///   from every cell is left out. Light carries on fainter, up to three
-///   times that ([`Settings::reach`](hrc_lighting::reference::hrc::Settings::reach)),
+///   times that ([`GridSettings::reach`](hrc_lighting::reference::hrc::GridSettings::reach)),
 ///   so a lamp in between can still pop in faintly at the screen's edge as
 ///   it enters the grid; a margin of the reach would stop that, at about
 ///   three times the cells. It changes only with the
@@ -58,7 +58,7 @@ pub(super) fn build(app: &mut App) {
 /// where that puts it, how it scales it and, with [`turns`](Self::turns), how
 /// it turns it. Its [`RadianceCascades2d`] keeps its view settings; the grids are set for
 /// it. They're in [`LightFollowGrids`], and go with this component. They have the
-/// camera's [`RenderLayers`], so they draw the shapes and layers that it would.
+/// camera's [`RenderLayers`], so they draw the shapes and canvases that it would.
 #[derive(Component, Clone, Debug, Reflect)]
 #[require(RadianceCascades2d)]
 #[reflect(Component, Default, Debug, Clone)]
@@ -141,11 +141,25 @@ impl LightFollow {
         }
     }
 
-    /// Cells across and down for a grid of `cell_size` following a camera
-    /// with a `viewport` of physical pixels: see [`follow_size`], with the
-    /// light range in cells rounded up to a power of two as the margin if
-    /// there is one, and the viewport's diagonal each way if it
-    /// [`turns`](Self::turns).
+    /// The cell size for a camera that shows `world_per_pixel` world units a
+    /// screen pixel: the power of two nearest to
+    /// [`pixels_per_cell`](Self::pixels_per_cell) pixels, within
+    /// [`cell_sizes`](Self::cell_sizes). With a `current` size, that's kept until
+    /// the zoom is a little past halfway to the next.
+    pub fn cell_size_for(&self, world_per_pixel: f32, current: Option<f32>) -> f32 {
+        follow_cell_size(
+            world_per_pixel,
+            self.pixels_per_cell,
+            self.cell_sizes,
+            current,
+        )
+    }
+
+    /// Cells across and down for a grid of `cell_size` following a camera with a
+    /// `viewport` of physical pixels: enough to cover it at the smallest zoom of
+    /// that cell size, and past it each side the light range, rounded up to a
+    /// power of two of cells, or the [`margin`](Self::margin) without one. It
+    /// covers the viewport's diagonal each way if it [`turns`](Self::turns).
     pub fn size_for(&self, viewport: UVec2, cell_size: f32) -> UVec2 {
         let settings = self.lighting.settings(cell_size);
         let margin = settings.sure_reach().unwrap_or(self.margin);
@@ -165,7 +179,7 @@ const HYSTERESIS: f32 = 0.1;
 /// The cell size for `world_per_pixel` world units a screen pixel: the
 /// power of two nearest `pixels_per_cell` pixels, unless `current` is
 /// still within `HYSTERESIS` past halfway to it.
-pub fn follow_cell_size(
+fn follow_cell_size(
     world_per_pixel: f32,
     pixels_per_cell: f32,
     (smallest, largest): (f32, f32),
@@ -183,7 +197,7 @@ pub fn follow_cell_size(
 /// Cells across and down for a grid that covers `viewport` pixels at the
 /// smallest zoom of a cell size, plus `margin` cells each side and a
 /// `step`, each side a [`valid_side`](hrc_lighting::scene::valid_side).
-pub fn follow_size(viewport: UVec2, pixels_per_cell: f32, margin: u32, step: u32) -> UVec2 {
+fn follow_size(viewport: UVec2, pixels_per_cell: f32, margin: u32, step: u32) -> UVec2 {
     let fewest_pixels = pixels_per_cell * (-0.5 - HYSTERESIS).exp2();
     let cells = (viewport.as_vec2() / fewest_pixels).ceil().as_uvec2();
     (cells + 2 * margin + step).map(side_at_least)
@@ -191,7 +205,7 @@ pub fn follow_size(viewport: UVec2, pixels_per_cell: f32, margin: u32, step: u32
 
 /// Where a grid of `cell_size` cells moving in steps of `step` cells is
 /// centred for a camera at `camera`: the nearest multiple of the step.
-pub fn follow_centre(camera: Vec2, cell_size: f32, step: u32) -> Vec2 {
+fn follow_centre(camera: Vec2, cell_size: f32, step: u32) -> Vec2 {
     let stride = cell_size * step as f32;
     (camera / stride).round() * stride
 }
@@ -276,12 +290,7 @@ fn follow_cameras(
         let layers = layers.cloned().unwrap_or_default();
 
         let Some(mut state) = state else {
-            let cell_size = follow_cell_size(
-                world_per_pixel,
-                follow.pixels_per_cell,
-                follow.cell_sizes,
-                None,
-            );
+            let cell_size = follow.cell_size_for(world_per_pixel, None);
             // Both alike, so their engines are built together.
             let grids = [(); 2].map(|_| {
                 commands
@@ -300,12 +309,7 @@ fn follow_cameras(
         };
         state.fading = (state.fading - time.delta_secs()).max(0.0);
         let shown_cell = state.cells[state.current];
-        let wanted = follow_cell_size(
-            world_per_pixel,
-            follow.pixels_per_cell,
-            follow.cell_sizes,
-            Some(shown_cell),
-        );
+        let wanted = follow.cell_size_for(world_per_pixel, Some(shown_cell));
         // A change waits for the last crossfade to finish.
         if wanted != shown_cell && state.fading == 0.0 {
             let next = 1 - state.current;
@@ -560,9 +564,11 @@ mod tests {
 
     #[test]
     fn cells_are_the_nearest_power_of_two_with_some_give() {
-        let cells = |world_per_pixel, current| {
-            follow_cell_size(world_per_pixel, 2.0, (1.0 / 16.0, 64.0), current)
+        let follow = LightFollow {
+            pixels_per_cell: 2.0,
+            ..default()
         };
+        let cells = |world_per_pixel, current| follow.cell_size_for(world_per_pixel, current);
         assert_eq!(cells(0.5, None), 1.0);
         assert_eq!(cells(1.0, None), 2.0);
         // 1.45 world units a cell is nearer 1 than 2 (in octaves: 0.54).

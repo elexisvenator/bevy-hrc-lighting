@@ -1,5 +1,5 @@
 //! The render world: each [`LightGrid`]'s inputs drawn from the world's
-//! shapes and layers and lit by its [`HrcEngine`], before the cameras, and
+//! shapes and canvases and lit by its [`HrcEngine`], before the cameras, and
 //! the composite after each lit camera's main pass.
 
 use bevy::camera::visibility::RenderLayers;
@@ -20,12 +20,12 @@ use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderSy
 use hrc_lighting::gpu::wgpu::{self, util::BufferInitDescriptor};
 
 use super::{
-    Background, LightGrid, LightLayer, LightLayerSurface, LightMaskImage, LightShape, LightShapes,
+    Background, LightCanvas, LightCanvasAlbedo, LightGrid, LightMaskImage, LightShape, LightShapes,
     LightSurfaceImages, LightView, LightingSystems, RadianceCascades2d, Upscale,
 };
 use hrc_lighting::gpu::textures::output_texture;
 use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, filled_buffer, shaders};
-use hrc_lighting::reference::hrc::{Quadrant, Settings};
+use hrc_lighting::reference::hrc::{GridSettings, Quadrant};
 use hrc_lighting::scene::{SIDE_STEP, valid_side};
 use hrc_lighting::shapes::{GridShape, Placement, Shape};
 use hrc_lighting::{Bounce, EdgeRing, Lobes, Sun};
@@ -34,7 +34,7 @@ pub(super) fn build(render_app: &mut SubApp) {
     render_app
         .init_resource::<ExtractedGrids>()
         .init_resource::<ExtractedShapes>()
-        .init_resource::<ExtractedLayers>()
+        .init_resource::<ExtractedCanvases>()
         .init_resource::<ImageChanges>()
         // Made anew if the GPU is lost, with whatever device comes next.
         .init_gpu_resource::<GridEngines>()
@@ -44,7 +44,7 @@ pub(super) fn build(render_app: &mut SubApp) {
             (
                 extract_grids,
                 extract_shapes,
-                extract_layers,
+                extract_canvases,
                 extract_changes,
             ),
         )
@@ -71,14 +71,14 @@ struct ExtractedGrid {
     background: Background,
     /// The glow image and its world rectangle.
     glow: Option<(AssetId<Image>, Vec2, Vec2)>,
-    settings: Settings,
+    settings: GridSettings,
     /// In the grid's frame, `+y` down, as is the sun.
     edge: EdgeRing,
     sun: Option<Sun>,
     bounce: Option<Bounce>,
     only_seen: bool,
     only_quadrant: Option<Quadrant>,
-    /// Those whose shapes and layers it draws.
+    /// Those whose shapes and canvases it draws.
     layers: RenderLayers,
 }
 
@@ -105,7 +105,10 @@ fn extract_grids(
                 cell_size: grid.cell_size,
                 centre: transform.translation().truncate(),
                 background: lighting.background,
-                glow: lighting.glow.as_ref().map(|g| (g.image.id(), g.min, g.max)),
+                glow: lighting
+                    .glow_image
+                    .as_ref()
+                    .map(|g| (g.image.id(), g.min, g.max)),
                 settings: lighting.settings(grid.cell_size),
                 edge: lighting.edge.mirrored(),
                 sun: lighting.sun.map(|sun| sun.in_grid(grid.cell_size)),
@@ -184,8 +187,8 @@ fn extract_shapes(
     }
 }
 
-/// A visible layer: its images and where it is (`Layer::over`).
-struct ExtractedLayer {
+/// A visible canvas: its images and where it is (`Layer::over`).
+struct ExtractedCanvas {
     emission: AssetId<Image>,
     absorption: AssetId<Image>,
     surface: Option<AssetId<Image>>,
@@ -194,14 +197,14 @@ struct ExtractedLayer {
 }
 
 #[derive(Resource, Default)]
-struct ExtractedLayers(Vec<ExtractedLayer>);
+struct ExtractedCanvases(Vec<ExtractedCanvas>);
 
-fn extract_layers(
-    mut extracted: ResMut<ExtractedLayers>,
-    layers: Extract<
+fn extract_canvases(
+    mut extracted: ResMut<ExtractedCanvases>,
+    canvases: Extract<
         Query<(
-            &LightLayer,
-            Option<&LightLayerSurface>,
+            &LightCanvas,
+            Option<&LightCanvasAlbedo>,
             &GlobalTransform,
             &InheritedVisibility,
             Option<&RenderLayers>,
@@ -209,20 +212,20 @@ fn extract_layers(
     >,
 ) {
     extracted.0.clear();
-    for (layer, surface, transform, visible, on) in &layers {
+    for (canvas, surface, transform, visible, on) in &canvases {
         if visible.get() {
-            extracted.0.push(ExtractedLayer {
-                emission: layer.emission.id(),
-                absorption: layer.absorption.id(),
+            extracted.0.push(ExtractedCanvas {
+                emission: canvas.emission.id(),
+                absorption: canvas.absorption.id(),
                 surface: surface.map(|s| s.0.id()),
-                over: into_world(transform) * Affine2::from_scale(layer.size),
+                over: into_world(transform) * Affine2::from_scale(canvas.size),
                 layers: on.cloned().unwrap_or_default(),
             });
         }
     }
 }
 
-/// When each image last changed, in frames, to tell whether layers have.
+/// When each image last changed, in frames, to tell whether canvases have.
 #[derive(Resource, Default)]
 struct ImageChanges {
     frame: u64,
@@ -257,8 +260,8 @@ struct LitFrom {
     shapes: Vec<GridShape>,
     /// How those of them that shine one way spread.
     lobes: Lobes,
-    /// Each layer's images and when they last changed, and where it is.
-    layers: Vec<([Option<(AssetId<Image>, u64)>; 3], Affine2)>,
+    /// Each canvas's images and when they last changed, and where it is.
+    canvases: Vec<([Option<(AssetId<Image>, u64)>; 3], Affine2)>,
     sun: Option<Sun>,
     bounce: Option<Bounce>,
     only_quadrant: Option<Quadrant>,
@@ -286,9 +289,9 @@ struct GridGpu {
     painter: Painter,
     engine: HrcEngine,
     size: UVec2,
-    settings: Settings,
+    settings: GridSettings,
     edge: EdgeRing,
-    /// The lobes the engine has, with [`Settings::aimed`].
+    /// The lobes the engine has, with [`GridSettings::aimed`].
     lobes: Lobes,
     output: wgpu::TextureView,
     /// Whether `output` holds light yet.
@@ -322,7 +325,7 @@ impl GridEngines {
     }
 
     /// An engine for a grid of `size` with `settings`, in use or spare.
-    fn alike(&self, size: UVec2, settings: Settings) -> Option<&HrcEngine> {
+    fn alike(&self, size: UVec2, settings: GridSettings) -> Option<&HrcEngine> {
         self.grids
             .values()
             .chain(&self.spares)
@@ -330,7 +333,7 @@ impl GridEngines {
             .map(|gpu| &gpu.engine)
     }
 
-    fn spare(&mut self, size: UVec2, settings: Settings) -> Option<GridGpu> {
+    fn spare(&mut self, size: UVec2, settings: GridSettings) -> Option<GridGpu> {
         let index = self
             .spares
             .iter()
@@ -493,7 +496,7 @@ fn run_engines(
     cameras: Query<(&RadianceCascades2d, &ExtractedView), With<ExtractedCamera>>,
     grids: Res<ExtractedGrids>,
     shapes: Res<ExtractedShapes>,
-    layers: Res<ExtractedLayers>,
+    canvases: Res<ExtractedCanvases>,
     changes: Res<ImageChanges>,
     mut engines: ResMut<GridEngines>,
     images: Res<RenderAssets<GpuImage>>,
@@ -539,24 +542,24 @@ fn run_engines(
             background: grid.background,
             shapes: in_grid,
             lobes,
-            layers: Vec::new(),
+            canvases: Vec::new(),
             sun: grid.sun,
             bounce: grid.bounce,
             only_quadrant: grid.only_quadrant,
         };
-        // Whether the GPU draws any of the layers, so nobody says when they
+        // Whether the GPU draws any of the canvases, so nobody says when they
         // change.
         let mut drawn = false;
-        // Layers whose images aren't on the GPU yet are left out.
-        let gpu_layers: Vec<_> = layers
+        // Canvases whose images aren't on the GPU yet are left out.
+        let gpu_layers: Vec<_> = canvases
             .0
             .iter()
-            .filter(|layer| layer.layers.intersects(&grid.layers))
-            .filter_map(|layer| {
-                let emission = images.get(layer.emission)?;
-                let absorption = images.get(layer.absorption)?;
+            .filter(|canvas| canvas.layers.intersects(&grid.layers))
+            .filter_map(|canvas| {
+                let emission = images.get(canvas.emission)?;
+                let absorption = images.get(canvas.absorption)?;
                 let extent = emission.texture_descriptor.size;
-                let surface = layer
+                let surface = canvas
                     .surface
                     .and_then(|s| images.get(s))
                     .filter(|s| s.texture_descriptor.size == extent);
@@ -568,20 +571,20 @@ fn run_engines(
                     .any(|image| image.texture_descriptor.usage.intersects(written));
                 let dated =
                     |id: AssetId<Image>| (id, changes.last.get(&id).copied().unwrap_or_default());
-                from.layers.push((
+                from.canvases.push((
                     [
-                        Some(dated(layer.emission)),
-                        Some(dated(layer.absorption)),
-                        surface.and(layer.surface).map(dated),
+                        Some(dated(canvas.emission)),
+                        Some(dated(canvas.absorption)),
+                        surface.and(canvas.surface).map(dated),
                     ],
-                    layer.over,
+                    canvas.over,
                 ));
                 Some(GpuLayer {
                     emission: &emission.texture_view,
                     absorption: &absorption.texture_view,
                     surface: surface.map(|s| &*s.texture_view),
                     size: UVec2::new(extent.width, extent.height),
-                    over: layer.over,
+                    over: canvas.over,
                 })
             })
             .collect();
@@ -1346,7 +1349,7 @@ fn composite_uniform(
         view_mode,
         upscale,
         settings.exposure.to_bits(),
-        settings.glow.to_bits(),
+        settings.glow_strength.to_bits(),
         u32::from(glow.is_some()),
         weight.to_bits(),
     ] {

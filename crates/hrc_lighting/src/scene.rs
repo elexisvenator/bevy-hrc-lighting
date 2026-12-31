@@ -33,10 +33,10 @@
 //!
 //! - **Brightness.** Radiance 1 is a well-lit surface before exposure and
 //!   tonemapping. Lamps are about 1 to 20, the sun up to about 1000.
-//! - **Walls** use σ = [`Material::WALL_ABSORPTION`] (1000): nothing gets
+//! - **Walls** use σ = [`LightMaterial::WALL_ABSORPTION`] (1000): nothing gets
 //!   through one cell.
-//! - **Lamps** are dense emitting blocks ([`Material::lamp`]) with σ =
-//!   [`Material::LAMP_ABSORPTION`] (8), so they look the same brightness
+//! - **Lamps** are dense emitting blocks ([`LightMaterial::lamp`]) with σ =
+//!   [`LightMaterial::LAMP_ABSORPTION`] (8), so they look the same brightness
 //!   whatever their size, and their emission (`8 ×` their radiance) stays
 //!   small.
 //! - **Glass and smoke** are set by how much light gets through one cell.
@@ -48,21 +48,23 @@ use bevy_reflect::std_traits::ReflectDefault;
 
 use crate::{Lobe, Rgb, Tag};
 
-/// What one cell is made of.
+/// What a cell, or something drawn into cells, is made of. Its values are per unit
+/// of length: a cell in a [`Scene`], and a world unit in a
+/// [`Shape`](crate::shapes::Shape).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(
     feature = "bevy",
     derive(bevy_reflect::Reflect),
     reflect(Default, Debug, Clone, PartialEq)
 )]
-pub struct Material {
+pub struct LightMaterial {
     /// Radiance added per unit length, RGB.
     pub emission: Vec3,
     /// Extinction coefficient σ per unit length, RGB.
     pub absorption: Vec3,
 }
 
-impl Material {
+impl LightMaterial {
     /// Empty space: no emission, no absorption.
     pub const EMPTY: Self = Self {
         emission: Vec3::ZERO,
@@ -90,8 +92,11 @@ impl Material {
         }
     }
 
-    /// Glass, smoke or anything that lets `transmittance` of the light
-    /// through per cell crossed (per channel, so it can tint). Emits nothing.
+    /// Glass, smoke or anything that lets `transmittance` of the light through
+    /// for each unit of length it crosses (per channel, so it can tint). Emits
+    /// nothing. The unit is a cell in a [`Scene`], and a world unit in a
+    /// [`Shape`](crate::shapes::Shape), where a pane 4 thick lets
+    /// `transmittance` to the power of 4 through.
     pub fn medium(transmittance: impl Rgb) -> Self {
         Self {
             emission: Vec3::ZERO,
@@ -135,7 +140,7 @@ pub trait Medium {
     fn size(&self) -> UVec2;
 
     /// The material at `cell`, or empty space outside the grid.
-    fn get(&self, cell: IVec2) -> Material;
+    fn get(&self, cell: IVec2) -> LightMaterial;
 
     /// Whether `cell` is open space (see [`Scene::set_open`]). False outside
     /// the grid, where the edge ring stands in for everything.
@@ -169,7 +174,7 @@ impl Medium for Scene {
         Scene::size(self)
     }
 
-    fn get(&self, cell: IVec2) -> Material {
+    fn get(&self, cell: IVec2) -> LightMaterial {
         Scene::get(self, cell)
     }
 
@@ -246,19 +251,19 @@ impl Scene {
     }
 
     /// The material at `cell`, or empty space outside the grid.
-    pub fn get(&self, cell: IVec2) -> Material {
+    pub fn get(&self, cell: IVec2) -> LightMaterial {
         if !self.contains(cell) {
-            return Material::EMPTY;
+            return LightMaterial::EMPTY;
         }
         let i = self.index(cell);
-        Material {
+        LightMaterial {
             emission: self.emission[i],
             absorption: self.absorption[i],
         }
     }
 
     /// Sets the material at `cell`. Cells outside the grid are ignored.
-    pub fn set(&mut self, cell: IVec2, material: Material) {
+    pub fn set(&mut self, cell: IVec2, material: LightMaterial) {
         if self.contains(cell) {
             let i = self.index(cell);
             self.emission[i] = material.emission;
@@ -267,7 +272,7 @@ impl Scene {
     }
 
     /// Whether `cell` is open space: outside every hull, with nothing beyond
-    /// it but sky. With a light range (`Settings::range`), a ray that
+    /// it but sky. With a light range (`GridSettings::range`), a ray that
     /// reaches the end of the range in open space takes the edge ring's
     /// light from there on, so a planet's glow still comes in through
     /// windows anywhere in the grid. False outside the grid.
@@ -295,7 +300,7 @@ impl Scene {
 
     /// Has the light `cell` emits shine as `tag` says, with one of the
     /// [`set_lobes`](Self::set_lobes). Cells outside the grid are ignored.
-    /// The GPU engine needs `Settings::aimed` for it.
+    /// The GPU engine needs `GridSettings::aimed` for it.
     pub fn set_tag(&mut self, cell: IVec2, tag: Tag) {
         if self.contains(cell) {
             let i = self.index(cell);
@@ -339,7 +344,7 @@ impl Scene {
 
     /// Fills the cells from `min` (inclusive) to `max` (exclusive), clipped
     /// to the grid.
-    pub fn fill_rect(&mut self, min: IVec2, max: IVec2, material: Material) {
+    pub fn fill_rect(&mut self, min: IVec2, max: IVec2, material: LightMaterial) {
         let size = self.size.as_ivec2();
         let min = min.clamp(IVec2::ZERO, size);
         let max = max.clamp(IVec2::ZERO, size);
@@ -351,12 +356,12 @@ impl Scene {
     }
 
     /// Fills the cells whose centres are within `radius` of `centre`.
-    pub fn fill_circle(&mut self, centre: Vec2, radius: f32, material: Material) {
+    pub fn fill_circle(&mut self, centre: Vec2, radius: f32, material: LightMaterial) {
         self.fill_where(material, |p| p.distance_squared(centre) <= radius * radius);
     }
 
     /// Fills the cells whose centres pass `inside`.
-    pub fn fill_where(&mut self, material: Material, inside: impl Fn(Vec2) -> bool) {
+    pub fn fill_where(&mut self, material: LightMaterial, inside: impl Fn(Vec2) -> bool) {
         for y in 0..self.size.y as i32 {
             for x in 0..self.size.x as i32 {
                 let cell = IVec2::new(x, y);
@@ -417,25 +422,25 @@ mod tests {
     #[test]
     fn outside_the_grid_is_empty_space() {
         let mut scene = Scene::new(4);
-        scene.set(IVec2::new(-1, 0), Material::wall());
-        scene.set(IVec2::new(0, 4), Material::wall());
-        assert_eq!(scene.get(IVec2::new(-1, 0)), Material::EMPTY);
+        scene.set(IVec2::new(-1, 0), LightMaterial::wall());
+        scene.set(IVec2::new(0, 4), LightMaterial::wall());
+        assert_eq!(scene.get(IVec2::new(-1, 0)), LightMaterial::EMPTY);
         assert!(scene.absorption().iter().all(|&a| a == Vec3::ZERO));
     }
 
     #[test]
     fn rects_are_clipped_and_exclusive() {
         let mut scene = Scene::new(4);
-        scene.fill_rect(IVec2::new(-2, 1), IVec2::new(2, 2), Material::wall());
+        scene.fill_rect(IVec2::new(-2, 1), IVec2::new(2, 2), LightMaterial::wall());
         let walls = scene.absorption().iter().filter(|a| a.x > 0.0).count();
         assert_eq!(walls, 2);
-        assert_eq!(scene.get(IVec2::new(1, 1)), Material::wall());
-        assert_eq!(scene.get(IVec2::new(2, 1)), Material::EMPTY);
+        assert_eq!(scene.get(IVec2::new(1, 1)), LightMaterial::wall());
+        assert_eq!(scene.get(IVec2::new(2, 1)), LightMaterial::EMPTY);
     }
 
     #[test]
     fn medium_transmits_what_it_says() {
-        let glass = Material::medium(Vec3::new(0.5, 0.8, 1.0));
+        let glass = LightMaterial::medium(Vec3::new(0.5, 0.8, 1.0));
         let through = (-glass.absorption).exp();
         assert!((through - Vec3::new(0.5, 0.8, 1.0)).abs().max_element() < 1e-6);
     }

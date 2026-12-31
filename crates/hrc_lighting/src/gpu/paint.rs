@@ -27,7 +27,7 @@ use wgpu::{
 
 use super::buffers::filled_buffer;
 use super::{Inputs, TAG_FORMAT, shaders};
-use crate::Material;
+use crate::LightMaterial;
 use crate::shapes::{GridShape, Placement, ShapeKind, footprint};
 
 /// The format of the textures the painter draws: half floats, which every
@@ -49,19 +49,19 @@ const SOLID_FORMAT: TextureFormat = TextureFormat::R16Float;
     reflect(Default, Debug, Clone, PartialEq)
 )]
 pub struct Background {
-    pub material: Material,
+    pub material: LightMaterial,
     pub open: f32,
 }
 
 impl Background {
     /// Empty space that isn't open.
     pub const EMPTY: Self = Self {
-        material: Material::EMPTY,
+        material: LightMaterial::EMPTY,
         open: 0.0,
     };
     /// Open space: nothing in it, sky beyond.
     pub const SPACE: Self = Self {
-        material: Material::EMPTY,
+        material: LightMaterial::EMPTY,
         open: 1.0,
     };
 }
@@ -190,7 +190,7 @@ impl Painter {
     }
 
     /// Whether to draw which way each cell's light shines too, for
-    /// `Settings::aimed`: not at first.
+    /// `GridSettings::aimed`: not at first.
     pub fn set_aimed(&mut self, device: &Device, on: bool) {
         if on != self.tags.is_some() {
             self.tags = on.then(|| {

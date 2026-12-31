@@ -19,7 +19,7 @@
 //!
 //! # Units
 //!
-//! Materials are per world unit: a shape's [`Material`] is radiance added
+//! Materials are per world unit: a shape's [`LightMaterial`] is radiance added
 //! and extinction per unit of the world's length, not per cell, so the same
 //! wall stays the same wall whatever the grid's cell size. Drawing
 //! multiplies by the cell size.
@@ -76,7 +76,7 @@ use bevy_reflect::std_traits::ReflectDefault;
 use glam::{Affine2, IVec2, UVec2, Vec2, Vec3, Vec4};
 
 use crate::sun::{how_open, step_transmittance};
-use crate::{Aim, Lobes, Material, Rgb, Scene, Tag};
+use crate::{Aim, LightMaterial, Lobes, Rgb, Scene, Tag};
 
 /// Where a grid sits in the world: its top left corner and its cell size,
 /// in world units. The world's `+y` is up and the grid's is down (row 0 at
@@ -121,7 +121,7 @@ impl Placement {
     reflect(Debug, Clone, PartialEq)
 )]
 #[non_exhaustive]
-pub enum Outline {
+pub enum ShapeOutline {
     /// Every point within `radius` of the segment from `a` to `b`: a wall, a
     /// strip light, or a disc when `a` is `b`.
     Capsule { a: Vec2, b: Vec2, radius: f32 },
@@ -141,9 +141,9 @@ pub enum Outline {
     reflect(Default, Debug, Clone, PartialEq)
 )]
 pub struct Shape {
-    pub outline: Outline,
+    pub outline: ShapeOutline,
     /// Per world unit (see the module docs).
-    pub material: Material,
+    pub material: LightMaterial,
     /// Added to each covered cell's openness, times its cover: 1 marks open
     /// space, −1 closes it, 0 leaves it.
     pub open: f32,
@@ -168,7 +168,7 @@ pub struct Shape {
     /// passes through ([`Bounce::scatter`](crate::Bounce)).
     pub scatter: f32,
     /// Has its light shine one way (see [`aim`](crate::aim)), with
-    /// `Settings::aimed`. Where two such shapes overlap, the later one has
+    /// `GridSettings::aimed`. Where two such shapes overlap, the later one has
     /// the cell's light, and so has either over one that shines all round.
     pub aim: Option<Aim>,
 }
@@ -176,40 +176,40 @@ pub struct Shape {
 impl Default for Shape {
     /// A disc of radius 1 made of nothing, to fill in from.
     fn default() -> Self {
-        Self::disc(Vec2::ZERO, 1.0, Material::EMPTY)
+        Self::disc(Vec2::ZERO, 1.0, LightMaterial::EMPTY)
     }
 }
 
 impl Shape {
     /// A disc of `radius` around `centre`.
-    pub fn disc(centre: Vec2, radius: f32, material: Material) -> Self {
+    pub fn disc(centre: Vec2, radius: f32, material: LightMaterial) -> Self {
         Self::capsule(centre, centre, radius, material)
     }
 
     /// A line from `a` to `b`, `width` wide, with round ends.
-    pub fn line(a: Vec2, b: Vec2, width: f32, material: Material) -> Self {
+    pub fn line(a: Vec2, b: Vec2, width: f32, material: LightMaterial) -> Self {
         Self::capsule(a, b, width / 2.0, material)
     }
 
     /// Every point within `radius` of the segment from `a` to `b`.
-    pub fn capsule(a: Vec2, b: Vec2, radius: f32, material: Material) -> Self {
-        Self::new(Outline::Capsule { a, b, radius }, material)
+    pub fn capsule(a: Vec2, b: Vec2, radius: f32, material: LightMaterial) -> Self {
+        Self::new(ShapeOutline::Capsule { a, b, radius }, material)
     }
 
     /// A rectangle of `size` around `centre`, with square corners.
-    pub fn rect(centre: Vec2, size: Vec2, material: Material) -> Self {
+    pub fn rect(centre: Vec2, size: Vec2, material: LightMaterial) -> Self {
         let half = size / 2.0;
         let corners = [
             centre - half,
             centre + Vec2::new(half.x, -half.y),
             centre + half,
         ];
-        Self::new(Outline::Parallelogram(corners), material)
+        Self::new(ShapeOutline::Parallelogram(corners), material)
     }
 
     /// A triangle.
-    pub fn triangle(points: [Vec2; 3], material: Material) -> Self {
-        Self::new(Outline::Triangle(points), material)
+    pub fn triangle(points: [Vec2; 3], material: LightMaterial) -> Self {
+        Self::new(ShapeOutline::Triangle(points), material)
     }
 
     /// What `points` go round, either way, cut into triangles: rooms, hulls
@@ -219,7 +219,7 @@ impl Shape {
     /// Together the triangles cover each cell once. Those of a lamp are a
     /// little less solid along the cuts, which its light hardly shows (by 2%
     /// in it, and up to 9% right beside a corner); [`Shape::rect`] has none.
-    pub fn polygon(points: &[Vec2], material: Material) -> Vec<Self> {
+    pub fn polygon(points: &[Vec2], material: LightMaterial) -> Vec<Self> {
         triangles(points)
             .into_iter()
             .map(|points| Self::triangle(points, material))
@@ -227,7 +227,7 @@ impl Shape {
     }
 
     /// `outline` filled with `material`.
-    pub fn new(outline: Outline, material: Material) -> Self {
+    pub fn new(outline: ShapeOutline, material: LightMaterial) -> Self {
         Self {
             outline,
             material,
@@ -279,16 +279,16 @@ impl Shape {
     pub fn transformed(&self, by: Affine2) -> Self {
         let point = |p: Vec2| by.transform_point2(p);
         let outline = match self.outline {
-            Outline::Capsule { a, b, radius } => {
+            ShapeOutline::Capsule { a, b, radius } => {
                 let scale = by.matrix2.x_axis.length() + by.matrix2.y_axis.length();
-                Outline::Capsule {
+                ShapeOutline::Capsule {
                     a: point(a),
                     b: point(b),
                     radius: radius * scale / 2.0,
                 }
             }
-            Outline::Triangle(points) => Outline::Triangle(points.map(point)),
-            Outline::Parallelogram(points) => Outline::Parallelogram(points.map(point)),
+            ShapeOutline::Triangle(points) => ShapeOutline::Triangle(points.map(point)),
+            ShapeOutline::Parallelogram(points) => ShapeOutline::Parallelogram(points.map(point)),
         };
         let aim = self.aim.map(|aim| Aim {
             angle: by.transform_vector2(Vec2::from_angle(aim.angle)).to_angle(),
@@ -357,11 +357,11 @@ impl Shape {
         wanted: impl Fn(&GridShape) -> bool,
     ) -> Option<GridShape> {
         let cell_size = placement.cell_size;
-        let full = Material {
+        let full = LightMaterial {
             emission: self.material.emission * cell_size,
             absorption: self.material.absorption * cell_size,
         };
-        if let Outline::Capsule { a, b, radius } = self.outline
+        if let ShapeOutline::Capsule { a, b, radius } = self.outline
             && self.fade > 0.0
             && is_lamp(&full)
         {
@@ -377,7 +377,7 @@ impl Shape {
         // `width`: how wide a shape is over how wide it's drawn, on average
         // over every way of looking at it.
         let (bare, scale, width) = match self.outline {
-            Outline::Capsule { a, b, radius } => {
+            ShapeOutline::Capsule { a, b, radius } => {
                 let (a, b) = (placement.to_grid(a), placement.to_grid(b));
                 let length = a.distance(b);
                 let radius = (radius / cell_size).max(self.min_width / 2.0);
@@ -400,7 +400,7 @@ impl Shape {
                 let width = round(radius) / round(drawn);
                 (bare, area / covered, width)
             }
-            Outline::Triangle(points) => {
+            ShapeOutline::Triangle(points) => {
                 let points = points.map(|p| placement.to_grid(p));
                 let bare = GridShape::bare(ShapeKind::Triangle, points, 0.0);
                 if !wanted(&bare) {
@@ -408,7 +408,7 @@ impl Shape {
                 }
                 (bare, 1.0, 1.0)
             }
-            Outline::Parallelogram(points) => {
+            ShapeOutline::Parallelogram(points) => {
                 let sides = Sides::of(points.map(|p| placement.to_grid(p)));
                 let sides = sides.at_least(self.min_width);
                 // Thin ones are drawn a cell wide and thinned, as capsules.
@@ -431,7 +431,7 @@ impl Shape {
             }
         };
         let per_cell = cell_size * scale;
-        let Material {
+        let LightMaterial {
             emission,
             absorption,
         } = if is_lamp(&full) {
@@ -440,7 +440,7 @@ impl Shape {
             let dense = Vec3::ONE - (-full.absorption).exp();
             filling(&full, scale + (width - scale) * dense)
         } else {
-            Material {
+            LightMaterial {
                 emission: full.emission * scale,
                 absorption: full.absorption * scale,
             }
@@ -481,7 +481,7 @@ impl Shape {
         &self,
         mut shape: GridShape,
         radius: f32,
-        full: Material,
+        full: LightMaterial,
         cell_size: f32,
     ) -> GridShape {
         let outer = shape.radius;
@@ -774,14 +774,14 @@ impl Walls {
 
 /// Whether a material both glows and absorbs in every channel, so its cover
 /// is an alpha (see the module docs).
-fn is_lamp(material: &Material) -> bool {
+fn is_lamp(material: &LightMaterial) -> bool {
     material.emission.max_element() > 0.0 && material.absorption.min_element() > 0.0
 }
 
 /// What blocks and shows `cover` (0 to 1, by channel) of what `material`
 /// does: `1 − exp(−σ′) = cover × (1 − exp(−σ))`, and the radiance it shows
 /// when opaque, emission over absorption, unchanged.
-fn filling(material: &Material, cover: Vec3) -> Material {
+fn filling(material: &LightMaterial, cover: Vec3) -> LightMaterial {
     let depth = Vec3::from_array(std::array::from_fn(|i| {
         let full = material.absorption[i];
         if full < THIN {
@@ -791,7 +791,7 @@ fn filling(material: &Material, cover: Vec3) -> Material {
         let clear = (-full).exp().max(1e-30);
         -(1.0 - cover[i] * (1.0 - clear)).max(clear).ln()
     }));
-    Material {
+    LightMaterial {
         emission: material.emission * depth / material.absorption,
         absorption: depth,
     }
@@ -928,8 +928,8 @@ impl GridShape {
     }
 
     /// The material it adds to a cell it covers `cover` of.
-    pub fn filling(&self, cover: f32) -> Material {
-        let full = Material {
+    pub fn filling(&self, cover: f32) -> LightMaterial {
+        let full = LightMaterial {
             emission: self.emission,
             absorption: self.absorption,
         };
@@ -937,7 +937,7 @@ impl GridShape {
         if self.fade == 0.0 && is_lamp(&full) {
             return filling(&full, Vec3::splat(cover));
         }
-        Material {
+        LightMaterial {
             emission: full.emission * cover,
             absorption: full.absorption * cover,
         }
@@ -1041,7 +1041,8 @@ fn touches_triangle(p: Vec2, [a, b, c]: [Vec2; 3]) -> bool {
 
 /// Emission, absorption and openness per cell, of any size, row 0 at the
 /// top. A grid's drawn inputs (the CPU reference for the GPU's), or the
-/// texels of a [`Layer`].
+/// texels of a [`Layer`]. Openness is 1 in open space, which sunlight comes in
+/// through, and 0 indoors.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Painting {
     size: UVec2,
@@ -1053,7 +1054,7 @@ pub struct Painting {
 
 impl Painting {
     /// `size` cells, each filled with `background` and `open`.
-    pub fn new(size: UVec2, background: Material, open: f32) -> Self {
+    pub fn new(size: UVec2, background: LightMaterial, open: f32) -> Self {
         let cells = (size.x * size.y) as usize;
         Self {
             size,
@@ -1074,10 +1075,10 @@ impl Painting {
     }
 
     /// The material and openness at `cell`, or nothing outside.
-    pub fn get(&self, cell: IVec2) -> (Material, f32) {
-        self.index(cell).map_or((Material::EMPTY, 0.0), |i| {
+    pub fn get(&self, cell: IVec2) -> (LightMaterial, f32) {
+        self.index(cell).map_or((LightMaterial::EMPTY, 0.0), |i| {
             (
-                Material {
+                LightMaterial {
                     emission: self.emission[i],
                     absorption: self.absorption[i],
                 },
@@ -1087,7 +1088,7 @@ impl Painting {
     }
 
     /// Sets the material and openness at `cell`. Outside is ignored.
-    pub fn set(&mut self, cell: IVec2, material: Material, open: f32) {
+    pub fn set(&mut self, cell: IVec2, material: LightMaterial, open: f32) {
         if let Some(i) = self.index(cell) {
             self.emission[i] = material.emission;
             self.absorption[i] = material.absorption;
@@ -1095,8 +1096,46 @@ impl Painting {
         }
     }
 
+    /// Fills the cells from `min` (inclusive) to `max` (exclusive), clipped to the
+    /// painting: see [`set`](Self::set).
+    pub fn fill_rect(&mut self, min: IVec2, max: IVec2, material: LightMaterial, open: f32) {
+        let size = self.size.as_ivec2();
+        let min = min.clamp(IVec2::ZERO, size);
+        let max = max.clamp(IVec2::ZERO, size);
+        for y in min.y..max.y {
+            for x in min.x..max.x {
+                self.set(IVec2::new(x, y), material, open);
+            }
+        }
+    }
+
+    /// Fills the cells whose centres are within `radius` of `centre`. Cell
+    /// `(x, y)`'s is at `(x + 0.5, y + 0.5)`.
+    pub fn fill_circle(&mut self, centre: Vec2, radius: f32, material: LightMaterial, open: f32) {
+        self.fill_where(material, open, |p| {
+            p.distance_squared(centre) <= radius * radius
+        });
+    }
+
+    /// Fills the cells whose centres pass `inside`.
+    pub fn fill_where(
+        &mut self,
+        material: LightMaterial,
+        open: f32,
+        inside: impl Fn(Vec2) -> bool,
+    ) {
+        for y in 0..self.size.y as i32 {
+            for x in 0..self.size.x as i32 {
+                let cell = IVec2::new(x, y);
+                if inside(cell.as_vec2() + 0.5) {
+                    self.set(cell, material, open);
+                }
+            }
+        }
+    }
+
     /// Adds `material` and `open` to `cell`.
-    fn add(&mut self, cell: IVec2, material: Material, open: f32) {
+    fn add(&mut self, cell: IVec2, material: LightMaterial, open: f32) {
         if let Some(i) = self.index(cell) {
             self.emission[i] += material.emission;
             self.absorption[i] += material.absorption;
@@ -1178,7 +1217,7 @@ impl Painting {
             for x in 0..self.size.x as i32 {
                 let cell = IVec2::new(x, y);
                 let (mean, open) = footprint.mean(cell, |texel| layer.texels.get(texel));
-                let material = Material {
+                let material = LightMaterial {
                     emission: mean.emission * placement.cell_size,
                     absorption: mean.absorption * placement.cell_size,
                 };
@@ -1292,7 +1331,11 @@ impl Footprint {
     /// The mean of `texel` over `cell`'s square, each texel weighted by how
     /// much of the square it covers; texels outside the layer count as
     /// nothing.
-    pub fn mean(&self, cell: IVec2, texel: impl Fn(IVec2) -> (Material, f32)) -> (Material, f32) {
+    pub fn mean(
+        &self,
+        cell: IVec2,
+        texel: impl Fn(IVec2) -> (LightMaterial, f32),
+    ) -> (LightMaterial, f32) {
         let at = cell.as_vec2();
         let a = self.origin + at.x * self.right + at.y * self.down;
         let corners = [a, a + self.right, a + self.right + self.down, a + self.down];
@@ -1303,7 +1346,7 @@ impl Footprint {
         let area = self.right.perp_dot(self.down);
         let first = lo.floor().as_ivec2();
         let last = (hi.ceil().as_ivec2() - 1).max(first);
-        let mut sum = Material::EMPTY;
+        let mut sum = LightMaterial::EMPTY;
         let mut open = 0.0;
         for ty in first.y..=last.y {
             for tx in first.x..=last.x {
@@ -1360,13 +1403,35 @@ fn shared_area(corners: [Vec2; 4]) -> f32 {
 mod tests {
     use super::*;
 
+    /// Paintings are filled as scenes are, and with openness.
+    #[test]
+    fn paintings_fill_as_scenes_do() {
+        let size = UVec2::new(16, 8);
+        let mut painting = Painting::new(size, LightMaterial::EMPTY, 0.0);
+        let mut scene = Scene::with_size(size);
+        let (wall, haze) = (LightMaterial::wall(), LightMaterial::medium(Vec3::X));
+        let lamp = LightMaterial::lamp(Vec3::ONE);
+        // Partly outside.
+        let (min, max) = (IVec2::new(-3, 5), IVec2::new(4, 20));
+        painting.fill_rect(min, max, wall, 1.0);
+        scene.fill_rect(min, max, wall);
+        painting.fill_circle(Vec2::new(8.0, 4.5), 2.5, lamp, 0.0);
+        scene.fill_circle(Vec2::new(8.0, 4.5), 2.5, lamp);
+        painting.fill_where(haze, 0.0, |p| p.x > 13.0);
+        scene.fill_where(haze, |p| p.x > 13.0);
+        assert_eq!(painting.emission(), scene.emission());
+        assert_eq!(painting.absorption(), scene.absorption());
+        assert_eq!(painting.openness().iter().sum::<f32>(), 4.0 * 3.0);
+        assert_eq!(painting.get(IVec2::new(3, 7)), (wall, 1.0));
+    }
+
     const ORIGIN: Placement = Placement {
         top_left: Vec2::ZERO,
         cell_size: 1.0,
     };
 
     fn painted(size: u32, shape: Shape, placement: &Placement) -> Painting {
-        let mut p = Painting::new(UVec2::splat(size), Material::EMPTY, 0.0);
+        let mut p = Painting::new(UVec2::splat(size), LightMaterial::EMPTY, 0.0);
         p.draw_shape(&shape.in_grid(placement, &mut Lobes::default()));
         p
     }
@@ -1388,7 +1453,7 @@ mod tests {
     /// against the cells and however thin it is.
     #[test]
     fn capsules_add_their_own_area() {
-        let glow = Material::glow(Vec3::ONE);
+        let glow = LightMaterial::glow(Vec3::ONE);
         for (radius, length) in [(0.05, 0.0), (0.3, 0.0), (0.3, 7.0), (2.0, 0.0), (3.5, 9.0)] {
             let area = 2.0 * radius * length + std::f32::consts::PI * radius * radius;
             for offset in [0.0, 0.25, 0.5, 0.71] {
@@ -1408,7 +1473,7 @@ mod tests {
     /// cell jumps by more than the step allows.
     #[test]
     fn a_moving_disc_changes_its_cells_smoothly() {
-        let glow = Material::glow(Vec3::ONE);
+        let glow = LightMaterial::glow(Vec3::ONE);
         let at = |x: f32| painted(16, Shape::disc(Vec2::new(x, -8.0), 0.2, glow), &ORIGIN);
         let mut last = at(8.0);
         for step in 1..=20 {
@@ -1433,7 +1498,7 @@ mod tests {
     #[test]
     fn lamps_look_as_wide_at_any_cell_size() {
         let radius = 2.0;
-        let lamp = Material::lamp(Vec3::splat(3.0));
+        let lamp = LightMaterial::lamp(Vec3::splat(3.0));
         for cell_size in [0.5, 1.0, 2.0, 4.0, 8.0] {
             for offset in [0.0, 0.3, 0.5, 0.8] {
                 let placement = Placement {
@@ -1465,7 +1530,7 @@ mod tests {
     /// the cells. Tiny ones hardly vary with that at all.
     #[test]
     fn steady_lamps_look_as_wide() {
-        let lamp = Material::lamp(Vec3::splat(3.0));
+        let lamp = LightMaterial::lamp(Vec3::splat(3.0));
         // Down each column and along each row: a disc is as wide both ways.
         let widths = |p: &Painting| {
             [false, true].map(|turn| {
@@ -1487,7 +1552,7 @@ mod tests {
                 let at = Vec2::new(24.0 + offset, -24.0 - offset / 3.0);
                 let p = painted(48, Shape::disc(at, radius, lamp).steady(), &ORIGIN);
                 // The tiniest is too small to be quite opaque.
-                let depth = Material::LAMP_ABSORPTION * std::f32::consts::FRAC_PI_2 * radius;
+                let depth = LightMaterial::LAMP_ABSORPTION * std::f32::consts::FRAC_PI_2 * radius;
                 let expected = 2.0 * radius * (1.0 - (-depth).exp());
                 for width in widths(&p) {
                     let off = width / expected - 1.0;
@@ -1518,7 +1583,7 @@ mod tests {
     /// any cell size, and `at_least` widens thin ones.
     #[test]
     fn materials_scale_with_the_cell_size() {
-        let wall = Material::medium(Vec3::splat(0.5));
+        let wall = LightMaterial::medium(Vec3::splat(0.5));
         let line = Shape::line(Vec2::new(0.0, -64.0), Vec2::new(64.0, -64.0), 4.0, wall);
         for cell_size in [1.0, 2.0, 4.0] {
             let placement = Placement {
@@ -1541,7 +1606,7 @@ mod tests {
             Vec2::new(0.0, -8.5),
             Vec2::new(16.0, -8.5),
             0.1,
-            Material::wall(),
+            LightMaterial::wall(),
         );
         let p = painted(16, thin.at_least(1.0), &ORIGIN);
         assert!(p.get(IVec2::new(8, 8)).0.absorption.x > 400.0);
@@ -1551,14 +1616,14 @@ mod tests {
     /// the cut crosses cells.
     #[test]
     fn triangles_sharing_an_edge_cover_cells_once() {
-        let fill = Material::glow(Vec3::ONE);
+        let fill = LightMaterial::glow(Vec3::ONE);
         let (a, b, c, d) = (
             Vec2::new(2.3, -2.6),
             Vec2::new(13.7, -2.6),
             Vec2::new(13.7, -11.2),
             Vec2::new(2.3, -11.2),
         );
-        let mut p = Painting::new(UVec2::splat(16), Material::EMPTY, 0.0);
+        let mut p = Painting::new(UVec2::splat(16), LightMaterial::EMPTY, 0.0);
         p.draw_shape(&Shape::triangle([a, b, c], fill).in_grid(&ORIGIN, &mut Lobes::default()));
         p.draw_shape(&Shape::triangle([a, c, d], fill).in_grid(&ORIGIN, &mut Lobes::default()));
         for y in 4..10 {
@@ -1576,9 +1641,9 @@ mod tests {
     /// too, so tiles side by side cover each cell once.
     #[test]
     fn rectangles_cover_what_they_do() {
-        let glow = Material::glow(Vec3::ONE);
+        let glow = LightMaterial::glow(Vec3::ONE);
         let paint = |shapes: &[Shape]| {
-            let mut p = Painting::new(UVec2::splat(16), Material::EMPTY, 0.0);
+            let mut p = Painting::new(UVec2::splat(16), LightMaterial::EMPTY, 0.0);
             let shapes: Vec<_> = shapes
                 .iter()
                 .map(|s| s.in_grid(&ORIGIN, &mut Lobes::default()))
@@ -1622,7 +1687,7 @@ mod tests {
     /// to its area, and one that's been squashed askew does too.
     #[test]
     fn rectangles_add_their_own_area() {
-        let glow = Material::glow(Vec3::ONE);
+        let glow = LightMaterial::glow(Vec3::ONE);
         for size in [
             Vec2::new(6.0, 4.0),
             Vec2::new(8.0, 0.3),
@@ -1649,7 +1714,7 @@ mod tests {
         for height in [0.1, 0.0] {
             for k in 0..16 {
                 let turn = k as f32 * 0.2;
-                let wall = Shape::rect(Vec2::ZERO, Vec2::new(30.0, height), Material::wall())
+                let wall = Shape::rect(Vec2::ZERO, Vec2::new(30.0, height), LightMaterial::wall())
                     .at_least(1.0)
                     .transformed(Affine2::from_angle_translation(turn, Vec2::new(8.0, -8.0)));
                 let p = painted(16, wall, &ORIGIN);
@@ -1772,8 +1837,8 @@ mod tests {
     #[test]
     fn a_square_cut_corner_to_corner_is_even() {
         let corners = [(2.0, -2.0), (10.0, -2.0), (10.0, -10.0), (2.0, -10.0)].map(Vec2::from);
-        let glow = Material::glow(Vec3::ONE);
-        let mut p = Painting::new(UVec2::splat(12), Material::EMPTY, 0.0);
+        let glow = LightMaterial::glow(Vec3::ONE);
+        let mut p = Painting::new(UVec2::splat(12), LightMaterial::EMPTY, 0.0);
         for shape in Shape::polygon(&corners, glow) {
             p.draw_shape(&shape.in_grid(&ORIGIN, &mut Lobes::default()));
         }
@@ -1784,7 +1849,7 @@ mod tests {
     /// A lamp that's a rectangle is as solid right across.
     #[test]
     fn square_lamps_are_even() {
-        let lamp = Material::lamp(Vec3::ONE);
+        let lamp = LightMaterial::lamp(Vec3::ONE);
         let shape = Shape::rect(Vec2::new(6.0, -6.0), Vec2::splat(8.0), lamp);
         let p = painted(12, shape, &ORIGIN);
         for cell in p.absorption() {
@@ -1796,7 +1861,7 @@ mod tests {
     /// the same, lamps' beams and all.
     #[test]
     fn only_what_reaches_the_grid_is_on_it() {
-        let lamp = Material::lamp(Vec3::ONE);
+        let lamp = LightMaterial::lamp(Vec3::ONE);
         let size = UVec2::splat(16);
         let beam = Aim {
             half_angle: 1.0,
@@ -1805,7 +1870,7 @@ mod tests {
         let shapes = [
             Shape::disc(Vec2::ZERO, 0.4, lamp).aimed(Aim::default()),
             Shape::disc(Vec2::ZERO, 1.0, lamp).steady().aimed(beam),
-            Shape::rect(Vec2::ZERO, Vec2::new(4.0, 0.2), Material::wall()),
+            Shape::rect(Vec2::ZERO, Vec2::new(4.0, 0.2), LightMaterial::wall()),
             Shape::rect(Vec2::ZERO, Vec2::new(3.0, 2.0), lamp),
             Shape::triangle([Vec2::ZERO, Vec2::X, Vec2::Y], lamp),
         ];
@@ -1836,14 +1901,14 @@ mod tests {
     /// Space as the background, a hull fill closing it.
     #[test]
     fn fills_close_open_space() {
-        let mut p = Painting::new(UVec2::splat(16), Material::EMPTY, 1.0);
+        let mut p = Painting::new(UVec2::splat(16), LightMaterial::EMPTY, 1.0);
         let hull = [
             Vec2::new(4.0, -4.0),
             Vec2::new(12.0, -4.0),
             Vec2::new(4.0, -12.0),
         ];
         p.draw_shape(
-            &Shape::triangle(hull, Material::EMPTY)
+            &Shape::triangle(hull, LightMaterial::EMPTY)
                 .with_open(-1.0)
                 .in_grid(&ORIGIN, &mut Lobes::default()),
         );
@@ -1856,8 +1921,8 @@ mod tests {
     /// larger and smaller than its texels.
     #[test]
     fn layers_average_over_each_cell() {
-        let mut texels = Painting::new(UVec2::new(4, 2), Material::EMPTY, 0.0);
-        texels.set(IVec2::new(1, 0), Material::glow(Vec3::splat(8.0)), 1.0);
+        let mut texels = Painting::new(UVec2::new(4, 2), LightMaterial::EMPTY, 0.0);
+        texels.set(IVec2::new(1, 0), LightMaterial::glow(Vec3::splat(8.0)), 1.0);
         // Texels 2 world units across, the layer's top left at (0, 4).
         let layer = Layer {
             texels,
@@ -1869,7 +1934,7 @@ mod tests {
             top_left: Vec2::new(0.0, 4.0),
             cell_size: 4.0,
         };
-        let mut p = Painting::new(UVec2::new(4, 4), Material::EMPTY, 0.0);
+        let mut p = Painting::new(UVec2::new(4, 4), LightMaterial::EMPTY, 0.0);
         p.draw_layer(&layer, &big);
         let (m, open) = p.get(IVec2::ZERO);
         assert!(
@@ -1885,7 +1950,7 @@ mod tests {
             top_left: Vec2::new(1.5, 4.0),
             cell_size: 1.0,
         };
-        let mut p = Painting::new(UVec2::new(8, 8), Material::EMPTY, 0.0);
+        let mut p = Painting::new(UVec2::new(8, 8), LightMaterial::EMPTY, 0.0);
         p.draw_layer(&layer, &small);
         let values: Vec<f32> = (0..4)
             .map(|x| p.get(IVec2::new(x, 0)).0.emission.x)
@@ -1898,15 +1963,19 @@ mod tests {
     /// it has nothing.
     #[test]
     fn layers_keep_what_they_hold_at_any_angle() {
-        let mut texels = Painting::new(UVec2::splat(8), Material::EMPTY, 0.0);
+        let mut texels = Painting::new(UVec2::splat(8), LightMaterial::EMPTY, 0.0);
         for (x, y, glow) in [(1, 1, 3.0), (2, 1, 5.0), (6, 3, 2.0)] {
-            texels.set(IVec2::new(x, y), Material::glow(Vec3::splat(glow)), 1.0);
+            texels.set(
+                IVec2::new(x, y),
+                LightMaterial::glow(Vec3::splat(glow)),
+                1.0,
+            );
         }
         // How much there is, and its middle.
         let drawn = |over: Affine2, cell_size: f32| {
             let cells = (24.0 / cell_size) as u32;
             let place = Placement::centred(Vec2::new(0.3, -0.2), UVec2::splat(cells), cell_size);
-            let mut p = Painting::new(UVec2::splat(cells), Material::EMPTY, 0.0);
+            let mut p = Painting::new(UVec2::splat(cells), LightMaterial::EMPTY, 0.0);
             let texels = texels.clone();
             p.draw_layer(&Layer { texels, over }, &place);
             let (mut amount, mut middle) = (0.0, Vec2::ZERO);
@@ -1961,9 +2030,9 @@ mod tests {
     /// across it meets as much of it as when it's upright.
     #[test]
     fn turned_walls_stay_solid() {
-        let mut texels = Painting::new(UVec2::splat(32), Material::EMPTY, 0.0);
+        let mut texels = Painting::new(UVec2::splat(32), LightMaterial::EMPTY, 0.0);
         for x in 0..32 {
-            texels.set(IVec2::new(x, 16), Material::wall(), 0.0);
+            texels.set(IVec2::new(x, 16), LightMaterial::wall(), 0.0);
         }
         let place = Placement::centred(Vec2::ZERO, UVec2::splat(48), 1.0);
         for degrees in 0..90 {
@@ -1972,7 +2041,7 @@ mod tests {
                 over: Affine2::from_angle((degrees as f32).to_radians())
                     * Affine2::from_scale(Vec2::splat(32.0)),
             };
-            let mut p = Painting::new(UVec2::splat(48), Material::EMPTY, 0.0);
+            let mut p = Painting::new(UVec2::splat(48), LightMaterial::EMPTY, 0.0);
             p.draw_layer(&layer, &place);
             let across = layer.over.matrix2.y_axis.normalize();
             for along in [-10.0, -3.3, 0.0, 7.7] {
@@ -1985,7 +2054,7 @@ mod tests {
                         p.get(cell).0.absorption.x * 8.0 / steps as f32
                     })
                     .sum();
-                let wall = Material::wall().absorption.x;
+                let wall = LightMaterial::wall().absorption.x;
                 assert!(met > 0.6 * wall, "{degrees}° at {along}: {met} of {wall}");
             }
         }

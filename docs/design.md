@@ -19,7 +19,7 @@ Time and memory grow as N² log N for an N × N grid.
 
 ```
 crates/hrc_lighting/         the engine: no Bevy
-  src/scene.rs               Scene, Material; the units and conventions
+  src/scene.rs               Scene, LightMaterial; the units and conventions
   src/shapes.rs              shapes and layers in world units, drawn into a grid
   src/edge.rs, sun.rs        light from outside the grid
   src/aim.rs                 lamps in the cascade that shine one way
@@ -51,9 +51,9 @@ Tests that need a GPU skip themselves without one.
 
 ## Departures from the paper
 
-- **The near field.** As written, a cell misses the half cell between its centre and its first probe, so smoke comes out too bright and a glowing cell doesn't see its own light. The engine adds it back (`Settings::near_field`, on by default).
+- **The near field.** As written, a cell misses the half cell between its centre and its first probe, so smoke comes out too bright and a glowing cell doesn't see its own light. The engine adds it back (`GridSettings::near_field`, on by default).
 - **Light from outside.** Lookups past the grid's edge read a ring of light by direction (`EdgeRing`) rather than zero.
-- **A light range.** With `Settings::range` the cascade stops at the level that reaches it. At the stop, each cone takes what its two edge rays see. A hard stop there, or fading the last levels, made whole quadrants of a moving lamp's light blink.
+- **A light range.** With `GridSettings::range` the cascade stops at the level that reaches it. At the stop, each cone takes what its two edge rays see. A hard stop there, or fading the last levels, made whole quadrants of a moving lamp's light blink.
 - **Only every other row** is stored from level 4 up, where neighbouring rows are nearly alike: up to a quarter less memory.
 - **Only what's seen.** When a view covers part of a grid, each level works out only the rays and cones that view needs. What's shown is the same to the bit.
 - **Small storage.** Rays take 8 bytes: the brightest channel of their light as a half float, and a byte for each channel's share of that and for how much of it they block, on a curve that's finest near clear and opaque. Cones' light takes 8, as half floats. Next to full floats, the light in a typical cell is 0.1% off and in the worst 1%.
@@ -64,7 +64,7 @@ Tests that need a GPU skip themselves without one.
 
 ### Light direction
 
-With `Settings::direction` at `LightDirection::Mean` the four quadrants are kept apart: the light from each 90° wedge in its own colour, and where in the wedge it comes from on average (its *tilt*). A lone lamp's direction is good to about 3°. Bounce light and surface shading both read it.
+With `GridSettings::direction` at `LightDirection::Mean` the four quadrants are kept apart: the light from each 90° wedge in its own colour, and where in the wedge it comes from on average (its *tilt*). A lone lamp's direction is good to about 3°. Bounce light and surface shading both read it.
 
 `LightDirection::MeanAndSpread` also keeps how far round that direction each quadrant's light spreads: the average of the sine squared, merged through the cascade like the tilt. From it, a lamp of radius 6 cells looks 7 wide at any distance and one of 16 looks 17; the cascade blurs small ones, so one of 2 looks 4. A cone still takes 8 bytes: the direction and the spread have 8 bits each, where the direction alone has 16. That puts the direction about 0.1° off in most cells and 3 to 4° in the worst of a thousand. It's a build of the shaders of its own, so without it nothing is worked out or stored for it.
 
@@ -82,7 +82,7 @@ Each line stands for a strip of light a cell wide, which walls cut narrower from
 
 Lamps in the cascade can be aimed, for any number of screens, spotlights and torches at next to no cost each. (A few with a pass of their own were tried too, and taken out: see [beams](beams.md).)
 
-Off by default (`Settings::aimed`). A shape with an `Aim` shines one way, and says how wide it spreads and over how much of that it fades. Each grid makes a table of those from the shapes on it, up to 256 different ones (`Lobes`), and past that a shape gets the one most like its own. A narrow one is a torch, and a wide one that fades all the way is a screen, brightest from straight ahead and dark from the side.
+Off by default (`GridSettings::aimed`). A shape with an `Aim` shines one way, and says how wide it spreads and over how much of that it fades. Each grid makes a table of those from the shapes on it, up to 256 different ones (`Lobes`), and past that a shape gets the one most like its own. A narrow one is a torch, and a wide one that fades all the way is a screen, brightest from straight ahead and dark from the side.
 
 Cells emit the same all round, and rays are bent paths joined from short ones in a few directions. So testing a lamp's direction as a ray picks its light up goes wrong: rays going the wrong way are turned later, and in the worst cells outside the edge as much as three quarters of the lamp's light gets in. Instead the light keeps a tag, its lobe and one of 4096 ways it shines, while rays are joined. It's weighed by them only where a cone gathers it. By then a ray's direction is known to about a cell at whatever distance the light has come from, and those cells get 1 to 3½%.
 
@@ -105,7 +105,7 @@ A prototype, off by default (`Shading::shadows`). Tables, crates and people don'
 
 - **Length** is a set multiple of how far what casts the shadow stands above what it falls on, however far the lamp is. So bigger things have bigger shadows, lower things catch part of one, and nothing falls on anything as high. Walls never take one: they stop the rays, and light in the grid is as it was.
 - **Many lamps:** each quadrant's light casts a shadow of its own and loses only its own light, so the cost doesn't grow with the lamps. Lamps on opposite sides make two faint shadows, and coloured lamps tinted ones. Lamps in the same quadrant make one, between them.
-- **Softness:** 16 rays a quadrant (4 a pixel at half resolution, averaged over 2×2) fan out over the light's width, so shadows are sharp where a thing stands and soft at the tip. With `Settings::spread` that's how wide the light looks from there: a strip light's shadows are soft, a small lamp's sharp, and those of light off walls next to nothing. Without, it's `shadow_softness` for every lamp.
+- **Softness:** 16 rays a quadrant (4 a pixel at half resolution, averaged over 2×2) fan out over the light's width, so shadows are sharp where a thing stands and soft at the tip. With `GridSettings::spread` that's how wide the light looks from there: a strip light's shadows are soft, a small lamp's sharp, and those of light off walls next to nothing. Without, it's `shadow_softness` for every lamp.
 - **The sun** is taken out of the quadrants' light again and casts its own shadows, at full resolution, with their own length. They're crisp, and only looked for where the sun gets to.
 - **Most of the floor has nothing near that could shade it,** and most of the cost was finding that out for each pixel. So two small passes first find how high things stand in each tile of 16 pixels or more, then the most that could reach each tile from the tiles round it. Pixels no higher than that skip the search, for ambient occlusion too, and the rest stop their rays once above everything near. The picture is the same. At 1920 × 1080 on an RTX 4060 laptop with its clock held at 1620 MHz, all the plugin does after the cascade takes 1.7 ms in the sandbox's shadows scene, where it took 3.1 before this and what's below.
 - **The order matters.** A GPU sets aside registers for the most a pixel ever holds, so the sun's shadows, the longest search, come first, before anything else is held. Its three rays step together, so their heights are read together: with that, the main pass takes 14% less.

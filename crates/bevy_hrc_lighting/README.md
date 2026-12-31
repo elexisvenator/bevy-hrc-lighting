@@ -6,7 +6,7 @@
 
 ```rust,no_run
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::prelude::*;
 
 fn main() {
     App::new()
@@ -21,9 +21,9 @@ fn setup(mut commands: Commands) {
     // Something to light: any sprite will do.
     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
     // A wall and a lamp.
-    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, LightMaterial::wall())));
     commands.spawn((
-        LightShape(Shape::disc(Vec2::ZERO, 24.0, Material::lamp(Vec3::new(20.0, 15.0, 10.0)))),
+        LightShape(Shape::disc(Vec2::ZERO, 24.0, LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0)))),
         Transform::from_xyz(200.0, 0.0, 0.0),
     ));
 }

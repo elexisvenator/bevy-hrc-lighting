@@ -11,7 +11,7 @@ use std::thread;
 use glam::{IVec2, UVec2, Vec2, Vec3};
 
 use crate::march::{distance_to_exit, march};
-use crate::{EdgeRing, Fluence, Material, Medium, Scene};
+use crate::{EdgeRing, Fluence, LightMaterial, Medium, Scene};
 
 /// Rays per cell that give a smooth answer on grids up to 128².
 pub const DEFAULT_RAYS: u32 = 4096;
@@ -40,7 +40,7 @@ impl Medium for Seen<'_> {
         self.scene.size()
     }
 
-    fn get(&self, cell: IVec2) -> Material {
+    fn get(&self, cell: IVec2) -> LightMaterial {
         let mut material = self.scene.get(cell);
         let tag = self.scene.tag(cell);
         if tag.is_aimed() {
@@ -136,7 +136,7 @@ mod tests {
         scene.fill_rect(
             IVec2::splat(14),
             IVec2::splat(18),
-            Material::lamp(Vec3::ONE),
+            LightMaterial::lamp(Vec3::ONE),
         );
         let f = fluence(&scene, &EdgeRing::dark(), RAYS);
         for y in 0..32 {
@@ -158,12 +158,12 @@ mod tests {
     #[test]
     fn closed_box_keeps_light_in_and_out() {
         let mut scene = Scene::new(32);
-        scene.fill_rect(IVec2::splat(8), IVec2::splat(24), Material::wall());
-        scene.fill_rect(IVec2::splat(9), IVec2::splat(23), Material::EMPTY);
+        scene.fill_rect(IVec2::splat(8), IVec2::splat(24), LightMaterial::wall());
+        scene.fill_rect(IVec2::splat(9), IVec2::splat(23), LightMaterial::EMPTY);
         scene.fill_rect(
             IVec2::splat(15),
             IVec2::splat(17),
-            Material::lamp(Vec3::ONE),
+            LightMaterial::lamp(Vec3::ONE),
         );
         let inside = |p: UVec2| (9..23).contains(&p.x) && (9..23).contains(&p.y);
         let walls = |p: UVec2| !inside(p) && (8..24).contains(&p.x) && (8..24).contains(&p.y);
@@ -198,7 +198,7 @@ mod tests {
     fn thick_medium_shows_its_source_function() {
         let mut scene = Scene::new(32);
         let colour = Vec3::new(3.0, 2.0, 1.0);
-        scene.fill_rect(IVec2::ZERO, IVec2::splat(32), Material::lamp(colour));
+        scene.fill_rect(IVec2::ZERO, IVec2::splat(32), LightMaterial::lamp(colour));
         let v = fluence_at(&scene, &EdgeRing::dark(), Vec2::splat(16.5), RAYS);
         assert!(relative_error(v, TAU * colour) < 1e-4, "{v}");
     }
@@ -211,18 +211,18 @@ mod tests {
         scene.fill_rect(
             IVec2::new(4, 4),
             IVec2::new(8, 30),
-            Material::lamp(Vec3::splat(5.0)),
+            LightMaterial::lamp(Vec3::splat(5.0)),
         );
         scene.fill_rect(
             IVec2::new(20, 4),
             IVec2::new(24, 8),
-            Material::lamp(Vec3::splat(2.0)),
+            LightMaterial::lamp(Vec3::splat(2.0)),
         );
-        scene.fill_rect(IVec2::new(12, 0), IVec2::new(13, 20), Material::wall());
+        scene.fill_rect(IVec2::new(12, 0), IVec2::new(13, 20), LightMaterial::wall());
         scene.fill_circle(
             Vec2::new(20.0, 20.0),
             6.0,
-            Material::medium(Vec3::splat(0.7)),
+            LightMaterial::medium(Vec3::splat(0.7)),
         );
         let f = fluence(&scene, &EdgeRing::dark(), RAYS);
         let limit = TAU * 5.0 * (1.0 + 1e-5);
@@ -240,7 +240,7 @@ mod tests {
         scene.fill_rect(
             IVec2::splat(31),
             IVec2::splat(33),
-            Material::glow(Vec3::ONE),
+            LightMaterial::glow(Vec3::ONE),
         );
         let centre = Vec2::splat(32.0);
         for cell in [
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn ring_light_comes_from_its_direction() {
         let mut scene = Scene::new(64);
-        scene.fill_rect(IVec2::new(40, 0), IVec2::new(42, 32), Material::wall());
+        scene.fill_rect(IVec2::new(40, 0), IVec2::new(42, 32), LightMaterial::wall());
         let ring = EdgeRing::from_fn(256, |a| {
             if a.cos() > 0.99 {
                 Vec3::splat(10.0)

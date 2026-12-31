@@ -7,8 +7,8 @@
 //! to the lighting.
 
 use bevy::prelude::*;
+use bevy_hrc_lighting::Quadrant;
 use bevy_hrc_lighting::{LightView, Upscale};
-use hrc_lighting::reference::hrc::Quadrant;
 
 use crate::kinds::{self, Kind};
 use crate::options::{CELL_SIZES, Options};
@@ -53,7 +53,7 @@ pub struct Settings {
     /// Keep how far light spreads (`LightDirection::MeanAndSpread`).
     pub spread: bool,
     /// Torches, headlights and screens shine one way
-    /// (`hrc::Settings::aimed`), all round otherwise.
+    /// (`hrc::GridSettings::aimed`), all round otherwise.
     pub aimed: bool,
     /// Lamps that move have edges that fade (`Shape::steady`), so their light
     /// doesn't shimmer.

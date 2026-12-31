@@ -305,7 +305,7 @@ fn halve(medium: &impl Medium, below: &RayLevel, p: IVec2, k: u32) -> Interval {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Material, Scene};
+    use crate::{LightMaterial, Scene};
     use std::f32::consts::FRAC_PI_2;
 
     #[test]
@@ -340,21 +340,21 @@ mod tests {
 
     fn busy_scene() -> Scene {
         let mut scene = Scene::new(32);
-        scene.fill_rect(IVec2::new(10, 3), IVec2::new(12, 20), Material::wall());
+        scene.fill_rect(IVec2::new(10, 3), IVec2::new(12, 20), LightMaterial::wall());
         scene.fill_circle(
             Vec2::new(20.0, 12.0),
             4.0,
-            Material::lamp(Vec3::new(2.0, 1.0, 0.5)),
+            LightMaterial::lamp(Vec3::new(2.0, 1.0, 0.5)),
         );
         scene.fill_circle(
             Vec2::new(8.0, 24.0),
             6.0,
-            Material::medium(Vec3::splat(0.8)),
+            LightMaterial::medium(Vec3::splat(0.8)),
         );
         scene.fill_rect(
             IVec2::new(2, 8),
             IVec2::new(30, 9),
-            Material::glow(Vec3::splat(0.2)),
+            LightMaterial::glow(Vec3::splat(0.2)),
         );
         scene
     }
@@ -397,7 +397,7 @@ mod tests {
         scene.fill_rect(
             IVec2::ZERO,
             IVec2::splat(32),
-            Material {
+            LightMaterial {
                 emission: Vec3::splat(0.05),
                 absorption: Vec3::splat(0.02),
             },
@@ -430,7 +430,7 @@ mod tests {
     fn halved_rows_blend_the_rows_between() {
         let mut scene = busy_scene();
         // Through some of the level's probes: its columns are 8 apart.
-        scene.fill_rect(IVec2::new(4, 26), IVec2::new(28, 27), Material::wall());
+        scene.fill_rect(IVec2::new(4, 26), IVec2::new(28, 27), LightMaterial::wall());
         let every = levels_stepping(&scene, |_| 1);
         let halved = ray_levels(&scene);
         let n = HALVED_LEVEL as usize;
@@ -443,7 +443,7 @@ mod tests {
                     continue;
                 }
                 let at = |y: i32| every[n].get(probe + IVec2::Y * y, k).radiance;
-                let wall = |cell| scene.get(cell) == Material::wall();
+                let wall = |cell| scene.get(cell) == LightMaterial::wall();
                 let want = if wall(probe) || wall(end) {
                     alone += 1;
                     at(0)
@@ -469,7 +469,7 @@ mod tests {
     #[test]
     fn odd_rows_share_the_clear_rows_beside_them() {
         let mut scene = Scene::new(16);
-        scene.fill_rect(IVec2::new(0, 4), IVec2::new(16, 5), Material::wall());
+        scene.fill_rect(IVec2::new(0, 4), IVec2::new(16, 5), LightMaterial::wall());
         let shares = |y| row_shares(&scene, IVec2::new(8, y));
         assert!(shares(5)[1] > 0.999, "{:?}", shares(5));
         assert!(shares(3)[0] > 0.999, "{:?}", shares(3));
@@ -482,7 +482,11 @@ mod tests {
     #[test]
     fn margins_cover_every_ray_that_reaches_the_grid() {
         let mut scene = Scene::new(16);
-        scene.fill_rect(IVec2::ZERO, IVec2::splat(16), Material::glow(Vec3::ONE));
+        scene.fill_rect(
+            IVec2::ZERO,
+            IVec2::splat(16),
+            LightMaterial::glow(Vec3::ONE),
+        );
         let levels = ray_levels(&scene);
         for level in &levels {
             let n = level.n();

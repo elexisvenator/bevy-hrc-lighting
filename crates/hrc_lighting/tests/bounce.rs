@@ -10,9 +10,9 @@
 use glam::{IVec2, UVec2, Vec2, Vec3};
 use hrc_lighting::gpu::textures::output_texture;
 use hrc_lighting::gpu::{Background, Bounce, Headless, HrcEngine, Outputs, Painter, Storage};
-use hrc_lighting::reference::hrc::{LightDirection, Settings};
+use hrc_lighting::reference::hrc::{GridSettings, LightDirection};
 use hrc_lighting::shapes::{Placement, Shape};
-use hrc_lighting::{Aim, EdgeRing, Lobes, Material};
+use hrc_lighting::{Aim, EdgeRing, LightMaterial, Lobes};
 
 const SIZE: u32 = 128;
 
@@ -73,7 +73,7 @@ fn run_viewing(
     previous: Option<IVec2>,
     set_view: impl Fn(&mut HrcEngine),
 ) -> Lit {
-    let settings = Settings::default();
+    let settings = GridSettings::default();
     run_with_settings(gpu, shapes, bounce, frames, previous, settings, set_view)
 }
 
@@ -84,11 +84,11 @@ fn run_with_settings(
     bounce: Option<Bounce>,
     frames: usize,
     previous: Option<IVec2>,
-    settings: Settings,
+    settings: GridSettings,
     set_view: impl Fn(&mut HrcEngine),
 ) -> Lit {
     let size = UVec2::splat(SIZE);
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::Mean,
         ..settings
     };
@@ -139,7 +139,7 @@ fn run_with_settings(
 /// A closed room 80 cells across with walls 4 thick, grey but for the right
 /// wall, which is `right`, and a white lamp in the middle.
 fn room(right: Vec3) -> Vec<Shape> {
-    let wall = Material::wall();
+    let wall = LightMaterial::wall();
     let grey = Vec3::splat(0.5);
     let (lo, hi) = (-40.0, 40.0);
     let side = |a: Vec2, b: Vec2, albedo: Vec3| Shape::line(a, b, 4.0, wall).with_albedo(albedo);
@@ -148,7 +148,7 @@ fn room(right: Vec3) -> Vec<Shape> {
         side(Vec2::new(lo, lo), Vec2::new(hi, lo), grey),
         side(Vec2::new(lo, lo), Vec2::new(lo, hi), grey),
         side(Vec2::new(hi, lo), Vec2::new(hi, hi), right),
-        Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(4.0))),
+        Shape::disc(Vec2::ZERO, 2.0, LightMaterial::lamp(Vec3::splat(4.0))),
     ]
 }
 
@@ -217,12 +217,16 @@ fn bounce_settles() {
 #[test]
 fn thin_walls_dont_leak() {
     let Some(gpu) = gpu() else { return };
-    let wall = Material::wall();
+    let wall = LightMaterial::wall();
     let shapes = vec![
         Shape::line(Vec2::new(0.0, -50.0), Vec2::new(0.0, 50.0), 1.0, wall)
             .at_least(1.0)
             .with_albedo(Vec3::ONE),
-        Shape::disc(Vec2::new(-10.0, 0.0), 2.0, Material::lamp(Vec3::splat(4.0))),
+        Shape::disc(
+            Vec2::new(-10.0, 0.0),
+            2.0,
+            LightMaterial::lamp(Vec3::splat(4.0)),
+        ),
     ];
     let plain = run(&gpu, &shapes, None, 1);
     let lit = run(&gpu, &shapes, Some(Bounce::default()), 20);
@@ -241,10 +245,10 @@ fn thin_walls_dont_leak() {
 #[test]
 fn fog_glows_where_lit() {
     let Some(gpu) = gpu() else { return };
-    let haze = Material::medium(Vec3::splat(0.9));
+    let haze = LightMaterial::medium(Vec3::splat(0.9));
     let sigma = -(0.9f32.ln());
     let shapes = vec![
-        Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(4.0))),
+        Shape::disc(Vec2::ZERO, 2.0, LightMaterial::lamp(Vec3::splat(4.0))),
         Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(sigma),
     ];
     let lit = run(&gpu, &shapes, Some(Bounce::default()), 1);
@@ -268,8 +272,8 @@ fn fog_glows_where_lit() {
 #[test]
 fn coloured_fog_tints_what_it_scatters() {
     let Some(gpu) = gpu() else { return };
-    let haze = Material::medium(Vec3::splat(0.9));
-    let lamp = Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(4.0)));
+    let haze = LightMaterial::medium(Vec3::splat(0.9));
+    let lamp = Shape::disc(Vec2::ZERO, 2.0, LightMaterial::lamp(Vec3::splat(4.0)));
     let fog = Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln()));
     let blue = fog.with_albedo(Vec3::new(0.1, 0.2, 0.4));
     let run = |fog, bounce, frames| run(&gpu, &[lamp, fog], bounce, frames);
@@ -304,11 +308,11 @@ fn aimed_light_bounces_all_round() {
     let mut shapes = room(Vec3::new(0.9, 0.1, 0.1));
     let lamp = shapes.pop().expect("the room's lamp");
     shapes.push(lamp.aimed(Aim::default()));
-    let haze = Material::medium(Vec3::splat(0.9));
+    let haze = LightMaterial::medium(Vec3::splat(0.9));
     shapes.push(Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln())));
-    let settings = Settings {
+    let settings = GridSettings {
         aimed: true,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     let run = |bounce, frames| {
         let previous = Some(IVec2::ZERO);
@@ -349,9 +353,9 @@ fn aimed_light_bounces_all_round() {
 fn direction_says_where_light_comes_from() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(SIZE);
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::Mean,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     let engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
     engine.set_edge(&gpu.queue, &EdgeRing::dark());
@@ -361,7 +365,7 @@ fn direction_says_where_light_comes_from() {
     // A lamp right of the middle in the world (+x), and one above it (world
     // +y, grid −y).
     for (lamp, want) in [(Vec2::new(20.0, 0.0), 0), (Vec2::new(0.0, 20.0), 3)] {
-        let shapes = [Shape::disc(lamp, 2.0, Material::lamp(Vec3::ONE))
+        let shapes = [Shape::disc(lamp, 2.0, LightMaterial::lamp(Vec3::ONE))
             .in_grid(&placement(), &mut Lobes::default())];
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         painter.paint(
@@ -390,13 +394,13 @@ fn direction_says_where_light_comes_from() {
 fn walls_reflect_only_what_hits_them() {
     let Some(gpu) = gpu() else { return };
     let lamp = |at: Vec2, colour: Vec3| {
-        Shape::disc(at, 2.0, Material::lamp(4.0 * colour)).with_albedo(Vec3::ZERO)
+        Shape::disc(at, 2.0, LightMaterial::lamp(4.0 * colour)).with_albedo(Vec3::ZERO)
     };
     let wall = Shape::line(
         Vec2::new(32.0, -4.0),
         Vec2::new(32.0, 4.0),
         4.0,
-        Material::wall(),
+        LightMaterial::wall(),
     )
     .with_albedo(Vec3::ONE);
     let blue = lamp(Vec2::new(0.0, 0.0), Vec3::Z);
@@ -424,7 +428,7 @@ fn settled_bounce_light_holds_still() {
     shapes.push(Shape::disc(
         Vec2::new(20.0, 25.0),
         2.0,
-        Material::lamp(Vec3::new(0.02, 0.05, 0.3)),
+        LightMaterial::lamp(Vec3::new(0.02, 0.05, 0.3)),
     ));
     let frames: Vec<Lit> = (60..64)
         .map(|n| run(&gpu, &shapes, Some(Bounce::default()), n))
@@ -459,9 +463,9 @@ fn turns_settle_to_the_whole_light() {
     let view = Some((IVec2::splat(32), IVec2::splat(64)));
     let still = Some(IVec2::ZERO);
     let whole = run(&gpu, &shapes, bounce, 60);
-    let unblurred = Settings {
+    let unblurred = GridSettings {
         blur: false,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     let raw = run_with_settings(&gpu, &shapes, bounce, 60, still, unblurred, |_| {});
     let turns = run_viewing(&gpu, &shapes, bounce, 160, still, |engine| {

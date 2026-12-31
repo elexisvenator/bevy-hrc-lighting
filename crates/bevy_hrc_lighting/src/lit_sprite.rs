@@ -104,14 +104,16 @@ impl LitSprite {
     }
 }
 
-/// One of a [`LitSprite`]'s maps, on a child of it.
+/// One of a [`LitSprite`]'s maps, on a child of it. The child has a `Sprite` or a
+/// mesh, so a query for a game's own sprites can leave these out:
+/// `Without<LitSpriteMap>`.
 #[derive(Component, Debug, Reflect)]
 #[reflect(Component, Debug)]
 pub struct LitSpriteMap(pub SurfaceMap);
 
 /// A normal or material map, turned as it's drawn: see `lit_sprite.wesl`.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-pub struct TurnedMap {
+struct TurnedMap {
     /// The part to draw, in texels: its least corner, then its size, or 0
     /// for all of it.
     #[uniform(0)]

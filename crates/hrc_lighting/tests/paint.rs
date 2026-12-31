@@ -12,9 +12,9 @@ use glam::{Affine2, IVec2, UVec2, Vec2, Vec3};
 use hrc_lighting::gpu::paint::FORMAT;
 use hrc_lighting::gpu::textures::{fluence_from_rgba, output_texture};
 use hrc_lighting::gpu::{Background, GpuLayer, Headless, HrcEngine, Painter, Storage};
-use hrc_lighting::reference::hrc::{self, Settings};
+use hrc_lighting::reference::hrc::{self, GridSettings};
 use hrc_lighting::shapes::{Layer, Painting, Placement, Shape, over_rect};
-use hrc_lighting::{Aim, EdgeRing, Lobe, Lobes, Material, Tag};
+use hrc_lighting::{Aim, EdgeRing, LightMaterial, Lobe, Lobes, Tag};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 fn gpu() -> Option<Headless> {
@@ -38,10 +38,10 @@ fn building() -> (Vec<Shape>, Layer) {
         Vec2::new(12.6, -6.9),
         Vec2::new(-11.3, -6.9),
     );
-    let wall = Material::wall();
+    let wall = LightMaterial::wall();
     let mut shapes = vec![
-        Shape::triangle([a, b, c], Material::EMPTY).with_open(-1.0),
-        Shape::triangle([a, c, d], Material::EMPTY).with_open(-1.0),
+        Shape::triangle([a, b, c], LightMaterial::EMPTY).with_open(-1.0),
+        Shape::triangle([a, c, d], LightMaterial::EMPTY).with_open(-1.0),
     ];
     for (from, to) in [
         (a, b),
@@ -56,13 +56,13 @@ fn building() -> (Vec<Shape>, Layer) {
         Vec2::new(12.6, 2.0),
         Vec2::new(12.6, -2.5),
         0.4,
-        Material::medium(Vec3::new(0.9, 0.95, 0.8)),
+        LightMaterial::medium(Vec3::new(0.9, 0.95, 0.8)),
     ));
     shapes.push(
         Shape::disc(
             Vec2::new(-6.2, 3.3),
             1.3,
-            Material::lamp(Vec3::new(4.0, 3.0, 2.0)),
+            LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0)),
         )
         .aimed(Aim {
             half_angle: 0.5,
@@ -78,7 +78,7 @@ fn building() -> (Vec<Shape>, Layer) {
                 Vec2::new(-5.0, 1.0),
                 Vec2::new(-6.0, 2.6),
             ],
-            Material::lamp(Vec3::new(1.0, 1.0, 5.0)),
+            LightMaterial::lamp(Vec3::new(1.0, 1.0, 5.0)),
         )
         .aimed(Aim {
             half_angle: 1.5,
@@ -89,15 +89,15 @@ fn building() -> (Vec<Shape>, Layer) {
     shapes.push(Shape::disc(
         Vec2::new(6.07, -3.81),
         0.12,
-        Material::glow(Vec3::new(40.0, 60.0, 90.0)),
+        LightMaterial::glow(Vec3::new(40.0, 60.0, 90.0)),
     ));
     shapes.push(Shape::line(
         Vec2::new(-9.5, -5.5),
         Vec2::new(-2.2, -4.1),
         0.08,
-        Material::glow(Vec3::new(0.0, 20.0, 5.0)),
+        LightMaterial::glow(Vec3::new(0.0, 20.0, 5.0)),
     ));
-    let glass = Material::medium(Vec3::new(0.5, 0.7, 0.9));
+    let glass = LightMaterial::medium(Vec3::new(0.5, 0.7, 0.9));
     let turned = |shape: Shape, x, y, angle| {
         shape.transformed(Affine2::from_angle_translation(angle, Vec2::new(x, y)))
     };
@@ -106,7 +106,7 @@ fn building() -> (Vec<Shape>, Layer) {
             Shape::rect(
                 Vec2::ZERO,
                 Vec2::new(1.7, 1.1),
-                Material::lamp(Vec3::new(3.0, 5.0, 2.0)),
+                LightMaterial::lamp(Vec3::new(3.0, 5.0, 2.0)),
             )
             .aimed(Aim {
                 half_angle: 0.3,
@@ -127,7 +127,7 @@ fn building() -> (Vec<Shape>, Layer) {
             Shape::rect(
                 Vec2::ZERO,
                 Vec2::new(0.3, 0.2),
-                Material::lamp(Vec3::splat(6.0)),
+                LightMaterial::lamp(Vec3::splat(6.0)),
             ),
             -4.0,
             -3.1,
@@ -158,7 +158,7 @@ fn building() -> (Vec<Shape>, Layer) {
         Shape::disc(
             Vec2::new(3.3, 4.4),
             0.4,
-            Material::lamp(Vec3::new(9.0, 8.0, 7.0)),
+            LightMaterial::lamp(Vec3::new(9.0, 8.0, 7.0)),
         )
         .aimed(Aim {
             half_angle: 0.8,
@@ -172,7 +172,7 @@ fn building() -> (Vec<Shape>, Layer) {
             Vec2::new(-3.1, -1.2),
             Vec2::new(-1.4, 0.3),
             1.2,
-            Material::lamp(Vec3::new(1.0, 2.0, 3.0)),
+            LightMaterial::lamp(Vec3::new(1.0, 2.0, 3.0)),
         )
         .steady(),
     );
@@ -181,7 +181,7 @@ fn building() -> (Vec<Shape>, Layer) {
         Shape::disc(
             Vec2::new(1.1, 1.7),
             0.4,
-            Material::lamp(Vec3::new(5.0, 6.0, 9.0)),
+            LightMaterial::lamp(Vec3::new(5.0, 6.0, 9.0)),
         )
         .aimed(Aim {
             half_angle: 2.5,
@@ -190,13 +190,13 @@ fn building() -> (Vec<Shape>, Layer) {
         })
         .steady(),
     );
-    let mut smoke = Painting::new(UVec2::new(8, 6), Material::EMPTY, 0.0);
+    let mut smoke = Painting::new(UVec2::new(8, 6), LightMaterial::EMPTY, 0.0);
     for y in 0..6 {
         for x in 0..8 {
             let thick = 0.05 * (x + y) as f32;
             smoke.set(
                 IVec2::new(x, y),
-                Material {
+                LightMaterial {
                     emission: Vec3::new(0.02, 0.0, 0.0) * x as f32,
                     absorption: Vec3::splat(thick),
                 },
@@ -301,7 +301,7 @@ fn paint_both(
         .map(|s| s.in_grid(placement, &mut lobes))
         .collect();
 
-    let mut cpu = Painting::new(size, Material::EMPTY, 1.0);
+    let mut cpu = Painting::new(size, LightMaterial::EMPTY, 1.0);
     cpu.draw_layer(&layer, placement);
     cpu.draw_shapes(&in_grid);
 
@@ -406,9 +406,9 @@ fn painted_building_lights_like_the_cpu() {
         let engine = HrcEngine::new(
             &gpu.device,
             size,
-            Settings {
+            GridSettings {
                 aimed: true,
-                ..Settings::default()
+                ..GridSettings::default()
             },
             Storage::F32,
         );
@@ -462,7 +462,7 @@ fn walls_colour_the_cells_they_share_with_floor() {
         texture.create_view(&Default::default())
     };
     let none = [0.0; 4];
-    let wall = Material::wall().absorption.extend(0.0).to_array();
+    let wall = LightMaterial::wall().absorption.extend(0.0).to_array();
     let (dark, pale) = ([0.05, 0.05, 0.05, 1.0], [0.8, 0.8, 0.8, 1.0]);
     let emission = texture("layer emission", [none; 4]);
     let absorption = texture("layer absorption", [wall, none, none, none]);

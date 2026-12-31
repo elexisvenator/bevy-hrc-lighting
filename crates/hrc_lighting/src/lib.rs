@@ -36,5 +36,5 @@ pub use gpu::Bounce;
 pub use interval::Interval;
 pub use march::march;
 pub use rgb::Rgb;
-pub use scene::{Material, Medium, Scene};
+pub use scene::{LightMaterial, Medium, Scene};
 pub use sun::Sun;

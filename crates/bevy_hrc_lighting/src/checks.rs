@@ -9,7 +9,7 @@ use bevy::prelude::*;
 #[cfg(feature = "sprites")]
 use super::LitSprite;
 use super::{
-    LightDirection, LightFollow, LightGrid, LightLayer, LightMask, LightShape, LightShapes,
+    LightCanvas, LightDirection, LightFollow, LightGrid, LightMask, LightShape, LightShapes,
     LightSurfaces, LightView, RadianceCascades2d, SurfaceMap,
 };
 
@@ -80,7 +80,7 @@ impl Problem {
                 "this aimed shape shines all round: no grid's lighting has aimed on"
             }
             Self::OnNoGridsLayers => {
-                "this shape or LightLayer is in no grid: its RenderLayers have none in common with any LightGrid's. LightFollow's grids have their camera's, and without RenderLayers both are on layer 0"
+                "this shape or LightCanvas is in no grid: its RenderLayers have none in common with any LightGrid's. LightFollow's grids have their camera's, and without RenderLayers both are on layer 0"
             }
             #[cfg(feature = "sprites")]
             Self::SpriteNeedsLayers => {
@@ -109,7 +109,7 @@ type OnCameras = Or<(
     With<LightSurfaces>,
 )>;
 
-type IsDrawn = Or<(With<LightShape>, With<LightShapes>, With<LightLayer>)>;
+type IsDrawn = Or<(With<LightShape>, With<LightShapes>, With<LightCanvas>)>;
 
 #[allow(clippy::too_many_arguments)]
 fn find_problems(
@@ -129,7 +129,7 @@ fn find_problems(
     grids: Query<(Entity, &LightGrid)>,
     shapes: Query<(Entity, &LightShape)>,
     several: Query<(Entity, &LightShapes)>,
-    layers: Query<(), With<LightLayer>>,
+    canvases: Query<(), With<LightCanvas>>,
     drawn: Query<(Entity, Option<&RenderLayers>), IsDrawn>,
     draws: Query<Option<&RenderLayers>, With<LightGrid>>,
     #[cfg(feature = "sprites")] sprites: Query<(Entity, &LitSprite, Has<Sprite>)>,
@@ -166,10 +166,10 @@ fn find_problems(
         }
     }
     for (entity, grid) in &grids {
-        // Layers' openness is in images that may only be on the GPU.
+        // Canvases' openness is in images that may only be on the GPU.
         if grid.lighting.sun.is_some_and(|sun| sun.light != Vec3::ZERO)
             && grid.lighting.background.open <= 0.0
-            && layers.is_empty()
+            && canvases.is_empty()
             && !shapes().any(|(_, shape)| shape.open > 0.0)
         {
             found.push((entity, Problem::SunNeedsSpace));
@@ -285,7 +285,7 @@ mod tests {
     use bevy::camera::visibility::RenderLayers;
 
     use super::*;
-    use crate::{Aim, Background, LightSun, Material, Shading, Shape};
+    use crate::{Aim, Background, LightMaterial, LightSun, Shading, Shape};
 
     /// What's warned about once `set_up` has run for a while.
     fn warned(set_up: impl FnOnce(&mut World)) -> Vec<Problem> {
@@ -330,7 +330,7 @@ mod tests {
     }
 
     fn aimed() -> LightShape {
-        let lamp = Shape::disc(Vec2::ZERO, 1.0, Material::lamp(Vec3::ONE));
+        let lamp = Shape::disc(Vec2::ZERO, 1.0, LightMaterial::lamp(Vec3::ONE));
         LightShape(lamp.aimed(Aim::default()))
     }
 
@@ -465,13 +465,13 @@ mod tests {
         assert_eq!(found, [Problem::SunNeedsSpace]);
         let found = warned(|world| {
             world.spawn(sunny());
-            let window = Shape::disc(Vec2::ZERO, 9.0, Material::EMPTY).with_open(1.0);
+            let window = Shape::disc(Vec2::ZERO, 9.0, LightMaterial::EMPTY).with_open(1.0);
             world.spawn(LightShape(window));
         });
         assert_eq!(found, []);
         let found = warned(|world| {
             world.spawn(sunny());
-            let window = Shape::rect(Vec2::ZERO, Vec2::ONE, Material::EMPTY).with_open(1.0);
+            let window = Shape::rect(Vec2::ZERO, Vec2::ONE, LightMaterial::EMPTY).with_open(1.0);
             world.spawn(LightShapes(vec![window]));
         });
         assert_eq!(found, []);

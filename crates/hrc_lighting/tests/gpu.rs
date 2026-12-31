@@ -15,9 +15,9 @@ use hrc_lighting::gpu::textures::{SceneTextures, fluence_from_rgba, output_textu
 use hrc_lighting::gpu::{Headless, HrcEngine, Storage};
 use hrc_lighting::reference::hrc::cones::Cones;
 use hrc_lighting::reference::hrc::rays::{ray_angle, ray_levels};
-use hrc_lighting::reference::hrc::{self, LightDirection, Quadrant, QuadrantView, Settings};
+use hrc_lighting::reference::hrc::{self, GridSettings, LightDirection, Quadrant, QuadrantView};
 use hrc_lighting::reference::sun;
-use hrc_lighting::{EdgeRing, Fluence, Lobe, Lobes, Material, Scene, Sun, Tag};
+use hrc_lighting::{EdgeRing, Fluence, LightMaterial, Lobe, Lobes, Scene, Sun, Tag};
 
 const SIZE: u32 = 64;
 
@@ -41,18 +41,18 @@ fn examples() -> Vec<(String, Scene, EdgeRing)> {
     edges.fill_rect(
         IVec2::new(0, 3),
         IVec2::new(2, 12),
-        Material::lamp(Vec3::new(3.0, 1.0, 0.2)),
+        LightMaterial::lamp(Vec3::new(3.0, 1.0, 0.2)),
     );
-    edges.fill_rect(IVec2::new(9, 0), IVec2::new(10, 7), Material::wall());
+    edges.fill_rect(IVec2::new(9, 0), IVec2::new(10, 7), LightMaterial::wall());
     edges.fill_rect(
         IVec2::new(5, 9),
         IVec2::new(16, 16),
-        Material::medium(Vec3::new(0.9, 0.6, 0.3)),
+        LightMaterial::medium(Vec3::new(0.9, 0.6, 0.3)),
     );
     edges.fill_circle(
         Vec2::new(12.0, 12.0),
         1.5,
-        Material::glow(Vec3::new(0.0, 2.0, 1.0)),
+        LightMaterial::glow(Vec3::new(0.0, 2.0, 1.0)),
     );
     let ring = EdgeRing::from_fn(64, |a| {
         Vec3::new(a.cos().max(0.0), 0.3, (-a.sin()).max(0.0))
@@ -67,13 +67,13 @@ fn examples() -> Vec<(String, Scene, EdgeRing)> {
 /// one side like a planet: what a light range's open space is for.
 fn building() -> (String, Scene, EdgeRing) {
     let mut scene = Scene::new(SIZE);
-    scene.fill_rect(IVec2::splat(16), IVec2::splat(48), Material::wall());
-    scene.fill_rect(IVec2::splat(18), IVec2::splat(46), Material::EMPTY);
-    scene.fill_rect(IVec2::new(16, 28), IVec2::new(18, 36), Material::EMPTY);
+    scene.fill_rect(IVec2::splat(16), IVec2::splat(48), LightMaterial::wall());
+    scene.fill_rect(IVec2::splat(18), IVec2::splat(46), LightMaterial::EMPTY);
+    scene.fill_rect(IVec2::new(16, 28), IVec2::new(18, 36), LightMaterial::EMPTY);
     scene.fill_circle(
         Vec2::new(38.0, 40.0),
         2.5,
-        Material::lamp(Vec3::new(4.0, 3.0, 2.0)),
+        LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0)),
     );
     for y in 0..SIZE as i32 {
         for x in 0..SIZE as i32 {
@@ -104,17 +104,17 @@ fn oblongs() -> Vec<(String, Scene, EdgeRing)> {
         let mut scene = Scene::with_size(size);
         let s = size.as_ivec2();
         let (lo, hi, mid) = (s / 4, s * 3 / 4, s / 2);
-        scene.fill_rect(lo, hi, Material::wall());
-        scene.fill_rect(lo + 2, hi - 2, Material::EMPTY);
+        scene.fill_rect(lo, hi, LightMaterial::wall());
+        scene.fill_rect(lo + 2, hi - 2, LightMaterial::EMPTY);
         scene.fill_rect(
             IVec2::new(lo.x, mid.y - 2),
             IVec2::new(lo.x + 2, mid.y + 2),
-            Material::EMPTY,
+            LightMaterial::EMPTY,
         );
         scene.fill_rect(
             IVec2::new(mid.x - 3, hi.y - 2),
             IVec2::new(mid.x + 3, hi.y),
-            Material::medium(Vec3::new(0.6, 0.8, 0.9)),
+            LightMaterial::medium(Vec3::new(0.6, 0.8, 0.9)),
         );
         let inside = |c: IVec2| c.cmpge(lo).all() && c.cmplt(hi).all();
         for y in 0..s.y {
@@ -125,9 +125,13 @@ fn oblongs() -> Vec<(String, Scene, EdgeRing)> {
         scene.fill_circle(
             size.as_vec2() * Vec2::new(0.6, 0.55),
             1.5,
-            Material::lamp(Vec3::new(4.0, 3.0, 2.0)),
+            LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0)),
         );
-        scene.fill_circle(Vec2::splat(3.0), 3.0, Material::medium(Vec3::splat(0.8)));
+        scene.fill_circle(
+            Vec2::splat(3.0),
+            3.0,
+            LightMaterial::medium(Vec3::splat(0.8)),
+        );
         let ring = EdgeRing::from_fn(64, |a| {
             Vec3::new(0.4, 0.5, 0.8) * (-a.cos()).max(0.0)
                 + Vec3::new(0.1, 0.0, 0.2) * a.sin().max(0.0)
@@ -185,8 +189,12 @@ fn for_each_quadrant(
     mut check: impl FnMut(&str, Quadrant, &Scene, &EdgeRing, &HrcEngine),
 ) {
     for (name, scene, ring) in examples() {
-        let engine =
-            HrcEngine::keeping_cones(&gpu.device, scene.size(), Settings::default(), Storage::F32);
+        let engine = HrcEngine::keeping_cones(
+            &gpu.device,
+            scene.size(),
+            GridSettings::default(),
+            Storage::F32,
+        );
         engine.set_edge(&gpu.queue, &ring);
         let textures =
             SceneTextures::new(&gpu.device, &gpu.queue, &scene, Storage::F32.scene_format());
@@ -303,7 +311,7 @@ fn each_quadrants_light_matches_cpu() {
     let Some(gpu) = gpu() else { return };
     let mut worst = Worst::new();
     for_each_quadrant(&gpu, |name, quadrant, scene, ring, engine| {
-        let cpu = hrc::quadrant_fluence(scene, ring, quadrant, Settings::default());
+        let cpu = hrc::quadrant_fluence(scene, ring, quadrant, GridSettings::default());
         let values = engine.fluence_values(&gpu.read_buffer(engine.fluence_buffer()));
         let g = fluence_from_rgba(scene.size(), &values);
         compare(
@@ -320,25 +328,25 @@ fn each_quadrants_light_matches_cpu() {
 fn whole_engine_matches_cpu() {
     let Some(gpu) = gpu() else { return };
     let settings = [
-        Settings::default(),
-        Settings {
+        GridSettings::default(),
+        GridSettings {
             blur: false,
             near_field: true,
-            ..Settings::default()
+            ..GridSettings::default()
         },
-        Settings {
+        GridSettings {
             blur: true,
             near_field: false,
-            ..Settings::default()
+            ..GridSettings::default()
         },
-        Settings {
+        GridSettings {
             range: Some(12),
-            ..Settings::default()
+            ..GridSettings::default()
         },
-        Settings {
+        GridSettings {
             blur: false,
             range: Some(5),
-            ..Settings::default()
+            ..GridSettings::default()
         },
     ];
     let mut worst = Worst::new();
@@ -373,16 +381,16 @@ fn a_view_is_lit_the_same() {
         (Some(12), LightDirection::None),
         (Some(40), LightDirection::MeanAndSpread),
     ];
-    let settings = settings.map(|(range, direction)| Settings {
+    let settings = settings.map(|(range, direction)| GridSettings {
         range,
         direction,
-        ..Settings::default()
+        ..GridSettings::default()
     });
     let mut views = 0;
     for (name, scene, ring) in examples() {
         let size = scene.size();
         let mut blinding = Scene::with_size(size);
-        let glare = Material::lamp(Vec3::splat(900.0));
+        let glare = LightMaterial::lamp(Vec3::splat(900.0));
         blinding.fill_rect(IVec2::ZERO, size.as_ivec2(), glare);
         let [textures, glare] = [&scene, &blinding]
             .map(|s| SceneTextures::new(&gpu.device, &gpu.queue, s, Storage::F32.scene_format()));
@@ -449,22 +457,22 @@ fn a_view_is_lit_the_same() {
 fn kept_views_are_lit_the_same() {
     let Some(gpu) = gpu() else { return };
     for size in [UVec2::new(192, 128), UVec2::new(1088, 768)] {
-        let settings = Settings {
+        let settings = GridSettings {
             range: Some(40),
-            ..Settings::default()
+            ..GridSettings::default()
         };
         let mut scene = Scene::with_size(size);
         for i in 0..size.element_product() / 1500 {
             let at = UVec2::new(i * 97 % size.x, i * 61 % size.y);
             let what = match i % 4 {
-                0 => Material::lamp(Vec3::new(4.0, (i % 5) as f32, 2.0)),
-                1 => Material::medium(Vec3::new(0.1, 0.3, 0.02)),
-                _ => Material::wall(),
+                0 => LightMaterial::lamp(Vec3::new(4.0, (i % 5) as f32, 2.0)),
+                1 => LightMaterial::medium(Vec3::new(0.1, 0.3, 0.02)),
+                _ => LightMaterial::wall(),
             };
             scene.fill_circle(at.as_vec2(), 2.5, what);
         }
         let mut blinding = Scene::with_size(size);
-        let glare = Material::lamp(Vec3::splat(900.0));
+        let glare = LightMaterial::lamp(Vec3::splat(900.0));
         blinding.fill_rect(IVec2::ZERO, size.as_ivec2(), glare);
         let [scene, blinding] = [&scene, &blinding]
             .map(|s| SceneTextures::new(&gpu.device, &gpu.queue, s, Storage::F32.scene_format()));
@@ -526,7 +534,7 @@ fn directional_light_splits_into_quadrants() {
             SceneTextures::new(&gpu.device, &gpu.queue, &scene, Storage::F32.scene_format());
         let output = output_texture(&gpu.device, scene.size(), Storage::F32);
         let view = output.create_view(&Default::default());
-        let run = |settings: Settings, only: Option<Quadrant>| {
+        let run = |settings: GridSettings, only: Option<Quadrant>| {
             let engine = HrcEngine::new(&gpu.device, scene.size(), settings, Storage::F32);
             engine.set_edge(&gpu.queue, &ring);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -540,11 +548,11 @@ fn directional_light_splits_into_quadrants() {
                 .then(|| gpu.read_directions(engine.direction_texture()));
             (light, parts)
         };
-        let directional = Settings {
+        let directional = GridSettings {
             direction: LightDirection::Mean,
-            ..Settings::default()
+            ..GridSettings::default()
         };
-        let (plain, _) = run(Settings::default(), None);
+        let (plain, _) = run(GridSettings::default(), None);
         let (light, parts) = run(directional, None);
         let parts = parts.unwrap();
         compare(
@@ -587,9 +595,9 @@ fn sunlight_comes_from_the_sun() {
     let textures = SceneTextures::new(&gpu.device, &gpu.queue, &scene, Storage::F32.scene_format());
     let output = output_texture(&gpu.device, scene.size(), Storage::F32);
     let view = output.create_view(&Default::default());
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::Mean,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     for (angle, want) in [
         (0.0, [1.0, 0.0, 0.0, 0.0]),
@@ -652,9 +660,9 @@ fn light_directions(gpu: &Headless, engine: &HrcEngine) -> Vec<Vec2> {
 fn tilts_point_at_a_lamp() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(256);
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::Mean,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     for storage in [Storage::F32, gpu.storage] {
         let engine = HrcEngine::new(&gpu.device, size, settings, storage);
@@ -665,7 +673,7 @@ fn tilts_point_at_a_lamp() {
         for step in 0..12 {
             let lamp = Vec2::new(100.0 + step as f32, 120.0 + (step / 3) as f32);
             let mut scene = Scene::with_size(size);
-            scene.fill_circle(lamp, 2.0, Material::lamp(Vec3::new(4.0, 3.0, 2.0)));
+            scene.fill_circle(lamp, 2.0, LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0)));
             let textures =
                 SceneTextures::new(&gpu.device, &gpu.queue, &scene, storage.scene_format());
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -703,9 +711,9 @@ fn tilts_of_the_sky_and_sun() {
     let textures = SceneTextures::new(&gpu.device, &gpu.queue, &scene, Storage::F32.scene_format());
     let output = output_texture(&gpu.device, scene.size(), Storage::F32);
     let view = output.create_view(&Default::default());
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::Mean,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     let run = |ring: EdgeRing, sun: Option<Sun>| {
         let mut engine = HrcEngine::new(&gpu.device, scene.size(), settings, Storage::F32);
@@ -735,9 +743,9 @@ fn tilts_of_the_sky_and_sun() {
 /// One lamp's light on a grid that keeps how far light spreads: its engine,
 /// after a frame.
 fn spread_from(gpu: &Headless, storage: Storage, scene: &Scene) -> HrcEngine {
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::MeanAndSpread,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     let engine = HrcEngine::new(&gpu.device, scene.size(), settings, storage);
     engine.set_edge(&gpu.queue, &EdgeRing::dark());
@@ -783,7 +791,7 @@ fn light_spreads_as_wide_as_its_lamp() {
         for &radius in radii {
             let lamp = Vec2::new(100.0, 120.0);
             let mut scene = Scene::with_size(UVec2::splat(256));
-            scene.fill_circle(lamp, radius, Material::lamp(Vec3::new(4.0, 3.0, 2.0)));
+            scene.fill_circle(lamp, radius, LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0)));
             let engine = spread_from(&gpu, storage, &scene);
             let found = spreads(&gpu, &engine);
             let mut rows = std::collections::BTreeMap::<i32, Vec<f32>>::new();
@@ -841,13 +849,13 @@ fn spread_leaves_the_light_alone() {
             (gpu.storage, true),
         ];
         let lights = lights.map(|(storage, spread)| {
-            let settings = Settings {
+            let settings = GridSettings {
                 direction: if spread {
                     LightDirection::MeanAndSpread
                 } else {
                     LightDirection::Mean
                 },
-                ..Settings::default()
+                ..GridSettings::default()
             };
             let engine = HrcEngine::new(&gpu.device, scene.size(), settings, storage);
             engine.set_edge(&gpu.queue, &ring);
@@ -916,7 +924,7 @@ fn sun_pass_matches_cpu() {
         let size = scene.size();
         let textures =
             SceneTextures::new(&gpu.device, &gpu.queue, &scene, Storage::F32.scene_format());
-        let mut engine = HrcEngine::new(&gpu.device, size, Settings::default(), Storage::F32);
+        let mut engine = HrcEngine::new(&gpu.device, size, GridSettings::default(), Storage::F32);
         for s in suns() {
             engine.set_sun(&gpu.queue, Some(s));
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -950,9 +958,9 @@ fn whole_engine_with_the_sun_matches_cpu() {
             SceneTextures::new(&gpu.device, &gpu.queue, &scene, Storage::F32.scene_format());
         let output = output_texture(&gpu.device, size, Storage::F32);
         let view = output.create_view(&Default::default());
-        let settings = Settings {
+        let settings = GridSettings {
             range: Some(12),
-            ..Settings::default()
+            ..GridSettings::default()
         };
         let mut engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
         engine.set_edge(&gpu.queue, &ring);
@@ -994,7 +1002,7 @@ fn edge_ring_can_change() {
     let engine = HrcEngine::new(
         &gpu.device,
         UVec2::splat(16),
-        Settings::default(),
+        GridSettings::default(),
         Storage::F32,
     );
     let run = |ring: &EdgeRing| {
@@ -1033,7 +1041,7 @@ fn f16_storage_stays_close_to_cpu() {
             SceneTextures::new(&gpu.device, &gpu.queue, &scene, Storage::F16.scene_format());
         let output = output_texture(&gpu.device, size, Storage::F16);
         let view = output.create_view(&Default::default());
-        let engine = HrcEngine::new(&gpu.device, size, Settings::default(), Storage::F16);
+        let engine = HrcEngine::new(&gpu.device, size, GridSettings::default(), Storage::F16);
         engine.set_edge(&gpu.queue, &ring);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         engine.encode(&mut encoder, &textures.inputs(), &view);
@@ -1086,7 +1094,7 @@ fn aimed_scenes() -> Vec<(String, Scene, EdgeRing)> {
             let at = size * Vec2::new(x, y);
             let light = Vec3::new(1.0, 0.7, 0.4) * (1.0 + 0.37 * j as f32);
             let tag = Tag::new(lobe, angle);
-            scene.fill_circle(at, radius, Material::lamp(light));
+            scene.fill_circle(at, radius, LightMaterial::lamp(light));
             for y in 0..scene.size().y as i32 {
                 for x in 0..scene.size().x as i32 {
                     let cell = IVec2::new(x, y);
@@ -1115,7 +1123,7 @@ fn lit_with(gpu: &Headless, engine: &HrcEngine, scene: &Scene, ring: &EdgeRing) 
     fluence_from_rgba(scene.size(), &gpu.read_texture(&output))
 }
 
-const AIMED: Settings = Settings {
+const AIMED: GridSettings = GridSettings {
     blur: true,
     near_field: true,
     range: None,
@@ -1127,7 +1135,7 @@ const AIMED: Settings = Settings {
 fn aimed_scenes_with(
     gpu: &Headless,
     size: UVec2,
-    settings: Settings,
+    settings: GridSettings,
     storage: Storage,
 ) -> (HrcEngine, Vec<(String, Scene, EdgeRing)>) {
     let mut scenes = aimed_scenes();
@@ -1137,7 +1145,7 @@ fn aimed_scenes_with(
 }
 
 /// Light that shines one way does as on the CPU.
-fn aimed_light_matches_cpu(size: UVec2, settings: Settings) {
+fn aimed_light_matches_cpu(size: UVec2, settings: GridSettings) {
     let Some(gpu) = gpu() else { return };
     let mut worst = Worst::new();
     let (engine, scenes) = aimed_scenes_with(&gpu, size, settings, Storage::F32);
@@ -1161,24 +1169,24 @@ fn aimed_light_matches_cpu_square() {
 #[test]
 fn aimed_light_matches_cpu_with_a_range() {
     let range = Some(12);
-    aimed_light_matches_cpu(UVec2::new(64, 192), Settings { range, ..AIMED });
+    aimed_light_matches_cpu(UVec2::new(64, 192), GridSettings { range, ..AIMED });
 }
 
 /// The other variant of the passes.
 #[test]
 fn aimed_light_matches_cpu_with_spread() {
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::MeanAndSpread,
         ..AIMED
     };
     aimed_light_matches_cpu(UVec2::new(128, 32), settings);
 }
 
-/// Without [`Settings::aimed`], lamps that shine one way shine all round.
+/// Without [`GridSettings::aimed`], lamps that shine one way shine all round.
 #[test]
 fn aimed_light_can_be_off() {
     let Some(gpu) = gpu() else { return };
-    let settings = Settings {
+    let settings = GridSettings {
         aimed: false,
         ..AIMED
     };
@@ -1201,7 +1209,7 @@ fn aimed_light_can_be_off() {
 }
 
 /// Half floats, 4096 ways to shine and one tag to a ray lose next to nothing.
-fn aimed_light_fits_in_half_floats(size: UVec2, settings: Settings) {
+fn aimed_light_fits_in_half_floats(size: UVec2, settings: GridSettings) {
     let Some(gpu) = gpu() else { return };
     if gpu.storage != Storage::F16 {
         println!("{} can't pack half floats; skipping", gpu.name);
@@ -1224,7 +1232,7 @@ fn aimed_light_fits_in_half_floats_square() {
 
 #[test]
 fn aimed_light_fits_in_half_floats_with_spread() {
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::MeanAndSpread,
         ..AIMED
     };
@@ -1251,15 +1259,19 @@ fn compare(worst: &mut Worst, cpu: &Fluence, gpu: &Fluence, what: &str) {
 fn engines_sharing_buffers_light_alike() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(64);
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::Mean,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     let mut scenes = [Scene::with_size(size), Scene::with_size(size)];
-    let lamp = Material::lamp(Vec3::new(4.0, 3.0, 2.0));
+    let lamp = LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0));
     scenes[0].fill_circle(Vec2::new(20.0, 30.0), 3.0, lamp);
     scenes[1].fill_circle(Vec2::new(44.0, 12.0), 2.0, lamp);
-    scenes[1].fill_rect(IVec2::new(10, 30), IVec2::new(50, 33), Material::wall());
+    scenes[1].fill_rect(
+        IVec2::new(10, 30),
+        IVec2::new(50, 33),
+        LightMaterial::wall(),
+    );
     let rings = [EdgeRing::uniform(Vec3::splat(0.2)), EdgeRing::dark()];
     let textures = scenes
         .each_ref()
@@ -1307,15 +1319,15 @@ fn engines_sharing_buffers_light_alike() {
 fn turns_start_again_after_other_light() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(64);
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::Mean,
-        ..Settings::default()
+        ..GridSettings::default()
     };
     let mut scene = Scene::with_size(size);
-    let lamp = Material::lamp(Vec3::new(4.0, 3.0, 2.0));
+    let lamp = LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0));
     scene.fill_circle(Vec2::new(20.0, 30.0), 3.0, lamp);
     let mut blinding = Scene::with_size(size);
-    let glare = Material::lamp(Vec3::splat(900.0));
+    let glare = LightMaterial::lamp(Vec3::splat(900.0));
     blinding.fill_rect(IVec2::ZERO, size.as_ivec2(), glare);
     let [scene, blinding] = [&scene, &blinding]
         .map(|s| SceneTextures::new(&gpu.device, &gpu.queue, s, Storage::F32.scene_format()));
@@ -1332,7 +1344,7 @@ fn turns_start_again_after_other_light() {
     let view = Some((IVec2::splat(16), IVec2::splat(32)));
     let whole = light(&engine, &scene);
     // Out of view, lit in turns, it isn't blurred.
-    let unblurred = Settings {
+    let unblurred = GridSettings {
         blur: false,
         ..settings
     };
@@ -1373,10 +1385,10 @@ fn held_light_stays_put_when_the_grid_moves() {
     let Some(gpu) = gpu() else { return };
     // Oblong, so the quadrants keep their light in different orders.
     let size = UVec2::new(192, 128);
-    let settings = Settings {
+    let settings = GridSettings {
         direction: LightDirection::Mean,
         range: Some(8),
-        ..Settings::default()
+        ..GridSettings::default()
     };
     // Further than any light gets.
     let reach = settings.reach().unwrap() as i32 + 1;
@@ -1386,14 +1398,14 @@ fn held_light_stays_put_when_the_grid_moves() {
             for x in -4..12 {
                 let p = IVec2::new(37 * x + 11 * (y % 3), 41 * y + 7 * (x % 4)) - at;
                 let light = Vec3::new(1.0 + (x & 3) as f32, 2.0, 1.0 + 9.0 * (y & 1) as f32);
-                scene.fill_circle(p.as_vec2(), 2.5, Material::lamp(light));
-                scene.fill_rect(p + 9, p + IVec2::new(24, 12), Material::wall());
+                scene.fill_circle(p.as_vec2(), 2.5, LightMaterial::lamp(light));
+                scene.fill_rect(p + 9, p + IVec2::new(24, 12), LightMaterial::wall());
             }
         }
         SceneTextures::new(&gpu.device, &gpu.queue, &scene, Storage::F32.scene_format())
     };
     let engine = |blur| {
-        let settings = Settings { blur, ..settings };
+        let settings = GridSettings { blur, ..settings };
         let engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
         engine.set_edge(&gpu.queue, &EdgeRing::dark());
         engine
@@ -1481,13 +1493,17 @@ fn held_light_stays_put_when_the_grid_moves() {
 fn output_says_what_blocks() {
     let Some(gpu) = gpu() else { return };
     let mut scene = Scene::new(64);
-    let lamp = |radiance: f32| Material::lamp(Vec3::splat(radiance));
+    let lamp = |radiance: f32| LightMaterial::lamp(Vec3::splat(radiance));
     scene.fill_circle(Vec2::new(20.0, 20.0), 4.0, lamp(5.0));
-    scene.fill_rect(IVec2::new(40, 10), IVec2::new(44, 50), Material::wall());
+    scene.fill_rect(
+        IVec2::new(40, 10),
+        IVec2::new(44, 50),
+        LightMaterial::wall(),
+    );
     scene.fill_circle(Vec2::new(20.0, 50.0), 3.0, lamp(0.0));
     scene.set(IVec2::new(27, 20), lamp(0.05));
     for storage in [Storage::F32, gpu.storage] {
-        let engine = HrcEngine::new(&gpu.device, scene.size(), Settings::default(), storage);
+        let engine = HrcEngine::new(&gpu.device, scene.size(), GridSettings::default(), storage);
         let textures = SceneTextures::new(&gpu.device, &gpu.queue, &scene, storage.scene_format());
         let output = output_texture(&gpu.device, scene.size(), storage);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -1517,7 +1533,7 @@ fn steady_torches_stay_on_their_side_of_walls() {
         top_left: Vec2::ZERO,
         cell_size: 1.0,
     };
-    let engine = HrcEngine::new(&gpu.device, size, Settings::default(), gpu.storage);
+    let engine = HrcEngine::new(&gpu.device, size, GridSettings::default(), gpu.storage);
     // The world's y is up.
     let world = |grid: Vec2| grid * Vec2::new(1.0, -1.0);
     for lean in [0.0, 0.15, 0.35, 0.6] {
@@ -1525,11 +1541,11 @@ fn steady_torches_stay_on_their_side_of_walls() {
         for (off, gap) in [(0.0, 0.05), (0.3, 0.05), (0.55, 0.05), (0.8, 0.5)] {
             let middle = Vec2::splat(32.0) + along.perp() * off;
             let ends = [-90.0, 90.0].map(|d| world(middle + along * d));
-            let wall = Shape::line(ends[0], ends[1], 1.0, Material::wall());
+            let wall = Shape::line(ends[0], ends[1], 1.0, LightMaterial::wall());
             let at = middle + along.perp() * (0.5 + gap + 1.0);
-            let lamp = Material::lamp(Vec3::splat(10.0));
+            let lamp = LightMaterial::lamp(Vec3::splat(10.0));
             let torch = Shape::disc(world(at), 1.0, lamp).steady();
-            let mut painting = Painting::new(size, Material::EMPTY, 0.0);
+            let mut painting = Painting::new(size, LightMaterial::EMPTY, 0.0);
             painting
                 .draw_shapes(&[torch, wall].map(|s| s.in_grid(&placement, &mut Lobes::default())));
             let light = lit_with(&gpu, &engine, &painting.scene(), &EdgeRing::dark());
@@ -1572,7 +1588,7 @@ fn a_steady_torch_doesnt_shimmer() {
         let frames: Vec<Fluence> = (0..STEPS)
             .map(|step| {
                 let at = start + Vec2::from_angle(0.6) * step as f32 * 0.25;
-                let lamp = Material::lamp(Vec3::splat(10.0));
+                let lamp = LightMaterial::lamp(Vec3::splat(10.0));
                 let mut torch = Shape::disc(at * Vec2::new(1.0, -1.0), 1.0, lamp).aimed(Aim {
                     angle: -aim,
                     ..Aim::default()
@@ -1580,7 +1596,7 @@ fn a_steady_torch_doesnt_shimmer() {
                 if steady {
                     torch = torch.steady();
                 }
-                let mut painting = Painting::new(size, Material::EMPTY, 0.0);
+                let mut painting = Painting::new(size, LightMaterial::EMPTY, 0.0);
                 let mut lobes = Lobes::default();
                 painting.draw_shape(&torch.in_grid(&placement, &mut lobes));
                 let mut scene = painting.scene();

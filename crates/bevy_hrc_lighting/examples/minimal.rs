@@ -5,7 +5,7 @@
 //! ```
 
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::prelude::*;
 
 fn main() {
     App::new()
@@ -30,14 +30,18 @@ fn setup(mut commands: Commands) {
     commands.spawn((Camera2d, LightFollow::default()));
 
     // Something in the way...
-    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn(LightShape(Shape::disc(
+        Vec2::ZERO,
+        60.0,
+        LightMaterial::wall(),
+    )));
     // ...and something to light it, which moves with its entity.
     commands.spawn((
         Circling,
         LightShape(Shape::disc(
             Vec2::ZERO,
             24.0,
-            Material::lamp(Vec3::new(20.0, 15.0, 10.0)),
+            LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0)),
         )),
     ));
 }

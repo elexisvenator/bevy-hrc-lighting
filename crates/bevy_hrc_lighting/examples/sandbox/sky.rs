@@ -1,7 +1,7 @@
 //! Light from outside the grid: the edge ring and the sun pass.
 
 use bevy::prelude::*;
-use bevy_hrc_lighting::{EdgeRing, LightShapes, LightSun, Material, Shape};
+use bevy_hrc_lighting::{EdgeRing, LightMaterial, LightShapes, LightSun, Shape};
 
 use crate::settings::Settings;
 use crate::{UNITS_PER_METRE, WORLD};
@@ -89,7 +89,7 @@ pub fn surroundings() -> impl Bundle {
         (Vec2::new(-away, 0.0), Vec2::new(DEPTH, WORLD)),
     ];
     let open =
-        sides.map(|(centre, size)| Shape::rect(centre, size, Material::EMPTY).with_open(1.0));
+        sides.map(|(centre, size)| Shape::rect(centre, size, LightMaterial::EMPTY).with_open(1.0));
     (Surroundings, LightShapes(open.to_vec()))
 }
 

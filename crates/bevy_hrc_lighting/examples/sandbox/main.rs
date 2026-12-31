@@ -58,8 +58,8 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use bevy::winit::WinitSettings;
 use bevy_hrc_lighting::{
-    GlowImage, GridLighting, LightDirection, LightFollow, LightGrid, LightLayer, LightLayerSurface,
-    LightSurfaceCamera, LightingPlugin, RadianceCascades2d,
+    GlowImage, GridLighting, LightCanvas, LightCanvasAlbedo, LightDirection, LightFollow,
+    LightGrid, LightSurfaceCamera, LightingPlugin, RadianceCascades2d,
 };
 use hrc_lighting::Bounce;
 use hrc_lighting::scene::SIDE_STEP;
@@ -194,22 +194,22 @@ fn setup(
 ) {
     let contents = settings.scene.build();
     let images = canvas_images(&contents.kinds, &mut images);
-    // The canvas, a layer every grid draws from.
+    // The canvas, which every grid draws from.
     // Its colours are what walls and floors reflect, for bounce light.
     commands.spawn((
-        LightLayer {
+        LightCanvas {
             emission: images.emission.clone(),
             absorption: images.absorption.clone(),
             size: Vec2::splat(WORLD),
         },
-        LightLayerSurface(images.albedo.clone()),
+        LightCanvasAlbedo(images.albedo.clone()),
     ));
     let mut grid = LightGrid::new(
         grid_size(settings.cell_size, options.oblong),
         cell_units(&settings),
     );
     // Lamps and glowing gas drawn from the painting, not the coarser grid.
-    grid.lighting.glow = Some(GlowImage {
+    grid.lighting.glow_image = Some(GlowImage {
         image: images.glow.clone(),
         min: Vec2::splat(-WORLD / 2.0),
         max: Vec2::splat(WORLD / 2.0),
@@ -474,7 +474,7 @@ fn apply(
         let size = grid_size(settings.cell_size, options.oblong);
         let cell_size = cell_units(&settings);
         for mut grid in &mut grids {
-            // The GPU redraws the grid's inputs from the layer every frame,
+            // The GPU redraws the grid's inputs from the canvas every frame,
             // so a new size needs nothing else.
             if grid.size != size || grid.cell_size != cell_size {
                 grid.size = size;

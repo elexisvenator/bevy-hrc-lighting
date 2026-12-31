@@ -7,7 +7,7 @@
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use bevy_hrc_lighting::{LightFollow, LightShape, LightShapes, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::prelude::*;
 
 /// World units along a tile.
 const TILE: f32 = 40.0;
@@ -68,15 +68,15 @@ fn setup(mut commands: Commands) {
     }
 
     // What light meets: every wall and window, on one entity.
-    let glass = Material::medium(Vec3::new(0.99, 0.996, 1.0));
-    let shapes: LightShapes = runs('#', Material::wall())
+    let glass = LightMaterial::medium(Vec3::new(0.99, 0.996, 1.0));
+    let shapes: LightShapes = runs('#', LightMaterial::wall())
         .chain(runs('=', glass))
         .collect();
     commands.spawn(shapes);
 
     for (y, row) in MAP.iter().enumerate() {
         for (x, _) in row.match_indices('o') {
-            let lamp = Material::lamp(Vec3::new(14.0, 10.0, 6.0));
+            let lamp = LightMaterial::lamp(Vec3::new(14.0, 10.0, 6.0));
             commands.spawn(LightShape(Shape::rect(
                 middle(x, x, y),
                 Vec2::new(30.0, 12.0),
@@ -86,7 +86,7 @@ fn setup(mut commands: Commands) {
     }
 
     // Steady, so its light doesn't shimmer as it moves.
-    let torch = Material::lamp(Vec3::new(4.0, 7.0, 12.0));
+    let torch = LightMaterial::lamp(Vec3::new(4.0, 7.0, 12.0));
     commands.spawn((
         Torch,
         Transform::from_xyz(0.0, -20.0, 0.0),
@@ -103,7 +103,7 @@ fn middle(first: usize, last: usize, y: usize) -> Vec2 {
 
 /// A rectangle for each run of `tile`s along a row. One for each tile would
 /// look the same: this only leaves fewer to draw.
-fn runs(tile: char, material: Material) -> impl Iterator<Item = Shape> {
+fn runs(tile: char, material: LightMaterial) -> impl Iterator<Item = Shape> {
     MAP.iter().enumerate().flat_map(move |(y, row)| {
         let row = row.as_bytes();
         let is = move |x: usize| row.get(x) == Some(&(tile as u8));

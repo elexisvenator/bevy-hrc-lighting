@@ -42,7 +42,7 @@ pub fn plain_cross_blur(fluence: &Fluence) -> Fluence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Material;
+    use crate::LightMaterial;
     use glam::{UVec2, Vec3};
 
     fn at(fluence: &Fluence, x: u32, y: u32) -> Vec3 {
@@ -69,7 +69,7 @@ mod tests {
     #[test]
     fn walls_stop_the_blur() {
         let mut scene = Scene::new(8);
-        scene.fill_rect(IVec2::new(5, 0), IVec2::new(6, 8), Material::wall());
+        scene.fill_rect(IVec2::new(5, 0), IVec2::new(6, 8), LightMaterial::wall());
         let mut light = Fluence::new(UVec2::splat(8));
         light.values_mut()[4 * 8 + 4] = Vec3::splat(8.0);
         let blurred = cross_blur(&scene, &light);

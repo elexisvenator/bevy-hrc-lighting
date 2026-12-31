@@ -6,7 +6,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use bevy::prelude::*;
 use bevy_hrc_lighting::{Aim, LightShape};
-use hrc_lighting::Material;
+use hrc_lighting::LightMaterial;
 use hrc_lighting::shapes::{STEADY_FADE, Shape};
 
 use crate::canvas::canvas_to_world;
@@ -100,7 +100,7 @@ impl LampSpec {
 
     fn shape(&self) -> Shape {
         let half = Vec2::new(self.half_length, 0.0);
-        let material = per_unit(Material::lamp(self.radiance));
+        let material = per_unit(LightMaterial::lamp(self.radiance));
         Shape {
             aim: self.beam.map(|beam| Aim {
                 angle: FRAC_PI_2,
@@ -247,7 +247,7 @@ pub fn animate_lamps(
         }
         transform.translation = at.extend(1.0);
         let full = lamp.spec.shape();
-        shape.0.material = Material {
+        shape.0.material = LightMaterial {
             emission: full.material.emission * brightness,
             absorption: full.material.absorption,
         };

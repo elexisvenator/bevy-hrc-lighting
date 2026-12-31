@@ -27,11 +27,11 @@ use bevy::winit::WinitPlugin;
 #[cfg(feature = "sprites")]
 use bevy_hrc_lighting::LitSprite;
 use bevy_hrc_lighting::{
-    LightDirection, LightGrid, LightLayer, LightMask, LightSun, LightSurfaces, LightingPlugin,
-    RadianceCascades2d, Shading,
+    LightCanvas, LightDirection, LightGrid, LightMask, LightSun, LightSurfaces, LightingPlugin,
+    Painting, RadianceCascades2d, Shading,
 };
 use hrc_lighting::gpu::Headless;
-use hrc_lighting::{Bounce, EdgeRing, Material, Scene};
+use hrc_lighting::{Bounce, EdgeRing, LightMaterial};
 
 const SIZE: u32 = 64;
 const NORMALS: usize = 1;
@@ -79,7 +79,7 @@ fn map_sprite(layer: usize, colour: Vec3, side: f32) -> impl Bundle {
 /// and whatever `spawn` adds. Returns each pixel's linear RGB, row 0 at the
 /// top. `None` without a GPU.
 fn render(
-    scene: Scene,
+    scene: Painting,
     edge: EdgeRing,
     shading: Option<Shading>,
     spawn: impl FnOnce(&mut World),
@@ -89,7 +89,7 @@ fn render(
 
 /// [`render`], with `set_up` run on the camera.
 fn render_with(
-    scene: Scene,
+    scene: Painting,
     edge: EdgeRing,
     shading: Option<Shading>,
     spawn: impl FnOnce(&mut World),
@@ -101,11 +101,11 @@ fn render_with(
     let (mut app, target) = lit_app()?;
     let world = app.world_mut();
     let mut images = world.resource_mut::<Assets<Image>>();
-    let layer = LightLayer::from_scene(&scene, scene.size().as_vec2(), &mut images);
+    let canvas = LightCanvas::from_painting(&scene, scene.size().as_vec2(), &mut images);
     let mut grid = LightGrid::new(scene.size(), 1.0);
     grid.lighting.edge = edge;
     grid.lighting.direction = LightDirection::Mean;
-    world.spawn(layer);
+    world.spawn(canvas);
     let grid = world.spawn(grid).id();
     spawn(world);
     world.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(SIZE as f32)));
@@ -128,8 +128,8 @@ fn render_with(
     Some(capture(&mut app, &target))
 }
 
-fn open() -> Scene {
-    Scene::new(SIZE)
+fn open() -> Painting {
+    Painting::new(UVec2::splat(SIZE), LightMaterial::EMPTY, 0.0)
 }
 
 /// The mean of a block of pixels: columns `xs`, the middle rows.
@@ -194,7 +194,12 @@ fn tilted(xy: Vec2) -> Vec3 {
 #[test]
 fn lean_lights_bumps_from_the_lamp() {
     let mut scene = open();
-    scene.fill_circle(Vec2::new(54.0, 22.0), 2.0, Material::lamp(Vec3::splat(4.0)));
+    scene.fill_circle(
+        Vec2::new(54.0, 22.0),
+        2.0,
+        LightMaterial::lamp(Vec3::splat(4.0)),
+        0.0,
+    );
     let up_over_down = |lean: f32| {
         let lit = |y: f32| {
             let shading = Shading { lean, ..plain() };
@@ -218,15 +223,26 @@ fn lean_lights_bumps_from_the_lamp() {
 #[test]
 fn lean_ignores_the_next_room() {
     let mut room = open();
-    room.fill_rect(IVec2::new(33, 0), IVec2::new(35, 64), Material::wall());
-    room.fill_circle(Vec2::new(10.0, 14.0), 2.0, Material::lamp(Vec3::ONE));
+    room.fill_rect(
+        IVec2::new(33, 0),
+        IVec2::new(35, 64),
+        LightMaterial::wall(),
+        0.0,
+    );
+    room.fill_circle(
+        Vec2::new(10.0, 14.0),
+        2.0,
+        LightMaterial::lamp(Vec3::ONE),
+        0.0,
+    );
     let mut both = room.clone();
     both.fill_circle(
         Vec2::new(42.0, 32.0),
         2.0,
-        Material::lamp(Vec3::splat(50.0)),
+        LightMaterial::lamp(Vec3::splat(50.0)),
+        0.0,
     );
-    let lit = |scene: Scene| {
+    let lit = |scene: Painting| {
         let shading = Shading {
             lean: 1.0,
             ..plain()
@@ -591,7 +607,7 @@ fn emissive_maps_glow_in_unlit_space() {
     let mut scene = open();
     for y in 0..SIZE as i32 {
         for x in 32..SIZE as i32 {
-            scene.set_open(IVec2::new(x, y), true);
+            scene.set(IVec2::new(x, y), LightMaterial::EMPTY, 1.0);
         }
     }
     let Some(pixels) = render_with(
@@ -666,7 +682,7 @@ fn walls_shade_the_floor_beside_them() {
         let mut scene = open();
         for y in 0..SIZE as i32 {
             for x in 30..34 {
-                scene.set(IVec2::new(x, y), Material::wall());
+                scene.set(IVec2::new(x, y), LightMaterial::wall(), 0.0);
             }
         }
         scene
@@ -712,7 +728,7 @@ fn raised_surfaces_shade_the_floor_beside_them() {
 /// How much light occlusion leaves each column of `scene` in even light,
 /// with `spawn`'s maps and `set_up` run on the camera.
 fn left_by_occlusion(
-    scene: &Scene,
+    scene: &Painting,
     spawn: impl Fn(&mut World),
     set_up: impl Fn(&mut EntityWorldMut),
 ) -> Option<Vec<f32>> {
@@ -730,11 +746,11 @@ fn left_by_occlusion(
 }
 
 /// A wall down the middle, four cells thick.
-fn wall_down_the_middle() -> Scene {
+fn wall_down_the_middle() -> Painting {
     let mut scene = open();
     for y in 0..SIZE as i32 {
         for x in 30..34 {
-            scene.set(IVec2::new(x, y), Material::wall());
+            scene.set(IVec2::new(x, y), LightMaterial::wall(), 0.0);
         }
     }
     scene
@@ -744,7 +760,12 @@ fn wall_down_the_middle() -> Scene {
 #[test]
 fn lamps_dont_shade_the_floor_beside_them() {
     let mut scene = open();
-    scene.fill_circle(Vec2::splat(32.0), 4.0, Material::lamp(Vec3::splat(0.2)));
+    scene.fill_circle(
+        Vec2::splat(32.0),
+        4.0,
+        LightMaterial::lamp(Vec3::splat(0.2)),
+        0.0,
+    );
     let Some(left) = left_by_occlusion(&scene, |_| {}, |_| {}) else {
         return;
     };
@@ -810,7 +831,7 @@ fn walls_have_no_bright_rim() {
     let mut scene = open();
     for y in 0..SIZE as i32 {
         for x in 28..36 {
-            scene.set(IVec2::new(x, y), Material::wall());
+            scene.set(IVec2::new(x, y), LightMaterial::wall(), 0.0);
         }
     }
     let coarse = |camera: &mut EntityWorldMut| {
@@ -851,7 +872,12 @@ fn cells_of(camera: &mut EntityWorldMut, cell: u32) {
 #[test]
 fn walls_shade_from_their_edge_at_any_cell_size() {
     let mut scene = open();
-    scene.fill_rect(IVec2::new(22, 0), IVec2::new(48, 64), Material::wall());
+    scene.fill_rect(
+        IVec2::new(22, 0),
+        IVec2::new(48, 64),
+        LightMaterial::wall(),
+        0.0,
+    );
     for cell in [1, 2, 4, 8] {
         let Some(left) = left_by_occlusion(&scene, |_| {}, |camera| cells_of(camera, cell)) else {
             return;
@@ -874,7 +900,12 @@ fn walls_shade_from_their_edge_at_any_cell_size() {
 #[test]
 fn thick_walls_fade_inwards_evenly() {
     let mut scene = open();
-    scene.fill_rect(IVec2::new(16, 16), IVec2::new(48, 48), Material::wall());
+    scene.fill_rect(
+        IVec2::new(16, 16),
+        IVec2::new(48, 48),
+        LightMaterial::wall(),
+        0.0,
+    );
     for cell in [2, 4, 8] {
         let edge = EdgeRing::uniform(Vec3::splat(0.5));
         let set_up = |camera: &mut EntityWorldMut| cells_of(camera, cell);
@@ -945,7 +976,7 @@ fn thing(xs: std::ops::Range<u32>, ys: std::ops::Range<u32>, height: f32) -> imp
 /// leave each pixel. Shadows are as long as what casts them is high, 16
 /// pixels at most, and the sun's twice that.
 fn left_by_shadows(
-    scene: &Scene,
+    scene: &Painting,
     sun: Option<LightSun>,
     spawn: impl Fn(&mut World),
     set_up: impl Fn(&mut EntityWorldMut),
@@ -976,9 +1007,14 @@ fn left_by_shadows(
 }
 
 /// A room with a lamp in the middle of its right side.
-fn lamp_at_right() -> Scene {
+fn lamp_at_right() -> Painting {
     let mut scene = open();
-    scene.fill_circle(Vec2::new(60.0, 32.0), 2.0, Material::lamp(Vec3::splat(8.0)));
+    scene.fill_circle(
+        Vec2::new(60.0, 32.0),
+        2.0,
+        LightMaterial::lamp(Vec3::splat(8.0)),
+        0.0,
+    );
     scene
 }
 
@@ -1033,7 +1069,12 @@ fn shadows_leave_higher_things_and_walls() {
     assert_eq!((level, higher), (0, 0));
 
     let mut scene = lamp_at_right();
-    scene.fill_rect(IVec2::new(28, 0), IVec2::new(34, 64), Material::wall());
+    scene.fill_rect(
+        IVec2::new(28, 0),
+        IVec2::new(34, 64),
+        LightMaterial::wall(),
+        0.0,
+    );
     let block = |world: &mut World| {
         world.spawn(thing(37..41, 16..48, 1.0));
     };
@@ -1049,8 +1090,18 @@ fn shadows_leave_higher_things_and_walls() {
 #[test]
 fn each_lamp_casts_its_own_shadow() {
     let mut scene = open();
-    scene.fill_circle(Vec2::new(60.0, 32.0), 2.0, Material::lamp(Vec3::X * 8.0));
-    scene.fill_circle(Vec2::new(4.0, 32.0), 2.0, Material::lamp(Vec3::Z * 8.0));
+    scene.fill_circle(
+        Vec2::new(60.0, 32.0),
+        2.0,
+        LightMaterial::lamp(Vec3::X * 8.0),
+        0.0,
+    );
+    scene.fill_circle(
+        Vec2::new(4.0, 32.0),
+        2.0,
+        LightMaterial::lamp(Vec3::Z * 8.0),
+        0.0,
+    );
     let shading = Shading {
         shadows: 1.0,
         ..plain()
@@ -1073,7 +1124,7 @@ fn shadows_fall_the_same_whatever_the_colour() {
     let by = |light: Vec3| {
         let mut scene = open();
         // Well off the middle of the quadrant it shines from.
-        scene.fill_circle(Vec2::new(58.0, 17.0), 2.0, Material::lamp(light));
+        scene.fill_circle(Vec2::new(58.0, 17.0), 2.0, LightMaterial::lamp(light), 0.0);
         let block = |world: &mut World| {
             world.spawn(thing(30..34, 30..34, 1.0));
         };
@@ -1105,7 +1156,7 @@ fn shadows_are_as_soft_as_lamps_are_wide() {
     let edge = |half: i32, spread: bool| {
         let mut scene = open();
         let (min, max) = (IVec2::new(58, 32 - half), IVec2::new(62, 32 + half));
-        scene.fill_rect(min, max, Material::lamp(Vec3::splat(8.0)));
+        scene.fill_rect(min, max, LightMaterial::lamp(Vec3::splat(8.0)), 0.0);
         let block = |world: &mut World| {
             let mut grids = world.query::<&mut LightGrid>();
             if spread {
@@ -1135,11 +1186,16 @@ fn shadows_are_as_soft_as_lamps_are_wide() {
 #[test]
 fn the_sun_casts_crisp_shadows() {
     let mut scene = open();
-    scene.fill_circle(Vec2::new(4.0, 32.0), 2.0, Material::lamp(Vec3::splat(0.5)));
+    scene.fill_circle(
+        Vec2::new(4.0, 32.0),
+        2.0,
+        LightMaterial::lamp(Vec3::splat(0.5)),
+        0.0,
+    );
     for y in 0..SIZE as i32 {
         for x in 0..SIZE as i32 {
             if x > 56 {
-                scene.set_open(IVec2::new(x, y), true);
+                scene.set(IVec2::new(x, y), LightMaterial::EMPTY, 1.0);
             }
         }
     }
@@ -1177,7 +1233,7 @@ fn small_things_cast_whole_shadows() {
     let last = SIZE as i32 - 1;
     for i in 0..=last {
         for cell in [(i, 0), (i, last), (0, i), (last, i)] {
-            scene.set_open(cell.into(), true);
+            scene.set(cell.into(), LightMaterial::EMPTY, 1.0);
         }
     }
     // Each in the corner towards the sun, and just off a tile's edge.
