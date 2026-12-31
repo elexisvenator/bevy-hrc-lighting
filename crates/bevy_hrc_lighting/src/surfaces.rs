@@ -140,6 +140,7 @@ impl SurfaceMap {
 /// The images a camera's [`LightSurfaces`] are drawn into, in
 /// [`SurfaceMap`] order; the plugin adds it.
 #[derive(Component, Clone, Debug, ExtractComponent, Reflect)]
+#[component(clone_behavior = Ignore)]
 #[extract_app(RenderApp)]
 #[reflect(Component, Debug, Clone)]
 pub struct LightSurfaceImages(pub [Option<Handle<Image>>; 4]);
@@ -159,6 +160,13 @@ pub(super) fn drawn_image(format: TextureFormat) -> Image {
         copy_on_resize: false,
         ..Image::new_target_texture(1, 1, format, None)
     }
+}
+
+/// Whether a camera with `target` draws into `image`, and that's one of the
+/// plugin's. One from a saved scene isn't: the image wasn't saved, so its handle
+/// is for some other.
+pub(super) fn draws_into(target: &RenderTarget, image: &Handle<Image>) -> bool {
+    image.is_strong() && matches!(target, RenderTarget::Image(into) if into.handle == *image)
 }
 
 /// Makes `image` the size of `camera`'s viewport.
@@ -193,42 +201,51 @@ pub(super) fn match_scale(camera: &Camera, target: &mut Mut<RenderTarget>) -> bo
     true
 }
 
-/// Gives each camera with new or changed [`LightSurfaces`] an image and a
-/// camera to draw it for each map that it has, and takes away those of maps
-/// that it no longer has. Images are a pixel until [`fit_surfaces`] knows
-/// the viewport.
+/// Gives each camera with [`LightSurfaces`] an image and a camera to draw it
+/// for each map that it has, and takes away those of maps that it no longer
+/// has. It makes them again if they're lost, or if the camera is a clone or
+/// loaded. Images are a pixel until [`fit_surfaces`] knows the viewport.
 fn update_surface_cameras(
     mut commands: Commands,
     cameras: Query<(
         Entity,
         &Camera,
-        Ref<LightSurfaces>,
+        &LightSurfaces,
         Option<&LightSurfaceImages>,
         Option<&Children>,
     )>,
-    maps: Query<&LightSurfaceCamera>,
+    maps: Query<(&LightSurfaceCamera, &RenderTarget)>,
     mut images: ResMut<Assets<Image>>,
 ) {
     for (entity, camera, surfaces, had, children) in &cameras {
-        if had.is_some() && !surfaces.is_changed() {
-            continue;
-        }
         let mut handles = had.map_or_else(Default::default, |had| had.0.clone());
+        let mut changed = had.is_none();
         for map in SurfaceMap::ALL {
-            let children = children.into_iter().flatten().copied();
-            let mut drawn_by =
-                children.filter(|&child| maps.get(child).is_ok_and(|camera| camera.0 == map));
-            let Some(layers) = map.layers(&surfaces) else {
-                handles[map.index()] = None;
-                for child in drawn_by {
-                    commands.entity(child).try_despawn();
-                }
-                continue;
-            };
-            if handles[map.index()].is_some() && drawn_by.next().is_some() {
+            let children = children.into_iter().flatten();
+            let drawn_by = children.filter_map(|&child| {
+                let (camera, target) = maps.get(child).ok()?;
+                (camera.0 == map).then_some((child, target))
+            });
+            let layers = map.layers(surfaces);
+            let right = match (layers, &handles[map.index()]) {
                 // `fit_surfaces` sees to its layers.
+                (Some(_), Some(image)) => drawn_by
+                    .clone()
+                    .any(|(_, target)| draws_into(target, image)),
+                (None, None) => drawn_by.clone().next().is_none(),
+                _ => false,
+            };
+            if right {
                 continue;
             }
+            changed = true;
+            handles[map.index()] = None;
+            for (child, _) in drawn_by {
+                commands.entity(child).try_despawn();
+            }
+            let Some(layers) = layers else {
+                continue;
+            };
             let image = images.add(drawn_image(map.format()));
             handles[map.index()] = Some(image.clone());
             commands.spawn((
@@ -248,7 +265,9 @@ fn update_surface_cameras(
                 ChildOf(entity),
             ));
         }
-        commands.entity(entity).insert(LightSurfaceImages(handles));
+        if changed {
+            commands.entity(entity).insert(LightSurfaceImages(handles));
+        }
     }
 }
 
@@ -381,6 +400,55 @@ pub(super) mod tests {
         let sorted = SurfaceMap::ALL.into_iter();
         let sorted = sorted.flat_map(|map| drawn.iter().copied().filter(move |&d| d == map));
         [images, sorted.collect()]
+    }
+
+    /// Maps are made again if a camera loses its children, and a clone has its
+    /// own.
+    #[test]
+    fn maps_lost_or_cloned_are_made_again() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(40));
+        app.world_mut().entity_mut(camera).insert(LightSurfaces {
+            normals: Some(RenderLayers::layer(1)),
+            weather: Some(RenderLayers::layer(2)),
+            ..default()
+        });
+        app.update();
+        let both = vec![SurfaceMap::Normals, SurfaceMap::Weather];
+        assert_eq!(maps(&mut app, camera), [both.clone(), both.clone()]);
+        app.world_mut().entity_mut(camera).despawn_children();
+        app.update();
+        assert_eq!(maps(&mut app, camera), [both.clone(), both.clone()]);
+        // Loaded, its images are handles to nothing.
+        let nothing = Some(Handle::default());
+        let images = LightSurfaceImages([nothing.clone(), None, nothing, None]);
+        app.world_mut().entity_mut(camera).insert(images);
+        app.update();
+        assert_eq!(maps(&mut app, camera), [both.clone(), both.clone()]);
+
+        for linked in [false, true] {
+            let clone = app
+                .world_mut()
+                .entity_mut(camera)
+                .clone_and_spawn_with_opt_out(move |builder| {
+                    builder.linked_cloning(linked);
+                });
+            app.update();
+            let [images, drawn] = maps(&mut app, clone);
+            assert_eq!((images, drawn.len()), (both.clone(), 4));
+            // Every image has one camera that draws into it.
+            let mut targets = app
+                .world_mut()
+                .query_filtered::<&RenderTarget, With<LightSurfaceCamera>>();
+            for camera in [camera, clone] {
+                let images = app.world().get::<LightSurfaceImages>(camera).unwrap();
+                for image in images.0.iter().flatten() {
+                    let into = targets.iter(app.world()).filter(|t| draws_into(t, image));
+                    assert_eq!(into.count(), 1);
+                }
+            }
+            app.world_mut().despawn(clone);
+        }
     }
 
     #[test]

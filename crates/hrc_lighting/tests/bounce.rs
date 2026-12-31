@@ -73,11 +73,18 @@ fn run_viewing(
     previous: Option<IVec2>,
     set_view: impl Fn(&mut HrcEngine),
 ) -> Lit {
-    let settings = GridSettings::default();
+    let settings = directional();
     run_with_settings(gpu, shapes, bounce, frames, previous, settings, set_view)
 }
 
-/// `run_viewing`, with `settings` but always directional.
+fn directional() -> GridSettings {
+    GridSettings {
+        direction: LightDirection::Mean,
+        ..GridSettings::default()
+    }
+}
+
+/// `run_viewing`, with `settings`.
 fn run_with_settings(
     gpu: &Headless,
     shapes: &[Shape],
@@ -88,10 +95,6 @@ fn run_with_settings(
     set_view: impl Fn(&mut HrcEngine),
 ) -> Lit {
     let size = UVec2::splat(SIZE);
-    let settings = GridSettings {
-        direction: LightDirection::Mean,
-        ..settings
-    };
     let mut engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
     engine.set_edge(&gpu.queue, &EdgeRing::dark());
     engine.set_bounce(&gpu.queue, bounce);
@@ -212,6 +215,32 @@ fn bounce_settles() {
     assert!(worst < 1e-3, "still changing by {worst}");
 }
 
+/// Nor does it grow for ever with no direction to go by, even between white
+/// walls close together. It's about as bright as with one.
+#[test]
+fn bounce_settles_without_a_direction() {
+    let Some(gpu) = gpu() else { return };
+    let wall = |x: f32| {
+        let (a, b) = (Vec2::new(x, -60.0), Vec2::new(x, 60.0));
+        Shape::line(a, b, 4.0, LightMaterial::wall()).with_albedo(Vec3::splat(0.8))
+    };
+    let lamp = LightMaterial::lamp(Vec3::splat(4.0));
+    let shapes = [wall(-10.0), wall(10.0), Shape::disc(Vec2::ZERO, 2.0, lamp)];
+    let light = |settings, frames| {
+        let (bounce, still) = (Some(Bounce::default()), Some(IVec2::ZERO));
+        let lit = run_with_settings(&gpu, &shapes, bounce, frames, still, settings, |_| {});
+        lit.at(across(5)).x
+    };
+    let (a, b) = (
+        light(GridSettings::default(), 60),
+        light(GridSettings::default(), 120),
+    );
+    let with = light(directional(), 60);
+    println!("{a} after 60 frames, {b} after 120, {with} with a direction");
+    assert!((a - b).abs() < 1e-3 * a, "{a} then {b}");
+    assert!((0.6..1.4).contains(&(b / with)), "{b} against {with}");
+}
+
 /// A wall one cell thick with a lamp on one side: bounce mustn't light the
 /// other side by making the wall glow there.
 #[test]
@@ -312,7 +341,7 @@ fn aimed_light_bounces_all_round() {
     shapes.push(Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln())));
     let settings = GridSettings {
         aimed: true,
-        ..GridSettings::default()
+        ..directional()
     };
     let run = |bounce, frames| {
         let previous = Some(IVec2::ZERO);
@@ -465,7 +494,7 @@ fn turns_settle_to_the_whole_light() {
     let whole = run(&gpu, &shapes, bounce, 60);
     let unblurred = GridSettings {
         blur: false,
-        ..GridSettings::default()
+        ..directional()
     };
     let raw = run_with_settings(&gpu, &shapes, bounce, 60, still, unblurred, |_| {});
     let turns = run_viewing(&gpu, &shapes, bounce, 160, still, |engine| {

@@ -130,7 +130,7 @@ struct Timing {
 
 impl Bench {
     fn fits(&self, size: UVec2) -> bool {
-        HrcEngine::largest_buffer(size, self.gpu.storage) <= self.limit
+        HrcEngine::largest_buffer(size, self.settings, self.gpu.storage) <= self.limit
     }
 
     fn run(&self, size: UVec2) -> Timing {
@@ -390,7 +390,7 @@ fn by_size(bench: &Bench, sizes: &[UVec2]) {
             println!(
                 "{:>9}: skipped, needs a {} MiB buffer; the device allows {} MiB",
                 show(size),
-                HrcEngine::largest_buffer(size, bench.gpu.storage) >> 20,
+                HrcEngine::largest_buffer(size, bench.settings, bench.gpu.storage) >> 20,
                 bench.limit >> 20
             );
             continue;

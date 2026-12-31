@@ -13,19 +13,22 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Hdr, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
-use bevy::render::RenderPlugin;
 use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::TextureFormat;
-use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderGraph};
+use bevy::render::texture::GpuImage;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::render::{RenderApp, RenderPlugin};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use bevy_hrc_lighting::{
     Aim, Background, GlowImage, GridLighting, LightCanvas, LightDirection, LightFollow,
     LightFollowGrids, LightGrid, LightMask, LightShape, LightShapes, LightSun, LightView,
-    LightingPlugin, Painting, RadianceCascades2d, Shading,
+    LightingPlugin, LightingSystems, Painting, RadianceCascades2d, Shading,
 };
-use hrc_lighting::gpu::Headless;
+use hrc_lighting::gpu::{Headless, wgpu};
 use hrc_lighting::shapes::Shape;
 use hrc_lighting::{Bounce, EdgeRing, LightMaterial};
 
@@ -84,6 +87,14 @@ fn render_with(
 /// Hold the guard until the app is gone, so there's one app at a time: side
 /// by side, these have hung in the GPU driver as one app's threads ended.
 fn lit_app() -> Option<(MutexGuard<'static, ()>, App, Handle<Image>)> {
+    lit_app_with(|_| {})
+}
+
+/// [`lit_app`], with what `add` adds before it starts: the render world can't be
+/// reached once it has.
+fn lit_app_with(
+    add: impl FnOnce(&mut App),
+) -> Option<(MutexGuard<'static, ()>, App, Handle<Image>)> {
     static GPU: Mutex<()> = Mutex::new(());
     let gpu = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     Headless::new()?;
@@ -104,6 +115,7 @@ fn lit_app() -> Option<(MutexGuard<'static, ()>, App, Handle<Image>)> {
         LightingPlugin,
     ))
     .insert_resource(ClearColor(Color::BLACK));
+    add(&mut app);
     // `App::run` does these; stepping by hand with `update` doesn't. The
     // renderer starts in `finish`.
     app.finish();
@@ -1223,4 +1235,98 @@ fn aimed_shapes_turn_with_their_entities() {
     let mut lamp = app.world_mut().get_mut::<LightShape>(shines).unwrap();
     lamp.0.aim.as_mut().unwrap().half_angle = 2.0;
     assert_eq!(around(&mut app), [true, true, false, true]);
+}
+
+/// A grid with more cells than the GPU can make leaves the view unlit. Making
+/// it would have Bevy quit.
+#[test]
+fn grids_too_big_for_the_gpu_are_left_out() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    // No GPU has textures this wide.
+    let grid = world
+        .spawn(LightGrid::new(UVec2::new(1 << 20, 4), 1.0))
+        .id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+    let pixels = capture(&mut app, &target);
+    assert_eq!(app.should_exit(), None);
+    assert!(pixels.iter().flatten().all(|&p| p > 0.99), "it's lit");
+    // One that's a good size again lights it: dark, with no lamps.
+    app.world_mut().get_mut::<LightGrid>(grid).unwrap().size = UVec2::splat(SIZE);
+    let pixels = capture(&mut app, &target);
+    assert!(pixels.iter().flatten().all(|&p| p < 0.01), "it's unlit");
+}
+
+/// The image that the two systems below draw.
+#[derive(Resource, Clone, ExtractResource)]
+#[extract_app(RenderApp)]
+struct Smoke(Handle<Image>);
+
+fn fill_smoke(ctx: &mut RenderContext, image: &GpuImage, glow: f64) {
+    let colour = wgpu::Color {
+        r: glow,
+        g: glow,
+        b: glow,
+        a: 0.0,
+    };
+    ctx.command_encoder()
+        .begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &image.texture_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(colour),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..default()
+        });
+}
+
+/// What a game draws on a canvas on the GPU before `LightingSystems::Light` is
+/// what lights the frame, not what it draws after.
+#[test]
+fn canvases_can_be_drawn_just_before_the_lighting() {
+    let glows = |glow: f64| {
+        move |mut ctx: RenderContext,
+              smoke: Option<Res<Smoke>>,
+              images: Res<RenderAssets<GpuImage>>| {
+            if let Some(image) = smoke.and_then(|smoke| images.get(&smoke.0)) {
+                fill_smoke(&mut ctx, image, glow);
+            }
+        }
+    };
+    let add = |app: &mut App| {
+        app.add_plugins(ExtractResourcePlugin::<Smoke>::default());
+        app.sub_app_mut(RenderApp).add_systems(
+            RenderGraph,
+            (
+                glows(0.01).before(LightingSystems::Light),
+                glows(0.0).after(LightingSystems::Light),
+            ),
+        );
+    };
+    let Some((_gpu, mut app, target)) = lit_app_with(add) else {
+        return;
+    };
+    let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+    let mut image = || {
+        let format = TextureFormat::Rgba16Float;
+        images.add(Image::new_target_texture(4, 4, format, None))
+    };
+    let (emission, absorption) = (image(), image());
+    app.insert_resource(Smoke(emission.clone()));
+    let world = app.world_mut();
+    world.spawn(LightCanvas {
+        emission,
+        absorption,
+        size: Vec2::splat(SIZE as f32),
+    });
+    let grid = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+    let middle = capture(&mut app, &target)[32][32];
+    assert!(middle > 0.1, "{middle}");
 }

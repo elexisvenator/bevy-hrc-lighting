@@ -36,6 +36,8 @@ enum Problem {
     ShadowsNeedLength,
     SunNeedsSpace,
     AimNeedsAimed,
+    BounceNeedsDirection,
+    MaskNeedsLayers,
     OnNoGridsLayers,
     #[cfg(feature = "sprites")]
     SpriteNeedsLayers,
@@ -74,10 +76,16 @@ impl Problem {
                 "Shading::shadows does nothing while Shading::height or Shading::shadow_length is 0"
             }
             Self::SunNeedsSpace => {
-                "GridLighting::sun lights nothing: it comes in through open space at the grid's edge, and there is none. Set the lighting's background to Background::SPACE, or give shapes or layers some openness"
+                "GridLighting::sun lights nothing: it comes in through open space at the grid's edge, and there is none. Set the lighting's background to Background::SPACE, or give shapes or canvases some openness"
             }
             Self::AimNeedsAimed => {
                 "this aimed shape shines all round: no grid's lighting has aimed on"
+            }
+            Self::BounceNeedsDirection => {
+                "GridLighting::bounce can only guess how much light falls on walls unless lighting.direction is LightDirection::Mean or more"
+            }
+            Self::MaskNeedsLayers => {
+                "nothing this camera shows is lit: its LightMask has no layers. Give it those that the lit parts are drawn on in white, or take it off to light the whole view"
             }
             Self::OnNoGridsLayers => {
                 "this shape or LightCanvas is in no grid: its RenderLayers have none in common with any LightGrid's. LightFollow's grids have their camera's, and without RenderLayers both are on layer 0"
@@ -123,6 +131,7 @@ fn find_problems(
             Option<&RadianceCascades2d>,
             Option<&LightSurfaces>,
             Option<&LightFollow>,
+            Option<&LightMask>,
         ),
         OnCameras,
     >,
@@ -145,10 +154,15 @@ fn find_problems(
         .iter()
         .flat_map(|(entity, shapes)| shapes.0.iter().map(move |shape| (entity, shape)));
     let shapes = || one.clone().chain(several.clone());
-    for (entity, camera, projection, transform, lit, surfaces, follow) in &cameras {
+    for (entity, camera, projection, transform, lit, surfaces, follow, mask) in &cameras {
         if camera.is_active {
             if follow.is_some_and(|follow| !follow.turns) && turned(transform) {
                 found.push((entity, Problem::TurnedPastGrid));
+            }
+            if mask.is_some_and(|mask| mask.layers == RenderLayers::none())
+                && lit.is_some_and(|lit| lit.view == LightView::Lit)
+            {
+                found.push((entity, Problem::MaskNeedsLayers));
             }
             let grid = lit.and_then(|lit| grids.get(lit.grid).ok());
             let grid = grid.map(|(_, grid)| grid);
@@ -173,6 +187,14 @@ fn find_problems(
             && !shapes().any(|(_, shape)| shape.open > 0.0)
         {
             found.push((entity, Problem::SunNeedsSpace));
+        }
+        if grid
+            .lighting
+            .bounce
+            .is_some_and(|bounce| bounce.walls > 0.0)
+            && grid.lighting.direction == LightDirection::None
+        {
+            found.push((entity, Problem::BounceNeedsDirection));
         }
     }
     if !grids.is_empty() {
@@ -285,7 +307,7 @@ mod tests {
     use bevy::camera::visibility::RenderLayers;
 
     use super::*;
-    use crate::{Aim, Background, LightMaterial, LightSun, Shading, Shape};
+    use crate::{Aim, Background, Bounce, LightMaterial, LightSun, Shading, Shape};
 
     /// What's warned about once `set_up` has run for a while.
     fn warned(set_up: impl FnOnce(&mut World)) -> Vec<Problem> {
@@ -341,6 +363,7 @@ mod tests {
         let found = warned(|world| {
             let mut grid = grid(LightDirection::Mean);
             grid.lighting.aimed = true;
+            grid.lighting.bounce = Some(Bounce::default());
             grid.lighting.background = Background::SPACE;
             grid.lighting.sun = Some(LightSun::new(Dir2::X, Vec3::ONE));
             shaded(world, grid, Some(shadows()));
@@ -486,6 +509,35 @@ mod tests {
             world.spawn(LightShapes(vec![aimed().0]));
         });
         assert_eq!(found, [Problem::AimNeedsAimed]);
+    }
+
+    #[test]
+    fn bounce_with_no_direction_is_warned_about() {
+        let found = warned(|world| {
+            let mut grid = grid(LightDirection::None);
+            grid.lighting.bounce = Some(Bounce::default());
+            world.spawn(grid);
+        });
+        assert_eq!(found, [Problem::BounceNeedsDirection]);
+    }
+
+    #[test]
+    fn masks_on_no_layers_are_warned_about() {
+        let masked = |mask: LightMask, view| {
+            warned(move |world| {
+                let grid = world.spawn(grid(LightDirection::None)).id();
+                let lit = RadianceCascades2d {
+                    view,
+                    ..RadianceCascades2d::new(grid)
+                };
+                world.spawn((Camera2d, lit, mask));
+            })
+        };
+        let layers = RenderLayers::layer(1);
+        assert_eq!(masked(LightMask { layers }, LightView::Lit), []);
+        assert_eq!(masked(LightMask::default(), LightView::Unlit), []);
+        let found = masked(LightMask::default(), LightView::Lit);
+        assert_eq!(found, [Problem::MaskNeedsLayers]);
     }
 
     #[cfg(feature = "sprites")]

@@ -16,8 +16,10 @@
 // - Walls (cells at least half opaque) with open space beside them reflect
 //   the light that reaches their open faces. The light falling on the face
 //   that looks along −x is what the open cell beyond it gets from −x
-//   (quadrant 2), and so on; without the direction texture, half of all
-//   its light. In flatland a Lambertian face with irradiance E shows
+//   (quadrant 2), and so on; without the direction texture, a
+//   quarter of all its light, which is as much when light comes from
+//   everywhere. (More, and walls in a small room would give back more than
+//   they get, and light would grow for ever.) In flatland a Lambertian face with irradiance E shows
 //   radiance albedo × E / 2. E from the facing wedge's fluence F_q is between
 //   F_q (a beam head on) and 1.27 F_q (light from everywhere, counting
 //   the grazing light the wedge misses), so the face shows
@@ -153,10 +155,10 @@ fn last_light(cell: vec2<i32>) -> vec3<f32> {
 }
 
 /// Last frame's light from quadrant `q` at this frame's `cell`: with no
-/// direction to go by, half of it all.
+/// direction to go by, a quarter of it all.
 fn last_light_from(cell: vec2<i32>, q: u32) -> vec3<f32> {
     if (frame.flags & DIRECTIONAL) == 0u {
-        return 0.5 * last_light(cell);
+        return 0.25 * last_light(cell);
     }
     let then = cell + frame.previous;
     if !was_lit(then) {

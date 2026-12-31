@@ -725,7 +725,7 @@ pub struct HrcEngine {
 /// (Floors don't bounce: see `prepare.wesl`.)
 ///
 /// It reads last frame's light from the output texture (and the direction
-/// texture, with [`GridSettings::direction`], without which walls take half
+/// texture, with [`GridSettings::direction`], without which walls take a quarter
 /// of all the light beside them as falling on them), so the output must be
 /// the same texture from frame to frame; [`Outputs::previous`] says where
 /// the grid was.
@@ -1598,19 +1598,42 @@ impl HrcEngine {
         self.storage
     }
 
-    /// The largest buffer a grid of `size` needs, in bytes, with any
-    /// settings but [`MeanAndSpread`](crate::reference::hrc::LightDirection::MeanAndSpread) in [`Storage::F32`] and
-    /// [`GridSettings::aimed`], which can each need twice as much. It must fit the
-    /// device's `max_buffer_size` and `max_storage_buffer_binding_size`.
-    pub fn largest_buffer(size: UVec2, storage: Storage) -> u64 {
-        let rays = Shape::all(size, GridSettings::default())
-            .iter()
-            .flat_map(|s| (0..=top_level(s.local.x)).map(|n| ray_values(s.local, n)))
-            .max()
-            .unwrap_or(0);
-        // As if directional, which needs the most.
-        let fluence = 4 * (size.x * size.y) as u64 * storage.light_bytes();
-        (rays as u64 * storage.interval_bytes()).max(fluence)
+    /// The largest buffer a grid of `size` needs, in bytes. It must fit the
+    /// device's `max_buffer_size` and `max_storage_buffer_binding_size`: see
+    /// [`fits`](Self::fits).
+    pub fn largest_buffer(size: UVec2, settings: GridSettings, storage: Storage) -> u64 {
+        let shapes = Shape::all(size, settings);
+        let levels = || 0..=top_level(size.max_element());
+        let most = |values: fn(Shape, u32) -> Option<u32>| {
+            let all = levels().flat_map(|n| shapes.iter().filter_map(move |&s| values(s, n)));
+            all.max().map_or(0, u64::from)
+        };
+        let light_bytes = storage.light_bytes_with(settings);
+        let cells = u64::from(size.x) * u64::from(size.y);
+        (most(Shape::rays) * storage.interval_bytes_with(settings))
+            .max(most(Shape::cones) * light_bytes)
+            .max(cells * fluence_parts(settings) * light_bytes)
+    }
+
+    /// Whether a device with `limits` can make every texture and buffer that a
+    /// grid of `size` needs. Its memory can still be too small for them all:
+    /// they add up to [`memory`](Self::memory), and no device says how much it
+    /// has.
+    pub fn fits(
+        size: UVec2,
+        settings: GridSettings,
+        storage: Storage,
+        limits: &wgpu::Limits,
+    ) -> bool {
+        // More cells than this and there are more values than a shader can
+        // count.
+        const MOST_CELLS: u64 = 1 << 28;
+        let most_bytes = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size);
+        size.max_element() <= limits.max_texture_dimension_2d
+            && u64::from(size.x) * u64::from(size.y) <= MOST_CELLS
+            && Self::largest_buffer(size, settings, storage) <= most_bytes
     }
 
     /// Every buffer's and texture's size added up, in bytes, without the

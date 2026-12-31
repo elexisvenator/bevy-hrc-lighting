@@ -25,7 +25,8 @@ pub(super) fn build(app: &mut App) {
 ///
 /// - The cell size is the power of two of world units nearest to
 ///   [`pixels_per_cell`](Self::pixels_per_cell) screen pixels, within
-///   [`cell_sizes`](Self::cell_sizes). It changes only once the zoom is a
+///   [`cell_sizes`](Self::cell_sizes), or bigger if there'd be more than
+///   [`most_cells`](Self::most_cells). It changes only once the zoom is a
 ///   little past halfway to the next, so zooming back and forth across the
 ///   line doesn't flip it.
 /// - Each grid is centred on the camera to the nearest
@@ -68,8 +69,16 @@ pub struct LightFollow {
     /// Screen pixels a cell should cover, between this over √2 and this
     /// times √2.
     pub pixels_per_cell: f32,
-    /// The smallest and largest cell size, in world units: powers of two.
+    /// The smallest and largest cell size, in world units, either way round:
+    /// powers of two.
     pub cell_sizes: (f32, f32),
+    /// The most cells to give a grid for the sake of its
+    /// [`range`](GridLighting::range). Zooming in makes cells smaller, so it takes
+    /// more of them to reach as far past the screen, four times as many each time
+    /// they halve. Past this many they stay bigger instead, so light gets blockier
+    /// up close but reaches as far. By default it's as many as a grid 2048 cells
+    /// a side has, which take about half a gigabyte of the GPU's memory.
+    pub most_cells: u32,
     /// Cells of grid past each side of the viewport, to bring in light from
     /// lamps just off screen. Only without a [`range`](GridLighting::range): with one, the
     /// range in cells rounded up to a power of two is the margin.
@@ -89,8 +98,10 @@ pub struct LightFollow {
 }
 
 /// The two grids that light a [`LightFollow`] camera. The plugin adds it,
-/// once it knows the camera's viewport, and despawns the grids when it goes.
+/// once it knows the camera's viewport, and despawns the grids when it goes. A
+/// clone of the camera gets grids of its own.
 #[derive(Component, Debug, Reflect)]
+#[component(clone_behavior = Ignore)]
 #[reflect(Component, Debug)]
 pub struct LightFollowGrids {
     #[entities]
@@ -116,14 +127,15 @@ impl LightFollowGrids {
 }
 
 impl Default for LightFollow {
-    /// Four screen pixels a cell, cells from 1/16 to 64 world units, a margin
-    /// of 32 cells, moving in steps of 16 and crossfading over a quarter of a
-    /// second, for a camera that stays upright.
+    /// Four screen pixels a cell, cells from 1/16 to 64 world units, up to 2048
+    /// by 2048 of them, a margin of 32 cells, moving in steps of 16 and
+    /// crossfading over a quarter of a second, for a camera that stays upright.
     fn default() -> Self {
         Self {
             lighting: GridLighting::default(),
             pixels_per_cell: 4.0,
             cell_sizes: (1.0 / 16.0, 64.0),
+            most_cells: 2048 * 2048,
             margin: 32,
             step: 16,
             turns: false,
@@ -145,7 +157,8 @@ impl LightFollow {
     /// screen pixel: the power of two nearest to
     /// [`pixels_per_cell`](Self::pixels_per_cell) pixels, within
     /// [`cell_sizes`](Self::cell_sizes). With a `current` size, that's kept until
-    /// the zoom is a little past halfway to the next.
+    /// the zoom is a little past halfway to the next. The grids' cells are bigger
+    /// where these would take more than [`most_cells`](Self::most_cells).
     pub fn cell_size_for(&self, world_per_pixel: f32, current: Option<f32>) -> f32 {
         follow_cell_size(
             world_per_pixel,
@@ -153,6 +166,25 @@ impl LightFollow {
             self.cell_sizes,
             current,
         )
+    }
+
+    /// `cell_size`, or bigger if a grid for a `viewport` would have more than
+    /// [`most_cells`](Self::most_cells) and bigger cells would make them fewer.
+    fn affordable(&self, viewport: UVec2, mut cell_size: f32) -> f32 {
+        let cells = |cell_size| {
+            self.size_for(viewport, cell_size)
+                .as_u64vec2()
+                .element_product()
+        };
+        let largest = self.cell_sizes.0.max(self.cell_sizes.1);
+        while cells(cell_size) > u64::from(self.most_cells) {
+            let bigger = cell_size * 2.0;
+            if bigger > largest || cells(bigger) >= cells(cell_size) {
+                break;
+            }
+            cell_size = bigger;
+        }
+        cell_size
     }
 
     /// Cells across and down for a grid of `cell_size` following a camera with a
@@ -191,7 +223,10 @@ fn follow_cell_size(
         Some(current) if (current.log2() - ideal).abs() <= 0.5 + HYSTERESIS => current.log2(),
         _ => snapped,
     };
-    level.exp2().clamp(smallest, largest)
+    // Whichever way round they were given.
+    level
+        .exp2()
+        .clamp(smallest.min(largest), smallest.max(largest))
 }
 
 /// Cells across and down for a grid that covers `viewport` pixels at the
@@ -291,6 +326,7 @@ fn follow_cameras(
 
         let Some(mut state) = state else {
             let cell_size = follow.cell_size_for(world_per_pixel, None);
+            let cell_size = follow.affordable(viewport, cell_size);
             // Both alike, so their engines are built together.
             let grids = [(); 2].map(|_| {
                 commands
@@ -310,6 +346,7 @@ fn follow_cameras(
         state.fading = (state.fading - time.delta_secs()).max(0.0);
         let shown_cell = state.cells[state.current];
         let wanted = follow.cell_size_for(world_per_pixel, Some(shown_cell));
+        let wanted = follow.affordable(viewport, wanted);
         // A change waits for the last crossfade to finish.
         if wanted != shown_cell && state.fading == 0.0 {
             let next = 1 - state.current;
@@ -533,6 +570,81 @@ mod tests {
             // The first frame spawns them.
             assert_eq!(placed(&app, camera).0, Vec2::new(x, 0.0));
         }
+    }
+
+    /// However far a camera zooms in, a range never brings grids more cells than
+    /// they may have, and they still reach past the screen. Without a range,
+    /// bigger cells wouldn't make them fewer.
+    #[test]
+    fn zooming_in_with_a_range_keeps_grids_affordable() {
+        let mut follow = follow();
+        follow.lighting.range = Some(400.0);
+        let viewport = UVec2::new(1920, 1080);
+        let (mut coarser, mut shown) = (false, None);
+        for zoom in 0..=64 {
+            let world_per_pixel = (-zoom as f32 / 8.0).exp2();
+            let wanted = follow.cell_size_for(world_per_pixel, shown);
+            let cell = follow.affordable(viewport, wanted);
+            coarser |= cell > wanted;
+            let size = follow.size_for(viewport, cell);
+            assert!(size.element_product() <= follow.most_cells, "{size}");
+            let past = (size.as_vec2() * cell - viewport.as_vec2() * world_per_pixel) / 2.0;
+            assert!(past.min_element() >= 400.0, "{past} past, at 2^{zoom}/8");
+            assert_eq!(follow.cell_size_for(world_per_pixel, Some(cell)), wanted);
+            shown = Some(cell);
+        }
+        assert!(coarser);
+        follow.lighting.range = None;
+        follow.most_cells = 1;
+        assert_eq!(follow.affordable(viewport, 1.0), 1.0);
+    }
+
+    /// The camera's grids are those.
+    #[test]
+    fn grids_have_no_more_cells_than_they_may() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(400));
+        let mut follow = follow();
+        follow.lighting.range = Some(1000.0);
+        follow.most_cells = 512 * 512;
+        app.world_mut().entity_mut(camera).insert(follow);
+        app.update();
+        app.update();
+        assert_eq!(placed(&app, camera).1, 8.0);
+        for grid in grids(&mut app) {
+            let size = app.world().get::<LightGrid>(grid).unwrap().size;
+            assert!(size.element_product() <= 512 * 512, "{size}");
+        }
+    }
+
+    #[test]
+    fn cell_sizes_can_be_either_way_round() {
+        let backwards = LightFollow {
+            cell_sizes: (64.0, 1.0),
+            ..follow()
+        };
+        for (zoom, cell) in [(0.01, 1.0), (1.0, 4.0), (1000.0, 64.0)] {
+            assert_eq!(backwards.cell_size_for(zoom, None), cell);
+        }
+    }
+
+    /// A clone of a camera has its own grids, and takes only those with it.
+    #[test]
+    fn clones_have_grids_of_their_own() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(40));
+        app.world_mut().entity_mut(camera).insert(follow());
+        app.update();
+        let first = grids(&mut app);
+        let clone = app.world_mut().entity_mut(camera).clone_and_spawn();
+        app.update();
+        assert_eq!(grids(&mut app).len(), 4);
+        assert!(first.contains(&shown(&app, camera)));
+        assert!(!first.contains(&shown(&app, clone)));
+        app.world_mut().despawn(clone);
+        app.update();
+        assert_eq!(grids(&mut app), first);
+        assert!(first.contains(&shown(&app, camera)));
     }
 
     /// A camera that turns has grids that cover its view at any angle, at the

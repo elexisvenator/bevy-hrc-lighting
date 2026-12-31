@@ -44,6 +44,9 @@
 //!
 //! [`Core2dSystems::EarlyPostProcess`]: bevy::core_pipeline::Core2dSystems
 
+// The docs link to `LitSprite`, which is only there with `sprites`.
+#![cfg_attr(not(feature = "sprites"), allow(rustdoc::broken_intra_doc_links))]
+
 /// Compiles the readme's example.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
@@ -63,6 +66,8 @@ use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+#[cfg(feature = "sprites")]
+use bevy::sprite_render::SpriteRenderPlugin;
 
 pub use follow::{LightFollow, LightFollowGrids};
 pub use hrc_lighting::gpu::Background;
@@ -102,12 +107,17 @@ pub mod prelude {
 ///
 /// On a server, with no renderer (`MinimalPlugins`, say), it only registers its
 /// components for reflection: a game can add it, and spawn lamps and walls, the
-/// same as anywhere.
+/// same as anywhere. With images but no `SpriteRenderPlugin`, as in some tests,
+/// only [`LitSprite`]s do nothing.
 pub struct LightingPlugin;
 
 /// Says that [`LightingPlugin`] found something to render with.
 #[derive(Resource)]
-struct Renders;
+struct Renders {
+    /// And something to draw sprites with.
+    #[cfg(feature = "sprites")]
+    sprites: bool,
+}
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
@@ -132,13 +142,20 @@ impl Plugin for LightingPlugin {
         if !app.world().contains_resource::<Assets<Image>>() {
             return;
         }
-        app.insert_resource(Renders);
+        #[cfg(feature = "sprites")]
+        let sprites = app.is_plugin_added::<SpriteRenderPlugin>();
+        app.insert_resource(Renders {
+            #[cfg(feature = "sprites")]
+            sprites,
+        });
         app.add_plugins(ExtractComponentPlugin::<RadianceCascades2d>::default());
         follow::build(app);
         mask::build(app);
         surfaces::build(app);
         #[cfg(feature = "sprites")]
-        lit_sprite::build(app);
+        if sprites {
+            lit_sprite::build(app);
+        }
         checks::build(app);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render::build(render_app);
@@ -146,9 +163,14 @@ impl Plugin for LightingPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        let world = app.world();
+        let renders = app.world().get_resource::<Renders>();
+        let too_soon = renders.is_none() && app.world().contains_resource::<Assets<Image>>();
+        #[cfg(feature = "sprites")]
+        let too_soon = too_soon
+            || renders.is_some_and(|renders| !renders.sprites)
+                && app.is_plugin_added::<SpriteRenderPlugin>();
         assert!(
-            world.contains_resource::<Renders>() || !world.contains_resource::<Assets<Image>>(),
+            !too_soon,
             "add LightingPlugin after DefaultPlugins: when it was added there was nothing to render with"
         );
     }
@@ -165,6 +187,7 @@ impl Plugin for LightingPlugin {
 /// app.add_systems(PostUpdate, chase_player.before(LightingSystems::Follow));
 /// ```
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LightingSystems {
     /// In [`PostUpdate`], before [`CameraUpdateSystems`]: the cameras and images
     /// for [`LightMask`] and [`LightSurfaces`] are made, and matched to the
@@ -182,6 +205,12 @@ pub enum LightingSystems {
     /// [`LitSprite`] are matched to its sprite. Change either before this. Without
     /// the `sprites` feature there's nothing in it.
     Sprites,
+    /// In the render world's [`RenderGraph`],
+    /// before any camera draws: the grids are lit. Write the images of a
+    /// [`LightCanvas`] on the GPU before this, as a smoke simulation might, and
+    /// they light the same frame. A canvas whose images the GPU can write is
+    /// drawn anew every frame.
+    Light,
     /// In the render world's [`Core2d`](bevy::core_pipeline::Core2d), within
     /// [`Core2dSystems::EarlyPostProcess`]: the light is put on the camera's
     /// image. A pass of your own sees the image unlit before this and lit
@@ -223,7 +252,8 @@ pub struct LightGrid {
     /// Cells across (`x`) and down (`y`): each a power of two of at least
     /// 4, or a multiple of 64 (see [`valid_side`](hrc_lighting::scene::valid_side)).
     /// A grid shaped like the screen costs much less than a square one
-    /// that covers it.
+    /// that covers it. One too big for the GPU isn't lit, with a warning, but it
+    /// can run out of memory first: a grid of 4096 by 4096 takes about 2 GB.
     pub size: UVec2,
     /// World units per cell.
     pub cell_size: f32,
@@ -267,8 +297,9 @@ pub struct GridLighting {
     /// Direct sunlight, or none.
     pub sun: Option<LightSun>,
     /// Light bounced off walls and media from frame to frame, or
-    /// none: see [`Bounce`]. Best with [`direction`](Self::direction); albedo
-    /// comes from shapes' [`albedo`](Shape::albedo) and
+    /// none: see [`Bounce`]. It needs [`direction`](Self::direction) to look
+    /// right: without, walls can only guess how much of the light beside them
+    /// falls on them. Albedo comes from shapes' [`albedo`](Shape::albedo) and
     /// [`LightCanvasAlbedo`]s, scattering from shapes'
     /// [`scatter`](Shape::scatter) and canvases' emission alpha.
     pub bounce: Option<Bounce>,
@@ -913,6 +944,28 @@ mod tests {
         world.spawn((LightGrid::default(), LightShape::default()));
         #[cfg(feature = "sprites")]
         world.spawn(LitSprite::default());
+        for _ in 0..3 {
+            app.update();
+        }
+    }
+
+    /// So can a test that has images but draws nothing.
+    #[test]
+    fn an_app_with_only_images_can_have_the_plugin() {
+        let mut app = App::new();
+        let images = bevy::image::ImagePlugin::default();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            images,
+            LightingPlugin,
+        ));
+        app.finish();
+        app.cleanup();
+        let world = app.world_mut();
+        world.spawn((Camera2d, LightFollow::default(), LightMask::default()));
+        #[cfg(feature = "sprites")]
+        world.spawn((Sprite::default(), LitSprite::default()));
         for _ in 0..3 {
             app.update();
         }

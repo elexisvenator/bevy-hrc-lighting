@@ -96,12 +96,23 @@ impl LightMaterial {
     /// for each unit of length it crosses (per channel, so it can tint). Emits
     /// nothing. The unit is a cell in a [`Scene`], and a world unit in a
     /// [`Shape`](crate::shapes::Shape), where a pane 4 thick lets
-    /// `transmittance` to the power of 4 through.
+    /// `transmittance` to the power of 4 through: see [`glass`](Self::glass).
     pub fn medium(transmittance: impl Rgb) -> Self {
         Self {
             emission: Vec3::ZERO,
             absorption: -transmittance.rgb().max(Vec3::splat(f32::MIN_POSITIVE)).ln(),
         }
+    }
+
+    /// Glass that lets `transmittance` of the light through a pane `thickness`
+    /// across, so windows look the same however thick they are: light that
+    /// crosses at a slant goes through more, and loses more. Draw the pane that
+    /// thick: [`Shape::at_least`](crate::shapes::Shape::at_least) can make it
+    /// thicker, and so darker.
+    pub fn glass(transmittance: impl Rgb, thickness: f32) -> Self {
+        let mut glass = Self::medium(transmittance);
+        glass.absorption /= thickness.max(1e-6);
+        glass
     }
 
     /// A glow that adds `emission` per unit length and blocks nothing (hot
@@ -392,6 +403,21 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pane of glass lets the same light through, however thick it is.
+    #[test]
+    fn glass_goes_by_its_thickness() {
+        let tint = Vec3::new(0.9, 0.5, 1.0);
+        for thickness in [0.05, 1.0, 12.0] {
+            let glass = LightMaterial::glass(tint, thickness);
+            let through = (-glass.absorption * thickness).exp();
+            assert!(through.abs_diff_eq(tint, 1e-6), "{through}");
+            assert_eq!(glass.emission, Vec3::ZERO);
+        }
+        assert_eq!(LightMaterial::glass(tint, 1.0), LightMaterial::medium(tint));
+        let none = LightMaterial::glass(Vec3::ZERO, 0.0).absorption;
+        assert!(none.is_finite(), "{none}");
+    }
 
     #[test]
     #[should_panic(expected = "powers of two")]

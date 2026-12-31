@@ -219,6 +219,10 @@ impl Shape {
     /// Together the triangles cover each cell once. Those of a lamp are a
     /// little less solid along the cuts, which its light hardly shows (by 2%
     /// in it, and up to 9% right beside a corner); [`Shape::rect`] has none.
+    ///
+    /// [`at_least`](Self::at_least) does nothing for triangles, so a wall much
+    /// thinner than a cell lets light through. Make thin walls of
+    /// [`Shape::line`]s or [`Shape::rect`]s.
     pub fn polygon(points: &[Vec2], material: LightMaterial) -> Vec<Self> {
         triangles(points)
             .into_iter()
@@ -301,7 +305,8 @@ impl Shape {
         }
     }
 
-    /// The shape drawn at least `cells` wide.
+    /// The shape drawn at least `cells` wide, if it's a capsule or a rectangle:
+    /// see [`min_width`](Self::min_width).
     #[must_use]
     pub fn at_least(self, cells: f32) -> Self {
         Self {

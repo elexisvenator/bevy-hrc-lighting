@@ -121,6 +121,8 @@ For bounce light, give `LightFollow::new` a `GridLighting` with `direction: Ligh
 
 The prelude holds what most games use, and the rest is at the top of the crate. The engine isn't: for its own API, add [`hrc_lighting`](crates/hrc_lighting) to your dependencies.
 
+Coming from 0.1? [UPGRADING.md](UPGRADING.md) lists what has a new name.
+
 Good to know in a bigger game:
 
 - **Find your camera by something of its own**, such as `With<LightFollow>` or `With<RadianceCascades2d>`. `LightMask` and `LightSurfaces` add helper cameras that have a `Camera2d` too, so a `Single<_, With<Camera2d>>` stops matching. In the same way `LitSprite` adds children with sprites of their own, which `Without<LitSpriteMap>` leaves out of a query.

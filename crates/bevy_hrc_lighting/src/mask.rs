@@ -11,7 +11,7 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::DebandDither;
 
-use super::surfaces::{drawn_image, fit_image, match_scale};
+use super::surfaces::{drawn_image, draws_into, fit_image, match_scale};
 use super::{LightView, LightingSystems, RadianceCascades2d};
 
 pub(super) fn build(app: &mut App) {
@@ -58,6 +58,7 @@ impl Default for LightMask {
 /// The image a camera's [`LightMask`] is rendered into: red is how much of
 /// each pixel is lit. The plugin adds it.
 #[derive(Component, Clone, Debug, ExtractComponent, Reflect)]
+#[component(clone_behavior = Ignore)]
 #[extract_app(RenderApp)]
 #[reflect(Component, Debug, Clone)]
 pub struct LightMaskImage(pub Handle<Image>);
@@ -68,14 +69,36 @@ pub struct LightMaskImage(pub Handle<Image>);
 #[reflect(Component, Debug)]
 pub struct LightMaskCamera;
 
-/// Gives each camera with a new [`LightMask`] its image and the camera that
-/// renders it. The image is a pixel until [`fit_masks`] knows the viewport.
+/// Gives each camera with a [`LightMask`] its image and the camera that renders
+/// it, unless it has them: it's new, or a clone, or loaded, or has lost its
+/// children. The image is a pixel until [`fit_masks`] knows the viewport.
 fn add_mask_cameras(
     mut commands: Commands,
-    cameras: Query<(Entity, &Camera, &LightMask), Without<LightMaskImage>>,
+    cameras: Query<(
+        Entity,
+        &Camera,
+        &LightMask,
+        Option<&LightMaskImage>,
+        Option<&Children>,
+    )>,
+    masks: Query<&RenderTarget, With<LightMaskCamera>>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    for (entity, camera, mask) in &cameras {
+    for (entity, camera, mask, image, children) in &cameras {
+        let drawn_by = children
+            .into_iter()
+            .flatten()
+            .filter_map(|&child| Some((child, masks.get(child).ok()?)));
+        if image.is_some_and(|LightMaskImage(image)| {
+            drawn_by
+                .clone()
+                .any(|(_, target)| draws_into(target, image))
+        }) {
+            continue;
+        }
+        for (child, _) in drawn_by {
+            commands.entity(child).try_despawn();
+        }
         let image = images.add(drawn_image(TextureFormat::Rgba8Unorm));
         commands
             .entity(entity)
@@ -210,6 +233,81 @@ mod tests {
         }
         resize(&mut app, camera, UVec2::new(50, 30));
         assert_eq!(image_size(&app, camera), UVec2::new(50, 30));
+    }
+
+    /// Whether `camera` has a mask that a child of its own draws.
+    fn masked(app: &mut App, camera: Entity) -> bool {
+        let world = app.world_mut();
+        let mut masks = world.query_filtered::<(&RenderTarget, &ChildOf), With<LightMaskCamera>>();
+        let targets: Vec<&RenderTarget> = masks
+            .iter(world)
+            .filter(|(_, child_of)| child_of.parent() == camera)
+            .map(|(target, _)| target)
+            .collect();
+        let image = &world.get::<LightMaskImage>(camera).expect("no image").0;
+        targets.len() == 1 && draws_into(targets[0], image)
+    }
+
+    /// A camera whose children were taken away gets its mask back.
+    #[test]
+    fn masks_lost_are_made_again() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(40));
+        app.world_mut().entity_mut(camera).insert(mask(1));
+        app.update();
+        assert!(masked(&mut app, camera));
+        let kept = app.world().get::<LightMaskImage>(camera).unwrap().0.clone();
+        app.update();
+        assert_eq!(app.world().get::<LightMaskImage>(camera).unwrap().0, kept);
+        app.world_mut().entity_mut(camera).despawn_children();
+        app.update();
+        app.update();
+        assert!(masked(&mut app, camera));
+        assert_eq!(image_size(&app, camera), UVec2::splat(40));
+    }
+
+    /// A clone has a mask of its own, whether or not its children came along.
+    #[test]
+    fn clones_have_masks_of_their_own() {
+        for linked in [false, true] {
+            let mut app = app(build);
+            let camera = camera(&mut app, UVec2::splat(40));
+            app.world_mut().entity_mut(camera).insert(mask(1));
+            app.update();
+            let clone = app
+                .world_mut()
+                .entity_mut(camera)
+                .clone_and_spawn_with_opt_out(move |builder| {
+                    builder.linked_cloning(linked);
+                });
+            app.update();
+            assert!(masked(&mut app, camera));
+            assert!(masked(&mut app, clone));
+            let image = |camera| &app.world().get::<LightMaskImage>(camera).unwrap().0;
+            assert_ne!(image(camera), image(clone));
+        }
+    }
+
+    /// Loaded from a scene, a camera's image is only a handle to nothing, whether
+    /// or not the camera that drew it was saved too.
+    #[test]
+    fn loaded_cameras_get_their_masks() {
+        for with_child in [false, true] {
+            let mut app = app(build);
+            let camera = camera(&mut app, UVec2::splat(40));
+            let image = Handle::<Image>::default();
+            let world = app.world_mut();
+            world
+                .entity_mut(camera)
+                .insert((mask(1), LightMaskImage(image.clone())));
+            if with_child {
+                let target = RenderTarget::Image(image.into());
+                world.spawn((LightMaskCamera, Camera2d, target, ChildOf(camera)));
+            }
+            app.update();
+            app.update();
+            assert!(masked(&mut app, camera));
+        }
     }
 
     #[test]

@@ -218,8 +218,8 @@ struct Known {
     unsized_sprites: EntityHashSet,
 }
 
-/// Gives [`LitSprite`]s their maps when they're new, and brings the maps up
-/// to date when the sprite changes, or what decides its size or layers does.
+/// Gives [`LitSprite`]s their maps when they're new or have lost them, and
+/// brings the maps up to date when the sprite changes, or what decides its size or layers does.
 #[allow(clippy::too_many_arguments)]
 fn update_maps(
     mut commands: Commands,
@@ -228,8 +228,9 @@ fn update_maps(
         Ref<LitSprite>,
         Option<Ref<Sprite>>,
         Option<Ref<Anchor>>,
-        Option<&Children>,
+        Option<Ref<Children>>,
     )>,
+    mut childless: RemovedComponents<Children>,
     maps: Query<&LitSpriteMap>,
     cameras: Query<&LightSurfaces>,
     layouts: Res<Assets<TextureAtlasLayout>>,
@@ -255,6 +256,7 @@ fn update_maps(
         })
         .collect();
     let waiting = std::mem::take(unsized_sprites);
+    let childless: EntityHashSet = childless.read().collect();
     for (entity, lit, sprite, anchor, children) in &sprites {
         let changed = lit.is_changed()
             || sprite.as_ref().is_some_and(|s| {
@@ -263,6 +265,9 @@ fn update_maps(
             || anchor.as_ref().is_some_and(|a| a.is_changed())
             || (new_layers && lit.layers.is_none())
             || waiting.contains(&entity)
+            // It may have lost its maps.
+            || children.as_ref().is_some_and(|c| c.is_changed())
+            || childless.contains(&entity)
             // Its size may have changed.
             || (!modified.is_empty()
                 && lit.size.is_none()
@@ -285,9 +290,8 @@ fn update_maps(
 
         for map in SurfaceMap::ALL {
             let child = children
-                .into_iter()
-                .flatten()
-                .copied()
+                .iter()
+                .flat_map(|children| children.iter())
                 .find(|&child| maps.get(child).is_ok_and(|m| m.0 == map));
             let (Some(size), Some(layers), Some(image)) =
                 (size, map.layers(layers), lit.image(map))
@@ -412,6 +416,28 @@ mod tests {
         let first = found.next();
         assert_eq!(found.next(), None, "two maps of a kind");
         first
+    }
+
+    /// A sprite that loses its maps gets them back, and keeps its other children.
+    #[test]
+    fn maps_lost_are_made_again() {
+        let mut app = app();
+        let lit = lit(&mut app);
+        let sprite = app.world_mut().spawn(lit).id();
+        app.update();
+        let has = |app: &App| {
+            [SurfaceMap::Normals, SurfaceMap::Emissive].map(|map| child(app, sprite, map).is_some())
+        };
+        assert_eq!(has(&app), [true; 2]);
+        app.world_mut().entity_mut(sprite).despawn_children();
+        app.update();
+        app.update();
+        assert_eq!(has(&app), [true; 2]);
+        let normals = child(&app, sprite, SurfaceMap::Normals).unwrap();
+        app.world_mut().despawn(normals);
+        app.update();
+        app.update();
+        assert_eq!(has(&app), [true; 2]);
     }
 
     fn material(app: &App, sprite: Entity) -> TurnedMap {

@@ -52,7 +52,12 @@ pub(super) fn build(render_app: &mut SubApp) {
             Render,
             (prepare_engines, prepare_pipelines).in_set(RenderSystems::Prepare),
         )
-        .add_systems(RenderGraph, run_engines.before(camera_driver))
+        .add_systems(
+            RenderGraph,
+            run_engines
+                .in_set(LightingSystems::Light)
+                .before(camera_driver),
+        )
         .add_systems(
             Core2d,
             composite
@@ -333,6 +338,13 @@ impl GridEngines {
             .map(|gpu| &gpu.engine)
     }
 
+    /// Takes away the engine of `entity`'s grid, if it has one.
+    fn drop_grid(&mut self, entity: Entity) {
+        if let Some(gpu) = self.grids.remove(&entity) {
+            self.retire(gpu);
+        }
+    }
+
     fn spare(&mut self, size: UVec2, settings: GridSettings) -> Option<GridGpu> {
         let index = self
             .spares
@@ -359,8 +371,7 @@ fn prepare_engines(
         .copied()
         .collect();
     for entity in gone {
-        let gpu = engines.grids.remove(&entity).expect("listed above");
-        engines.retire(gpu);
+        engines.drop_grid(entity);
     }
     for (entity, grid) in &grids.0 {
         if !valid_side(grid.size.x) || !valid_side(grid.size.y) {
@@ -368,14 +379,24 @@ fn prepare_engines(
                 "LightGrid sides must be powers of two (at least 4) or multiples of {SIDE_STEP}, not {}",
                 grid.size
             );
+            engines.drop_grid(*entity);
+            continue;
+        }
+        let storage = Storage::best(&adapter);
+        if !HrcEngine::fits(grid.size, grid.settings, storage, &device.limits()) {
+            warn_once!(
+                "a LightGrid of {} cells is more than this GPU can make, so what it lights shows unlit. Give it fewer, bigger cells",
+                grid.size
+            );
+            engines.drop_grid(*entity);
             continue;
         }
         let stale = engines
             .grids
             .get(entity)
             .is_none_or(|gpu| gpu.size != grid.size || gpu.settings != grid.settings);
-        if stale && let Some(old) = engines.grids.remove(entity) {
-            engines.retire(old);
+        if stale {
+            engines.drop_grid(*entity);
         }
         if stale && let Some(mut gpu) = engines.spare(grid.size, grid.settings) {
             gpu.lit = false;
@@ -384,7 +405,6 @@ fn prepare_engines(
             engines.grids.insert(*entity, gpu);
         } else if stale {
             let device = device.wgpu_device();
-            let storage = Storage::best(&adapter);
             // Grids alike, as `LightFollow`'s pairs are, share what they
             // work in: they're lit one after the other.
             let engine = match engines.alike(grid.size, grid.settings) {
