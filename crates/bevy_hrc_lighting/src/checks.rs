@@ -2,6 +2,7 @@
 //! of what lighting can do is off until asked for, and some of it needs
 //! more than one thing set, on the grid, the camera or elsewhere.
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 
@@ -35,6 +36,7 @@ enum Problem {
     ShadowsNeedLength,
     SunNeedsSpace,
     AimNeedsAimed,
+    OnNoGridsLayers,
     #[cfg(feature = "sprites")]
     SpriteNeedsLayers,
     #[cfg(feature = "sprites")]
@@ -77,6 +79,9 @@ impl Problem {
             Self::AimNeedsAimed => {
                 "this aimed shape shines all round: no grid's lighting has aimed on"
             }
+            Self::OnNoGridsLayers => {
+                "this shape or LightLayer is in no grid: its RenderLayers have none in common with any LightGrid's. LightFollow's grids have their camera's, and without RenderLayers both are on layer 0"
+            }
             #[cfg(feature = "sprites")]
             Self::SpriteNeedsLayers => {
                 "a map of this LitSprite isn't drawn: there are no layers for that kind. Give the camera LightSurfaces with some, or set LitSprite::layers"
@@ -104,6 +109,8 @@ type OnCameras = Or<(
     With<LightSurfaces>,
 )>;
 
+type IsDrawn = Or<(With<LightShape>, With<LightShapes>, With<LightLayer>)>;
+
 #[allow(clippy::too_many_arguments)]
 fn find_problems(
     mut problems: ResMut<Problems>,
@@ -123,6 +130,8 @@ fn find_problems(
     shapes: Query<(Entity, &LightShape)>,
     several: Query<(Entity, &LightShapes)>,
     layers: Query<(), With<LightLayer>>,
+    drawn: Query<(Entity, Option<&RenderLayers>), IsDrawn>,
+    draws: Query<Option<&RenderLayers>, With<LightGrid>>,
     #[cfg(feature = "sprites")] sprites: Query<(Entity, &LitSprite, Has<Sprite>)>,
     #[cfg(feature = "sprites")] surfaces: Query<&LightSurfaces>,
 ) {
@@ -171,6 +180,17 @@ fn find_problems(
         for (entity, shape) in shapes() {
             if shape.aim.is_some() && !aimed {
                 found.push((entity, Problem::AimNeedsAimed));
+            }
+        }
+    }
+    if !draws.is_empty() {
+        let usual = RenderLayers::default();
+        let any = draws.iter().fold(RenderLayers::none(), |any, layers| {
+            any.union(layers.unwrap_or(&usual))
+        });
+        for (entity, layers) in &drawn {
+            if !any.intersects(layers.unwrap_or(&usual)) {
+                found.push((entity, Problem::OnNoGridsLayers));
             }
         }
     }
@@ -503,6 +523,31 @@ mod tests {
             world.spawn(sprite(None, Some(1)));
         });
         assert_eq!(found, [Problem::SpriteNeedsSize]);
+    }
+
+    #[test]
+    fn shapes_on_no_grids_layers_are_warned_about() {
+        let layer = RenderLayers::layer;
+        let lamp = || LightShape::default();
+        let grid = || grid(LightDirection::None);
+        // With no grids yet, or with one that has some of its layers.
+        for grids in [vec![], vec![layer(0)], vec![layer(3), layer(0).with(1)]] {
+            let found = warned(|world| {
+                world.spawn(lamp());
+                world.spawn_batch(grids.into_iter().map(move |on| (grid(), on)));
+            });
+            assert_eq!(found, []);
+        }
+        let found = warned(|world| {
+            world.spawn((lamp(), layer(1)));
+            world.spawn(grid());
+        });
+        assert_eq!(found, [Problem::OnNoGridsLayers]);
+        let found = warned(|world| {
+            world.spawn(lamp());
+            world.spawn((grid(), layer(1)));
+        });
+        assert_eq!(found, [Problem::OnNoGridsLayers]);
     }
 
     /// What's only missing for a moment, as while a level loads, isn't.

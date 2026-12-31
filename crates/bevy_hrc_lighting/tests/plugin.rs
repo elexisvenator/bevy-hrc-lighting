@@ -5,15 +5,18 @@
 //! light, that grids follow a camera and that a light mask lights only its
 //! pixels. Skipped when there is no GPU.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
+use bevy::camera::{Hdr, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
+use bevy::render::error_handler::{RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::render_resource::TextureFormat;
+use bevy::render::renderer::RenderDevice;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
@@ -926,6 +929,120 @@ fn still_grids_notice_changes() {
         bounced[32][47],
         ringed[32][47]
     );
+}
+
+/// A grid draws the lamps, walls and layers that share a render layer with it.
+#[test]
+fn grids_draw_whats_on_their_layers() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    let lamp = LightShape(Shape::disc(
+        Vec2::ZERO,
+        2.5,
+        Material::lamp(Vec3::splat(2.0)),
+    ));
+    let at = |x: f32| Transform::from_xyz(x, 0.0, 0.0);
+    // One either side of a wall, one of them round a lamp of its own.
+    let (left, right) = (RenderLayers::layer(1), RenderLayers::from_layers(&[0, 2]));
+    world.spawn((lamp, at(-16.0), left.clone()));
+    world.spawn((lamp, at(16.0), right.clone()));
+    let wall = Shape::rect(Vec2::ZERO, Vec2::new(4.0, SIZE as f32), Material::wall());
+    world.spawn((LightShapes(vec![wall]), RenderLayers::from_layers(&[1, 2])));
+    // A layer's lamp in the top right corner.
+    let mut scene = Scene::new(8);
+    scene.fill_circle(Vec2::splat(4.0), 2.0, Material::lamp(Vec3::splat(2.0)));
+    let mut images = world.resource_mut::<Assets<Image>>();
+    let layer = LightLayer::from_scene(&scene, Vec2::splat(8.0), &mut images);
+    world.spawn((layer, Transform::from_xyz(26.0, 26.0, 0.0), left.clone()));
+    let grid = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
+    spawn_camera(world, &target, RadianceCascades2d::new(grid));
+
+    // Beside each lamp, away from the wall, then in the corner.
+    let mut shown = |on: Option<RenderLayers>| {
+        let mut grid = app.world_mut().entity_mut(grid);
+        match on {
+            Some(on) => grid.insert(on),
+            None => grid.remove::<RenderLayers>(),
+        };
+        let pixels = capture(&mut app, &target);
+        [pixels[32][10], pixels[32][53], pixels[6][58]]
+    };
+    // On layer 0 by default: the right lamp, and no wall.
+    let [a, b, c] = shown(None);
+    assert!(a > 0.01 && b > 0.1 && c < 0.5, "{a}, {b}, {c}");
+    let [a, b, c] = shown(Some(right));
+    assert!(a < 1e-3 && b > 0.1 && c < 0.5, "{a}, {b}, {c}");
+    let [a, b, c] = shown(Some(left));
+    assert!(a > 0.1 && b > 1e-3 && c > 0.9, "{a}, {b}, {c}");
+    let none = shown(Some(RenderLayers::layer(5)));
+    assert_eq!(none, [0.0; 3]);
+}
+
+/// Without `Hdr`, which a lit camera gets by itself, what isn't too bright looks
+/// the same.
+#[test]
+fn cameras_can_do_without_hdr() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    let world = app.world_mut();
+    lamp_and_wall(world);
+    let grid = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
+    let camera = spawn_camera(world, &target, RadianceCascades2d::new(grid));
+    assert!(app.world().entity(camera).contains::<Hdr>());
+    let with = capture(&mut app, &target);
+    app.world_mut().entity_mut(camera).remove::<Hdr>();
+    let without = capture(&mut app, &target);
+    assert!(with[20][20] > 0.05);
+    for (a, b) in with.iter().flatten().zip(without.iter().flatten()) {
+        assert!((a - b).abs() < 0.01, "{a} with, {b} without");
+    }
+}
+
+/// When the GPU is lost and Bevy is told to carry on with a new one, so does the
+/// lighting. It lights a plain background, as Bevy 0.20 doesn't get its own
+/// sprites and meshes going again.
+#[test]
+fn a_lost_gpu_is_replaced() {
+    let Some((_gpu, mut app, target)) = lit_app() else {
+        return;
+    };
+    static LOST: AtomicU32 = AtomicU32::new(0);
+    app.insert_resource(RenderErrorHandler(|_, _, _| {
+        LOST.fetch_add(1, Ordering::Relaxed);
+        RenderErrorPolicy::Recover(default())
+    }));
+    app.insert_resource(ClearColor(Color::WHITE));
+    let world = app.world_mut();
+    lamp_and_wall(world);
+    let grid = world.spawn(LightGrid::new(UVec2::splat(SIZE), 1.0)).id();
+    let shading = Some(Shading::default());
+    let lit = RadianceCascades2d {
+        shading,
+        ..RadianceCascades2d::new(grid)
+    };
+    world.spawn((
+        Camera2d,
+        RenderTarget::Image(target.clone().into()),
+        Tonemapping::None,
+        lit,
+    ));
+    let before = capture(&mut app, &target);
+    assert!(before[20][20] > 0.05 && before[32][50] < 0.05);
+
+    let device = app.world().resource::<RenderDevice>();
+    device.wgpu_device().destroy();
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(LOST.load(Ordering::Relaxed), 1, "times lost");
+    let after = capture(&mut app, &target);
+    for (a, b) in before.iter().flatten().zip(after.iter().flatten()) {
+        assert!((a - b).abs() < 0.01, "{a} before, {b} after");
+    }
+    assert_eq!(LOST.load(Ordering::Relaxed), 1, "times lost");
 }
 
 /// A room walled with square tiles on one entity, with its lamp, keeps all

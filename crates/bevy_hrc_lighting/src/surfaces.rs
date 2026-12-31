@@ -60,7 +60,12 @@ pub(super) fn build(app: &mut App) {
 ///
 /// Maps can come, go and change layers at any time, and all go with the
 /// component.
-#[derive(Component, Clone, Debug, Default, PartialEq)]
+///
+/// The camera that draws each has a `Camera2d`, so look for your own camera by
+/// something else: see
+/// [`RadianceCascades2d`](super::RadianceCascades2d#finding-the-camera).
+#[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, Clone, PartialEq)]
 pub struct LightSurfaces {
     pub normals: Option<RenderLayers>,
     pub material: Option<RenderLayers>,
@@ -88,7 +93,8 @@ impl LightSurfaces {
 }
 
 /// Which of [`LightSurfaces`]' maps a child camera draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Debug, Clone, PartialEq)]
 pub enum SurfaceMap {
     Normals,
     Material,
@@ -133,13 +139,15 @@ impl SurfaceMap {
 
 /// The images a camera's [`LightSurfaces`] are drawn into, in
 /// [`SurfaceMap`] order; the plugin adds it.
-#[derive(Component, Clone, Debug, ExtractComponent)]
+#[derive(Component, Clone, Debug, ExtractComponent, Reflect)]
 #[extract_app(RenderApp)]
+#[reflect(Component, Debug, Clone)]
 pub struct LightSurfaceImages(pub [Option<Handle<Image>>; 4]);
 
 /// A camera that draws one of a lit camera's [`LightSurfaces`] maps, on a
 /// child of the lit camera so it pans and zooms with it.
-#[derive(Component, Debug)]
+#[derive(Component, Debug, Reflect)]
+#[reflect(Component, Debug)]
 pub struct LightSurfaceCamera(pub SurfaceMap);
 
 /// A pixel of `format` for a camera to draw into, with nothing kept on the

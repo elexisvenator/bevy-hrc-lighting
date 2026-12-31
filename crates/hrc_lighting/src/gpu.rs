@@ -5,6 +5,7 @@
 //! [`Headless`] and [`textures`] run it with no window, for tests,
 //! examples and benchmarks.
 
+mod buffers;
 mod engine;
 mod headless;
 pub mod paint;
@@ -13,6 +14,8 @@ pub mod shaders;
 pub mod textures;
 mod view;
 
+#[doc(hidden)]
+pub use buffers::filled_buffer;
 pub use engine::{
     Bounce, DIRECTION_FORMAT, Dispatch, HrcEngine, Inputs, Outputs, Pass, Storage, TAG_FORMAT,
     direction_texture, unpack_light,

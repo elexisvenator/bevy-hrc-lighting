@@ -52,8 +52,10 @@ The idea and the algorithm are theirs. This project has no connection with them,
 - Images as light sources and blockers, for simulated smoke, painted maps or ships that turn (`LightLayer`)
 - Grids that follow the camera and change resolution as it zooms (`LightFollow`)
 - Masks for what's lit and what's left as drawn (`LightMask`)
+- Different light for a minimap or a second view, with Bevy's `RenderLayers`
 - Sprites that carry their own surface maps (`LitSprite`)
 - Works with HDR, bloom and tonemapping
+- Takes Bevy's colours, shows in inspectors, and can be saved in scenes and written in `bsn!`
 - Only what's on screen is lit, and nothing is worked out again while nothing changes
 
 ## Pictures
@@ -91,7 +93,6 @@ bevy_hrc_lighting = { version = "0.1", default-features = false }
 ```
 
 ```rust
-use bevy::camera::Hdr;
 use bevy::prelude::*;
 use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
 
@@ -104,7 +105,7 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     // A camera lit by grids that follow it.
-    commands.spawn((Camera2d, Hdr, LightFollow::default()));
+    commands.spawn((Camera2d, LightFollow::default()));
     // Something to light: any sprite will do.
     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
     // A wall and a lamp.
@@ -117,6 +118,13 @@ fn setup(mut commands: Commands) {
 ```
 
 For bounce light, give `LightFollow::new` a `GridLighting` with `direction: LightDirection::Mean` and `bounce: Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`. If something does nothing for want of another setting, a warning in the log says which.
+
+Good to know in a bigger game:
+
+- **Find your camera by something of its own**, such as `With<LightFollow>` or `With<RadianceCascades2d>`. `LightMask` and `LightSurfaces` add helper cameras that have a `Camera2d` too, so a `Single<_, With<Camera2d>>` stops matching.
+- **Lit cameras get `Hdr`**, as light goes above 1. If a second camera draws over the same window, give it `Hdr` as well.
+- **`RenderLayers` count.** Lamps and walls light only the grids that share a layer with them, and the grids of a `LightFollow` have their camera's layers.
+- **A server can add the plugin too.** Without a renderer (`MinimalPlugins`) it does nothing, and lamps and walls are just components. Anywhere else, add it after `DefaultPlugins`.
 
 Then look at the examples:
 
@@ -166,6 +174,7 @@ It prints the time of each pass. `cargo run --release -p hrc_lighting --example 
 - A slight cross shape round lamps, a few percent, which comes with the method.
 - Very small lamps (under about 8 cells) shimmer as they move unless you make them steady, with `Shape::steady()`.
 - The first time a grid size or setting is used on a machine, its shaders take a few seconds to compile. After that it's milliseconds.
+- If the graphics driver restarts and your game asks Bevy to recover, the lighting does. But Bevy 0.20's own sprites and 2D meshes didn't when we tried it.
 - Only tested on one NVIDIA GPU, with Vulkan on Windows. It should run wherever wgpu has compute shaders; reports are welcome.
 
 [The design doc](docs/design.md) has more on these, and on how it all works.
@@ -176,7 +185,7 @@ Being clear about where this came from:
 
 - **Claude wrote it.** Nearly all of the code, shaders, tests and documentation here, this page included, was written by Claude (Opus 5.5 and 5.6), Anthropic's AI model, using [Claude Code](https://claude.com/claude-code). Every commit to the lighting code had it as a co-author.
 - **A person directed it.** Ben Edwards chose what to build, judged how it looked, asked for changes and decided what to keep. Don't take that as a line-by-line human review of the code.
-- **How it's checked.** By tests more than by reading: a brute-force CPU version sets what the light should be, a CPU transcription of the paper is checked against that, and the GPU engine is checked against the transcription. About 175 tests cover the engine and the plugin.
+- **How it's checked.** By tests more than by reading: a brute-force CPU version sets what the light should be, a CPU transcription of the paper is checked against that, and the GPU engine is checked against the transcription. About 250 tests cover the engine and the plugin.
 - **What to make of that.** It's new and little used so far. Read the parts you depend on, and expect the API to change before 1.0.
 
 Contributions are welcome whether or not AI helped. If it did, please say so.

@@ -36,8 +36,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 use glam::{IVec2, UVec2, Vec3};
-use wgpu::util::{BufferInitDescriptor, DeviceExt};
+use wgpu::util::BufferInitDescriptor;
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBindingType,
@@ -47,6 +49,7 @@ use wgpu::{
     TextureDimension, TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
 };
 
+use super::buffers::filled_buffer;
 use super::runs::{self, Cascade, Runs};
 use super::shaders;
 use super::view::{Area, Cover};
@@ -408,11 +411,14 @@ impl RunTable {
         let (steps, whole, mut words, room) = Self::whole(shape, keep);
         let first = words.len() as u32 / 2;
         words.resize(2 * (first + KEPT_VIEWS as u32 * room) as usize, 0);
-        let buffer = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("hrc runs"),
-            contents: &u32s_to_bytes(&words),
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        });
+        let buffer = filled_buffer(
+            device,
+            &BufferInitDescriptor {
+                label: Some("hrc runs"),
+                contents: &u32s_to_bytes(&words),
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            },
+        );
         Self {
             cascade: shape.cascade(),
             steps,
@@ -724,6 +730,11 @@ pub struct HrcEngine {
 /// the same texture from frame to frame; [`Outputs::previous`] says where
 /// the grid was.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub struct Bounce {
     /// Multiplies what walls reflect: 1 is as physics has it, a wall
     /// lit by radiance L giving back albedo × L.
@@ -1114,16 +1125,22 @@ impl HrcEngine {
                 Arc::new(Working::new(device, size, settings, storage, keep)),
             ),
         };
-        let paths = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("hrc paths"),
-            contents: &floats_to_bytes(&path_table()),
-            usage: BufferUsages::UNIFORM,
-        });
-        let table = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("hrc cone table"),
-            contents: &floats_to_bytes(&cone_table(size, &EdgeRing::dark())),
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        });
+        let paths = filled_buffer(
+            device,
+            &BufferInitDescriptor {
+                label: Some("hrc paths"),
+                contents: &floats_to_bytes(&path_table()),
+                usage: BufferUsages::UNIFORM,
+            },
+        );
+        let table = filled_buffer(
+            device,
+            &BufferInitDescriptor {
+                label: Some("hrc cone table"),
+                contents: &floats_to_bytes(&cone_table(size, &EdgeRing::dark())),
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            },
+        );
         let Working {
             rays,
             cones,
@@ -1244,11 +1261,14 @@ impl HrcEngine {
         let sun_light = uniform("hrc sun light", SUN_LIGHT_BYTES);
 
         let held = [Area::all(size); 4];
-        let held_light = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("hrc held light"),
-            contents: &held_bytes(held, IVec2::ZERO, Area::all(size)),
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        });
+        let held_light = filled_buffer(
+            device,
+            &BufferInitDescriptor {
+                label: Some("hrc held light"),
+                contents: &held_bytes(held, IVec2::ZERO, Area::all(size)),
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            },
+        );
         let p = params();
         let resolve_step = Step {
             pass: Pass::Resolve,
@@ -1274,11 +1294,14 @@ impl HrcEngine {
         let no_tags = cell_texture(device, "hrc no tags", UVec2::ONE, TAG_FORMAT)
             .create_view(&Default::default());
         let lobes = settings.aimed.then(|| {
-            device.create_buffer_init(&BufferInitDescriptor {
-                label: Some("hrc lobes"),
-                contents: &lobe_bytes(&[]),
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            })
+            filled_buffer(
+                device,
+                &BufferInitDescriptor {
+                    label: Some("hrc lobes"),
+                    contents: &lobe_bytes(&[]),
+                    usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                },
+            )
         });
         let bounce_params = uniform("hrc bounce", BOUNCE_PARAMS_BYTES);
         // Only written when directional: otherwise a texel to fill the
@@ -1333,11 +1356,10 @@ impl HrcEngine {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         };
         engine.cover(Area::all(size), [Area::all(size); 4], |params, _, bytes| {
-            params
-                .slice(..)
-                .get_mapped_range_mut()
-                .expect("made mapped")
-                .copy_from_slice(bytes);
+            // It's made mapped, unless the device has been lost.
+            if let Ok(mut view) = params.slice(..).get_mapped_range_mut() {
+                view.copy_from_slice(bytes);
+            }
             params.unmap();
         });
         engine
@@ -2057,20 +2079,23 @@ impl HrcEngine {
         let previous = previous.unwrap_or_default();
         let before = self.lit_before;
         // `BounceFrame`: 32 bytes, new each frame, as the bind groups are.
-        let frame = self.device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("hrc prepare frame"),
-            contents: &u32s_to_bytes(&[
-                previous.x as u32,
-                previous.y as u32,
-                flags,
-                0,
-                before.min.x as u32,
-                before.min.y as u32,
-                before.max.x as u32,
-                before.max.y as u32,
-            ]),
-            usage: BufferUsages::UNIFORM,
-        });
+        let frame = filled_buffer(
+            &self.device,
+            &BufferInitDescriptor {
+                label: Some("hrc prepare frame"),
+                contents: &u32s_to_bytes(&[
+                    previous.x as u32,
+                    previous.y as u32,
+                    flags,
+                    0,
+                    before.min.x as u32,
+                    before.min.y as u32,
+                    before.max.x as u32,
+                    before.max.y as u32,
+                ]),
+                usage: BufferUsages::UNIFORM,
+            },
+        );
         let texture = |view| BindingResource::TextureView(view);
         let sunlit = match self.sun {
             Some(_) => self.sunlit_view(),

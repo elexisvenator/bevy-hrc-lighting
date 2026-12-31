@@ -18,12 +18,15 @@ default = ["sprites"]
 sprites = ["bevy/bevy_sprite_render"]
 
 [dependencies]
-hrc_lighting = { workspace = true }
+hrc_lighting = { workspace = true, features = ["bevy"] }
 # Only what the plugin uses: windows, input and the rest are up to the game.
 bevy = { workspace = true, features = ["std", "bevy_log", "bevy_core_pipeline"] }
 half = { workspace = true }
 
 [dev-dependencies]
+# To load a saved scene. Bevy has them already.
+ron = "0.12"
+serde = "1"
 # The sandbox's settings panel and pan camera.
 bevy = { workspace = true, features = ["2d", "ui", "bevy_feathers", "pan_camera"] }
 

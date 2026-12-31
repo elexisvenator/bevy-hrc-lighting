@@ -1030,6 +1030,8 @@ dependencies = [
  "bevy",
  "half",
  "hrc_lighting",
+ "ron",
+ "serde",
  "web-sys",
 ]
 
@@ -3014,6 +3016,8 @@ dependencies = [
 name = "hrc_lighting"
 version = "0.1.0"
 dependencies = [
+ "bevy_color",
+ "bevy_reflect",
  "glam",
  "half",
  "image",

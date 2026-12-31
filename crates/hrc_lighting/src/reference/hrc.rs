@@ -27,6 +27,8 @@ pub mod rays;
 use std::f32::consts::FRAC_PI_2;
 use std::thread;
 
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 use glam::IVec2;
 
 pub use quadrant::{Quadrant, QuadrantView};
@@ -38,6 +40,11 @@ use rays::{centre, ray_angle, ray_levels};
 /// How much an engine keeps of where each cell's light comes from. Each
 /// takes a little more time and memory than the one before.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub enum LightDirection {
     /// Nothing: only how much light there is.
     #[default]

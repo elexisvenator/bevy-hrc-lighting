@@ -22,6 +22,8 @@ use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 use std::ops::Mul;
 
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 use glam::Vec3;
 
 /// How a sort of light spreads: as bright as an ordinary lamp ahead of it,
@@ -101,6 +103,11 @@ impl Lobe {
 /// Wide and soft it's a screen, bright from in front and dark from the side:
 /// 1.5 to each side, all of it fading.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub struct Aim {
     /// The way it shines, in radians anticlockwise from `+x` (up is `+y`).
     pub angle: f32,

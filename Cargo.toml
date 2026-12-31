@@ -17,6 +17,9 @@ hrc_lighting = { path = "crates/hrc_lighting", version = "0.1.0" } # release
 # With no features: the plugin picks its own.
 bevy = { version = "0.20.1", default-features = false }
 glam = "0.33.12" # must match the version Bevy uses
+# Only for the engine's `bevy` feature, which the plugin turns on.
+bevy_color = { version = "0.20.1", default-features = false, features = ["std"] }
+bevy_reflect = { version = "0.20.1", default-features = false, features = ["std", "glam"] }
 # Half floats, for textures. Already in the tree through wgpu.
 half = "2.7"
 # The engine talks to wgpu directly, and under Bevy it runs on Bevy's own

@@ -19,7 +19,8 @@
 //! Shapes and layers are in world units, with materials per world unit (see
 //! [`shapes`](hrc_lighting::shapes)), so a grid can move, grow or change its cell
 //! size without anything being redrawn on the CPU. Every grid draws every
-//! shape and layer that falls inside it.
+//! shape and layer that falls inside it and shares a render layer with it (see
+//! [`LightGrid`]).
 //!
 //! Most features are off until asked for, and some need more than one thing
 //! set. If one does nothing for want of another, a warning says what's
@@ -53,6 +54,7 @@ mod render;
 mod surfaces;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::Hdr;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
@@ -65,18 +67,48 @@ use hrc_lighting::reference::hrc::Settings;
 pub use hrc_lighting::reference::hrc::{LightDirection, Quadrant};
 use hrc_lighting::shapes::Placement;
 pub use hrc_lighting::shapes::{Painting, Shape};
-pub use hrc_lighting::{Aim, Bounce, EdgeRing, Material, Scene};
+pub use hrc_lighting::{Aim, Bounce, EdgeRing, Material, Rgb, Scene};
 #[cfg(feature = "sprites")]
 pub use lit_sprite::{LitSprite, LitSpriteMap, TurnedMap};
 pub use mask::{LightMask, LightMaskCamera, LightMaskImage};
 pub use surfaces::{LightSurfaceCamera, LightSurfaceImages, LightSurfaces, SurfaceMap};
 
 /// Lights 2D cameras with holographic radiance cascades. See the module
-/// docs.
+/// docs. Add it after `DefaultPlugins`.
+///
+/// On a server, with no renderer (`MinimalPlugins`, say), it only registers its
+/// components for reflection: a game can add it, and spawn lamps and walls, the
+/// same as anywhere.
 pub struct LightingPlugin;
+
+/// Says that [`LightingPlugin`] found something to render with.
+#[derive(Resource)]
+struct Renders;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
+        // What these hold is registered with them.
+        app.register_type::<LightGrid>()
+            .register_type::<LightShape>()
+            .register_type::<LightShapes>()
+            .register_type::<LightLayer>()
+            .register_type::<LightLayerSurface>()
+            .register_type::<RadianceCascades2d>()
+            .register_type::<LightFollow>()
+            .register_type::<LightFollowGrids>()
+            .register_type::<LightMask>()
+            .register_type::<LightMaskImage>()
+            .register_type::<LightMaskCamera>()
+            .register_type::<LightSurfaces>()
+            .register_type::<LightSurfaceImages>()
+            .register_type::<LightSurfaceCamera>();
+        #[cfg(feature = "sprites")]
+        app.register_type::<LitSprite>()
+            .register_type::<LitSpriteMap>();
+        if !app.world().contains_resource::<Assets<Image>>() {
+            return;
+        }
+        app.insert_resource(Renders);
         app.add_plugins(ExtractComponentPlugin::<RadianceCascades2d>::default());
         follow::build(app);
         mask::build(app);
@@ -87,6 +119,14 @@ impl Plugin for LightingPlugin {
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render::build(render_app);
         }
+    }
+
+    fn finish(&self, app: &mut App) {
+        let world = app.world();
+        assert!(
+            world.contains_resource::<Renders>() || !world.contains_resource::<Assets<Image>>(),
+            "add LightingPlugin after DefaultPlugins: when it was added there was nothing to render with"
+        );
     }
 }
 
@@ -129,8 +169,32 @@ pub enum LightingSystems {
 
 /// A grid of lighting cells, `size.x` across and `size.y` down, centred on
 /// the entity's translation (rotation and scale are ignored).
-#[derive(Component, Clone, Debug)]
+///
+/// It draws the shapes and layers whose [`RenderLayers`] have one in common with
+/// its own, as Bevy's lights and cameras do, and entities without any are on
+/// layer 0. So a minimap can have a grid of its own, with other lamps. The layers
+/// of the camera that shows it don't matter, but the grids of a [`LightFollow`]
+/// have their camera's.
+///
+/// ```
+/// # use bevy::camera::visibility::RenderLayers;
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::{LightGrid, LightShape, Material, Shape};
+/// # let mut world = World::new();
+/// # let mut commands = world.commands();
+/// const MINIMAP: RenderLayers = RenderLayers::layer(1);
+/// commands.spawn((LightGrid::new(UVec2::splat(128), 8.0), MINIMAP));
+/// // A lamp for the minimap alone, and a wall for it and the world.
+/// let lamp = Material::lamp(Color::WHITE);
+/// commands.spawn((LightShape(Shape::disc(Vec2::ZERO, 8.0, lamp)), MINIMAP));
+/// let wall = Shape::rect(Vec2::ZERO, Vec2::new(64.0, 8.0), Material::wall());
+/// commands.spawn((LightShape(wall), RenderLayers::from_layers(&[0, 1])));
+/// ```
+///
+/// [`RenderLayers`]: bevy::camera::visibility::RenderLayers
+#[derive(Component, Clone, Debug, Reflect)]
 #[require(Transform)]
+#[reflect(Component, Default, Debug, Clone)]
 pub struct LightGrid {
     /// Cells across (`x`) and down (`y`): each a power of two of at least
     /// 4, or a multiple of 64 (see [`valid_side`](hrc_lighting::scene::valid_side)).
@@ -161,7 +225,8 @@ pub struct LightGrid {
 /// };
 /// commands.spawn((Camera2d, LightFollow::new(lighting)));
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Reflect)]
+#[reflect(Default, Debug, Clone)]
 pub struct GridLighting {
     /// What fills every cell before shapes and layers are drawn: usually
     /// nothing ([`Background::EMPTY`]), or open space round a hull
@@ -210,7 +275,8 @@ pub struct GridLighting {
     /// [`direction`](Self::direction) for it: without, everything is lit. On by
     /// default.
     pub only_seen: bool,
-    /// Debug: light from one quadrant only.
+    /// Debug: light from one quadrant only. Not reflected.
+    #[reflect(ignore)]
     pub only_quadrant: Option<Quadrant>,
 }
 
@@ -247,6 +313,14 @@ impl GridLighting {
             direction: self.direction,
             aimed: self.aimed,
         }
+    }
+}
+
+impl Default for LightGrid {
+    /// 256 cells each way, a world unit each, with nothing in them but what
+    /// shapes and layers draw.
+    fn default() -> Self {
+        Self::new(UVec2::splat(256), 1.0)
     }
 }
 
@@ -293,7 +367,8 @@ impl LightGrid {
 ///     ..default()
 /// };
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Debug, Clone, PartialEq)]
 pub struct LightSun {
     /// The way towards the sun, in the world: [`Dir2::Y`] for one at the top
     /// of the screen, whose shadows fall down it. [`Dir2::from_angle`] makes
@@ -311,10 +386,10 @@ pub struct LightSun {
 
 impl LightSun {
     /// A sun that way, whose light the floor doesn't bounce.
-    pub fn new(towards: Dir2, light: Vec3) -> Self {
+    pub fn new(towards: Dir2, light: impl Rgb) -> Self {
         Self {
             towards,
-            light,
+            light: light.rgb(),
             bounce: 0.0,
         }
     }
@@ -333,12 +408,17 @@ impl LightSun {
 /// An image of what the scene shows of itself, over a world rectangle,
 /// row 0 at the top: a float image of any size, sampled bilinearly.
 /// [`glow_image`] makes one.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Reflect)]
+#[reflect(Debug, Clone)]
 pub struct GlowImage {
     pub image: Handle<Image>,
     pub min: Vec2,
     pub max: Vec2,
 }
+
+/// A `Handle` isn't `Unpin`, as Bevy's sign that a type can't be made in `bsn!`
+/// from its `Default`. What holds this one can: it has none by default.
+impl Unpin for GlowImage {}
 
 /// Something that lights or blocks light, in its entity's frame: its
 /// points move, turn and scale with the entity's `GlobalTransform` (a
@@ -369,10 +449,22 @@ pub struct GlowImage {
 /// }));
 /// ```
 ///
+/// Lamps can be any of Bevy's colours. Light has no brightest, so multiply a
+/// linear one to say how bright:
+///
+/// ```
+/// # use bevy::color::palettes::tailwind;
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::Material;
+/// let amber = Material::lamp(LinearRgba::from(tailwind::AMBER_300) * 20.0);
+/// let green_glass = Material::medium(Color::srgb(0.6, 0.95, 0.7));
+/// ```
+///
 /// On one grid at a time there's room for 256 sorts of beam, by how wide and
 /// soft they are; past that, lamps get the one most like theirs.
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Component, Clone, Copy, Debug, Default, Reflect)]
 #[require(Transform, Visibility)]
+#[reflect(Component, Default, Debug, Clone)]
 pub struct LightShape(pub Shape);
 
 /// Any number of shapes in one entity's frame, each as a [`LightShape`] is:
@@ -394,8 +486,9 @@ pub struct LightShape(pub Shape);
 ///     .map(|shape| shape.with_open(-1.0))
 ///     .collect();
 /// ```
-#[derive(Component, Clone, Debug, Default)]
+#[derive(Component, Clone, Debug, Default, Reflect)]
 #[require(Transform, Visibility)]
+#[reflect(Component, Default, Debug, Clone)]
 pub struct LightShapes(pub Vec<Shape>);
 
 impl FromIterator<Shape> for LightShapes {
@@ -437,8 +530,9 @@ impl FromIterator<Shape> for LightShapes {
 ///     }
 /// }
 /// ```
-#[derive(Component, Clone, Debug)]
+#[derive(Component, Clone, Debug, Reflect, FromTemplate)]
 #[require(Transform, Visibility)]
+#[reflect(Component, Debug, Clone)]
 pub struct LightLayer {
     /// Emission in `.rgb`, row 0 at the top, and scattering in `.a` (glowing
     /// fog, with [`Bounce`] on), per world unit.
@@ -498,11 +592,13 @@ impl LightLayer {
 /// size of its others, albedo in `.rgb` (linear, so an sRGB image is fine)
 /// and how much of each texel has that surface in `.a`. On the layer's
 /// entity.
-#[derive(Component, Clone, Debug)]
+#[derive(Component, Clone, Debug, Reflect, FromTemplate)]
+#[reflect(Component, Debug, Clone)]
 pub struct LightLayerSurface(pub Handle<Image>);
 
 /// What a lit camera shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Default, Debug, Clone, PartialEq)]
 pub enum LightView {
     /// Colour × light, plus glow: the normal view.
     #[default]
@@ -519,7 +615,8 @@ pub enum LightView {
 }
 
 /// How the light is brought from cells to pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Default, Debug, Clone, PartialEq)]
 pub enum Upscale {
     /// Each pixel takes its cell's light: blocky.
     Nearest,
@@ -531,12 +628,33 @@ pub enum Upscale {
     WallAware,
 }
 
-/// Lights a 2D camera with a [`LightGrid`]. Light values above 1 are
-/// normal, so give the camera `Hdr` (and `Bloom` and tonemapping to taste).
-#[derive(Component, Clone, Debug, ExtractComponent)]
+/// Lights a 2D camera with a [`LightGrid`]. Light values above 1 are normal, so
+/// it gives the camera [`Hdr`] (`Bloom` and tonemapping are up to you). To do
+/// without, remove `Hdr` once the camera is spawned: anything brighter than 1 is
+/// then cut off. Cameras that draw over the same window or image, one on top of
+/// another, must all have it or none.
+///
+/// # Finding the camera
+///
+/// [`LightMask`] and [`LightSurfaces`] each draw their maps with cameras of their
+/// own, on children of this one, which have a `Camera2d` too. So a query for the
+/// only `Camera2d` stops matching once a camera has either. Look for something
+/// that only your camera has, such as this:
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::RadianceCascades2d;
+/// fn shake(mut camera: Single<&mut Transform, With<RadianceCascades2d>>) {
+///     camera.translation.x += 1.0;
+/// }
+/// ```
+#[derive(Component, Clone, Debug, ExtractComponent, Reflect)]
 #[extract_app(RenderApp)]
+#[require(Hdr)]
+#[reflect(Component, Default, Debug, Clone)]
 pub struct RadianceCascades2d {
     /// The entity with the [`LightGrid`].
+    #[entities]
     pub grid: Entity,
     pub view: LightView,
     pub upscale: Upscale,
@@ -567,7 +685,8 @@ pub struct RadianceCascades2d {
 /// the plane, so highlights are never quite sharp: with [`lean`](Self::lean)
 /// surfaces shine as if at least 0.2 rough, without it 0.4. Bumps a few
 /// pixels across blur theirs more, so they don't flicker as things move.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Default, Debug, Clone, PartialEq)]
 pub struct Shading {
     /// How high light stands over what it lights, for every metre it is
     /// away across the plane: low lights rake across bumps, showing them
@@ -758,7 +877,196 @@ fn half_floats_with_alpha(values: &[Vec3], alpha: impl Fn(usize) -> f32) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    use bevy::camera::visibility::RenderLayers;
+    use bevy::ecs::entity::EntityHashMap;
+    use bevy::ecs::reflect::ReflectComponent;
+    use bevy::world_serialization::{DynamicWorld, serde::WorldDeserializer};
+
     use super::*;
+
+    /// A server has no images or renderer. Spawning what's lit is no different
+    /// there.
+    #[test]
+    fn a_server_can_have_the_plugin() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, LightingPlugin));
+        app.finish();
+        app.cleanup();
+        let world = app.world_mut();
+        world.spawn((Camera2d, LightFollow::default(), LightMask::default()));
+        world.spawn((LightGrid::default(), LightShape::default()));
+        #[cfg(feature = "sprites")]
+        world.spawn(LitSprite::default());
+        for _ in 0..3 {
+            app.update();
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "add LightingPlugin after DefaultPlugins")]
+    fn the_plugin_says_if_its_added_too_soon() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, LightingPlugin, AssetPlugin::default()))
+            .init_asset::<Image>();
+        app.finish();
+    }
+
+    /// Inspectors can show and change every component, and make those that need
+    /// nothing given.
+    #[test]
+    fn components_are_reflected() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, LightingPlugin));
+        let registry = app.world().resource::<AppTypeRegistry>().read();
+        let has = |name: &str, default: bool| {
+            let path = registry
+                .get_with_short_type_path(name)
+                .unwrap_or_else(|| panic!("{name} isn't registered"));
+            assert!(path.data::<ReflectComponent>().is_some(), "{name}");
+            assert_eq!(path.data::<ReflectDefault>().is_some(), default, "{name}");
+        };
+        for name in [
+            "LightGrid",
+            "LightShape",
+            "LightShapes",
+            "RadianceCascades2d",
+            "LightFollow",
+            "LightMask",
+            "LightSurfaces",
+            #[cfg(feature = "sprites")]
+            "LitSprite",
+        ] {
+            has(name, true);
+        }
+        for name in [
+            "LightLayer",
+            "LightLayerSurface",
+            "LightFollowGrids",
+            "LightMaskImage",
+            "LightMaskCamera",
+            "LightSurfaceImages",
+            "LightSurfaceCamera",
+            #[cfg(feature = "sprites")]
+            "LitSpriteMap",
+        ] {
+            has(name, false);
+        }
+    }
+
+    /// What's saved in a scene comes back as it was, and still lit by its own grid.
+    #[test]
+    fn lights_can_be_saved_and_loaded() {
+        use serde::de::DeserializeSeed;
+
+        let new = || {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default(), LightingPlugin));
+            app
+        };
+        let mut shape = Shape::rect(Vec2::ONE, Vec2::new(4.0, 2.0), Material::lamp(Vec3::ONE));
+        shape = shape.with_albedo(Vec3::X).aimed(Aim::default());
+        let mut grid = LightGrid::new(UVec2::new(64, 128), 0.5);
+        grid.lighting.edge = EdgeRing::from_fn(8, Vec3::splat);
+        grid.lighting.sun = Some(LightSun::new(Dir2::NORTH_WEST, Vec3::ONE));
+        grid.lighting.bounce = Some(Bounce::default());
+        grid.lighting.direction = LightDirection::MeanAndSpread;
+        let mut saved = World::new();
+        saved.insert_resource(new().world().resource::<AppTypeRegistry>().clone());
+        let lit_by = saved
+            .spawn((grid.clone(), LightShapes(vec![shape; 2])))
+            .id();
+        saved.spawn(RadianceCascades2d {
+            shading: Some(Shading::default()),
+            ..RadianceCascades2d::new(lit_by)
+        });
+        let registry = saved.resource::<AppTypeRegistry>().clone();
+        let registry = registry.read();
+        let text = DynamicWorld::from_world(&saved)
+            .serialize(&registry)
+            .unwrap();
+
+        let mut app = new();
+        // So that nothing has the entity it had.
+        app.world_mut().spawn_batch([(); 10]);
+        let mut text = ron::Deserializer::from_str(&text).unwrap();
+        let loaded = WorldDeserializer {
+            type_registry: &registry,
+            load_from_path: &mut app.world().resource::<AssetServer>().clone(),
+        };
+        let loaded = loaded.deserialize(&mut text).unwrap();
+        let mut entities = EntityHashMap::default();
+        loaded
+            .write_to_world(app.world_mut(), &mut entities)
+            .unwrap();
+        let world = app.world_mut();
+        let camera = world.query::<&RadianceCascades2d>().single(world).unwrap();
+        assert_eq!(camera.shading, Some(Shading::default()));
+        assert_ne!(camera.grid, lit_by);
+        let lit_by = world.entity(camera.grid);
+        assert_eq!(lit_by.get::<LightShapes>().unwrap().0, [shape; 2]);
+        let loaded = lit_by.get::<LightGrid>().unwrap();
+        assert_eq!(format!("{loaded:?}"), format!("{grid:?}"));
+    }
+
+    /// Bevy's colours are taken as the light they stand for.
+    #[test]
+    fn bevys_colours_can_be_light() {
+        let orange = Color::srgb(1.0, 0.5, 0.0);
+        let linear = orange.to_linear();
+        let light = Vec3::new(linear.red, linear.green, linear.blue);
+        assert!((light.y - 0.214).abs() < 1e-3, "{light}");
+        assert_eq!(Material::lamp(orange), Material::lamp(light));
+        assert_eq!(Material::glow(linear * 3.0), Material::glow(light * 3.0));
+        assert_eq!(Material::medium(orange), Material::medium(light));
+        assert_eq!(EdgeRing::uniform(orange), EdgeRing::uniform(light));
+        assert_eq!(LightSun::new(Dir2::Y, orange).light, light);
+        assert_eq!(
+            LightShape::default().0.with_albedo(orange).albedo,
+            Some(light)
+        );
+        let hue = Hsla::from(orange);
+        assert!(Material::glow(hue).emission.distance(light) < 1e-4);
+    }
+
+    /// Bevy's scene macro can fill in parts of components, with the rest as
+    /// their defaults.
+    #[test]
+    fn components_go_in_bsn() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_asset::<Image>();
+        let entity = app
+            .world_mut()
+            .spawn_scene(bsn! {
+                LightGrid { cell_size: 2.0 }
+                LightShape(Shape { material: {Material::wall()}, min_width: 1.0 })
+                LightMask { layers: {RenderLayers::layer(3)} }
+                RadianceCascades2d { exposure: 2.0 }
+                LightFollow { step: 32, lighting: GridLighting { aimed: true } }
+            })
+            .unwrap()
+            .id();
+        let entity = app.world().entity(entity);
+        let grid = entity.get::<LightGrid>().unwrap();
+        assert_eq!((grid.cell_size, grid.size), (2.0, UVec2::splat(256)));
+        assert!(grid.lighting.blur);
+        let shape = entity.get::<LightShape>().unwrap().0;
+        assert_eq!(shape.material, Material::wall());
+        assert_eq!(
+            (shape.min_width, shape.outline),
+            (1.0, Shape::default().outline)
+        );
+        let lit = entity.get::<RadianceCascades2d>().unwrap();
+        assert_eq!((lit.exposure, lit.glow), (2.0, 1.0));
+        assert!(entity.contains::<Hdr>());
+        let follow = entity.get::<LightFollow>().unwrap();
+        assert_eq!((follow.step, follow.margin), (32, 32));
+        assert!(follow.lighting.aimed && follow.lighting.near_field);
+    }
 
     /// The same lighting reaches as far, and floors in the sun send back as
     /// much, whatever the cells.

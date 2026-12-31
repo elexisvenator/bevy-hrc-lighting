@@ -43,10 +43,18 @@
 
 use glam::{IVec2, UVec2, Vec2, Vec3};
 
-use crate::{Lobe, Tag};
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
+
+use crate::{Lobe, Rgb, Tag};
 
 /// What one cell is made of.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub struct Material {
     /// Radiance added per unit length, RGB.
     pub emission: Vec3,
@@ -75,27 +83,27 @@ impl Material {
 
     /// A lamp that shines with `radiance`: a dense block whose source
     /// function is `radiance`.
-    pub fn lamp(radiance: Vec3) -> Self {
+    pub fn lamp(radiance: impl Rgb) -> Self {
         Self {
-            emission: radiance * Self::LAMP_ABSORPTION,
+            emission: radiance.rgb() * Self::LAMP_ABSORPTION,
             absorption: Vec3::splat(Self::LAMP_ABSORPTION),
         }
     }
 
     /// Glass, smoke or anything that lets `transmittance` of the light
     /// through per cell crossed (per channel, so it can tint). Emits nothing.
-    pub fn medium(transmittance: Vec3) -> Self {
+    pub fn medium(transmittance: impl Rgb) -> Self {
         Self {
             emission: Vec3::ZERO,
-            absorption: -transmittance.max(Vec3::splat(f32::MIN_POSITIVE)).ln(),
+            absorption: -transmittance.rgb().max(Vec3::splat(f32::MIN_POSITIVE)).ln(),
         }
     }
 
     /// A glow that adds `emission` per unit length and blocks nothing (hot
     /// gas, the blueprint's glowing linework).
-    pub const fn glow(emission: Vec3) -> Self {
+    pub fn glow(emission: impl Rgb) -> Self {
         Self {
-            emission,
+            emission: emission.rgb(),
             absorption: Vec3::ZERO,
         }
     }

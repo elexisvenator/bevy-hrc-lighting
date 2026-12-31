@@ -4,7 +4,6 @@
 //! cargo run -p bevy_hrc_lighting --example minimal
 //! ```
 
-use bevy::camera::Hdr;
 use bevy::prelude::*;
 use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
 
@@ -28,7 +27,7 @@ fn setup(mut commands: Commands) {
 
     // A camera lit by grids that follow it, with a cell every 4 pixels.
     // Light values above 1 are normal, so it's HDR.
-    commands.spawn((Camera2d, Hdr, LightFollow::default()));
+    commands.spawn((Camera2d, LightFollow::default()));
 
     // Something in the way...
     commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));

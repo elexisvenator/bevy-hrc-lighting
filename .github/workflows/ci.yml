@@ -39,8 +39,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The examples and tests turn on more of Bevy, which would hide a feature
       # that the plugin needs and doesn't ask for.
-      - name: Check the plugin alone, with sprites and without
+      - name: Check the engine and the plugin alone, with sprites and without
         run: |
+          cargo clippy -p hrc_lighting --all-targets --locked -- -D warnings
+          cargo clippy -p hrc_lighting --lib --features bevy --locked -- -D warnings
           cargo clippy -p bevy_hrc_lighting --lib --locked -- -D warnings
           cargo clippy -p bevy_hrc_lighting --lib --locked --no-default-features -- -D warnings
       # These machines have no GPU, so the tests that need one skip

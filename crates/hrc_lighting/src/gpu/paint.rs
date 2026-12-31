@@ -12,8 +12,10 @@
 //! more, over the cells round them: how solid those are now, and then the
 //! lamps, less what's behind a wall.
 
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 use glam::{Affine2, UVec2, Vec2};
-use wgpu::util::{BufferInitDescriptor, DeviceExt};
+use wgpu::util::BufferInitDescriptor;
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BlendComponent, BlendFactor, BlendOperation,
     BlendState, Buffer, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites,
@@ -23,6 +25,7 @@ use wgpu::{
     TextureView, VertexState,
 };
 
+use super::buffers::filled_buffer;
 use super::{Inputs, TAG_FORMAT, shaders};
 use crate::Material;
 use crate::shapes::{GridShape, Placement, ShapeKind, footprint};
@@ -40,6 +43,11 @@ const SOLID_FORMAT: TextureFormat = TextureFormat::R16Float;
 /// What fills every cell before anything is drawn: a material per world
 /// unit, and openness.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub struct Background {
     pub material: Material,
     pub open: f32,
@@ -56,6 +64,12 @@ impl Background {
         material: Material::EMPTY,
         open: 1.0,
     };
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self::EMPTY
+    }
 }
 
 /// A layer on the GPU: two textures of materials per world unit (and
@@ -125,11 +139,14 @@ impl Painter {
         let no_surface =
             input_texture(device, "no surface", UVec2::ONE).create_view(&Default::default());
         let [shape_pipeline, layer_pipeline, fading_pipeline] = pipelines(device, true);
-        let grid = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("paint grid"),
-            contents: &floats(&[size.x as f32, size.y as f32, 0.0, 0.0]),
-            usage: BufferUsages::UNIFORM,
-        });
+        let grid = filled_buffer(
+            device,
+            &BufferInitDescriptor {
+                label: Some("paint grid"),
+                contents: &floats(&[size.x as f32, size.y as f32, 0.0, 0.0]),
+                usage: BufferUsages::UNIFORM,
+            },
+        );
         let capacity = 64;
         Self {
             size,
@@ -263,20 +280,23 @@ impl Painter {
             .iter()
             .filter_map(|layer| {
                 let f = footprint(layer.size, layer.over, placement)?;
-                let params = device.create_buffer_init(&BufferInitDescriptor {
-                    label: Some("paint layer"),
-                    contents: &floats(&[
-                        f.origin.x,
-                        f.origin.y,
-                        f.right.x,
-                        f.right.y,
-                        f.down.x,
-                        f.down.y,
-                        placement.cell_size,
-                        0.0,
-                    ]),
-                    usage: BufferUsages::UNIFORM,
-                });
+                let params = filled_buffer(
+                    device,
+                    &BufferInitDescriptor {
+                        label: Some("paint layer"),
+                        contents: &floats(&[
+                            f.origin.x,
+                            f.origin.y,
+                            f.right.x,
+                            f.right.y,
+                            f.down.x,
+                            f.down.y,
+                            placement.cell_size,
+                            0.0,
+                        ]),
+                        usage: BufferUsages::UNIFORM,
+                    },
+                );
                 Some(device.create_bind_group(&BindGroupDescriptor {
                     label: Some("paint layer"),
                     layout: &self.layer_pipeline.get_bind_group_layout(0),

@@ -71,15 +71,20 @@ pub(super) fn build(app: &mut App) {
 /// half. They don't follow its `image_mode`.
 ///
 /// It needs the `sprites` feature, which is on by default.
-#[derive(Component, Clone, Debug, Default)]
+#[derive(Component, Clone, Debug, Default, Reflect, FromTemplate)]
 #[require(Transform, Visibility)]
+#[reflect(Component, Default, Debug, Clone)]
 pub struct LitSprite {
     /// How big the maps are drawn, in world units, if not as big as the
     /// `Sprite`. Without a `Sprite`, nothing is drawn unless this says.
     pub size: Option<Vec2>,
+    #[template(built_in)]
     pub normals: Option<Handle<Image>>,
+    #[template(built_in)]
     pub material: Option<Handle<Image>>,
+    #[template(built_in)]
     pub weather: Option<Handle<Image>>,
+    #[template(built_in)]
     pub emissive: Option<Handle<Image>>,
     /// Which layers each kind of map goes on, if not all those that cameras'
     /// [`LightSurfaces`] draw that kind from: to keep a sprite's maps from some
@@ -100,7 +105,8 @@ impl LitSprite {
 }
 
 /// One of a [`LitSprite`]'s maps, on a child of it.
-#[derive(Component, Debug)]
+#[derive(Component, Debug, Reflect)]
+#[reflect(Component, Debug)]
 pub struct LitSpriteMap(pub SurfaceMap);
 
 /// A normal or material map, turned as it's drawn: see `lit_sprite.wesl`.

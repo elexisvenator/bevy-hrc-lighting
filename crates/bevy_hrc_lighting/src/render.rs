@@ -2,6 +2,7 @@
 //! shapes and layers and lit by its [`HrcEngine`], before the cameras, and
 //! the composite after each lit camera's main pass.
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::Core2dSystems;
 use bevy::core_pipeline::schedule::{Core2d, camera_driver};
 use bevy::math::Affine2;
@@ -15,18 +16,15 @@ use bevy::render::renderer::{
 };
 use bevy::render::texture::{CachedTexture, GpuImage, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
-use bevy::render::{Extract, ExtractSchedule, Render, RenderSystems};
-use hrc_lighting::gpu::wgpu::{
-    self,
-    util::{BufferInitDescriptor, DeviceExt},
-};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderSystems};
+use hrc_lighting::gpu::wgpu::{self, util::BufferInitDescriptor};
 
 use super::{
     Background, LightGrid, LightLayer, LightLayerSurface, LightMaskImage, LightShape, LightShapes,
     LightSurfaceImages, LightView, LightingSystems, RadianceCascades2d, Upscale,
 };
 use hrc_lighting::gpu::textures::output_texture;
-use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, shaders};
+use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, filled_buffer, shaders};
 use hrc_lighting::reference::hrc::{Quadrant, Settings};
 use hrc_lighting::scene::{SIDE_STEP, valid_side};
 use hrc_lighting::shapes::{GridShape, Placement, Shape};
@@ -38,8 +36,9 @@ pub(super) fn build(render_app: &mut SubApp) {
         .init_resource::<ExtractedShapes>()
         .init_resource::<ExtractedLayers>()
         .init_resource::<ImageChanges>()
-        .init_resource::<GridEngines>()
-        .init_resource::<CompositePipelines>()
+        // Made anew if the GPU is lost, with whatever device comes next.
+        .init_gpu_resource::<GridEngines>()
+        .init_gpu_resource::<CompositePipelines>()
         .add_systems(
             ExtractSchedule,
             (
@@ -79,6 +78,8 @@ struct ExtractedGrid {
     bounce: Option<Bounce>,
     only_seen: bool,
     only_quadrant: Option<Quadrant>,
+    /// Those whose shapes and layers it draws.
+    layers: RenderLayers,
 }
 
 impl ExtractedGrid {
@@ -92,10 +93,10 @@ struct ExtractedGrids(HashMap<Entity, ExtractedGrid>);
 
 fn extract_grids(
     mut extracted: ResMut<ExtractedGrids>,
-    grids: Extract<Query<(Entity, &LightGrid, &GlobalTransform)>>,
+    grids: Extract<Query<(Entity, &LightGrid, &GlobalTransform, Option<&RenderLayers>)>>,
 ) {
     extracted.0.clear();
-    for (entity, grid, transform) in &grids {
+    for (entity, grid, transform, layers) in &grids {
         let lighting = &grid.lighting;
         extracted.0.insert(
             entity,
@@ -111,6 +112,7 @@ fn extract_grids(
                 bounce: lighting.bounce,
                 only_seen: lighting.only_seen,
                 only_quadrant: lighting.only_quadrant,
+                layers: layers.cloned().unwrap_or_default(),
             },
         );
     }
@@ -128,7 +130,21 @@ fn into_world(transform: &GlobalTransform) -> Affine2 {
 
 /// Every visible shape, in world units.
 #[derive(Resource, Default)]
-struct ExtractedShapes(Vec<Shape>);
+struct ExtractedShapes {
+    shapes: Vec<Shape>,
+    /// Runs of them on the same layers, and where in `shapes` each ends.
+    runs: Vec<(RenderLayers, usize)>,
+}
+
+impl ExtractedShapes {
+    /// Those with any layer in common with `layers`, in order.
+    fn on(&self, layers: &RenderLayers) -> impl Iterator<Item = &Shape> {
+        let starts = std::iter::once(0).chain(self.runs.iter().map(|&(_, end)| end));
+        let runs = starts.zip(&self.runs);
+        runs.filter(|(_, (on, _))| on.intersects(layers))
+            .flat_map(|(start, &(_, end))| &self.shapes[start..end])
+    }
+}
 
 fn extract_shapes(
     mut extracted: ResMut<ExtractedShapes>,
@@ -139,19 +155,31 @@ fn extract_shapes(
                 Option<&LightShapes>,
                 &GlobalTransform,
                 &InheritedVisibility,
+                Option<&RenderLayers>,
             ),
             Or<(With<LightShape>, With<LightShapes>)>,
         >,
     >,
 ) {
-    extracted.0.clear();
-    for (one, several, transform, visible) in &shapes {
+    let ExtractedShapes {
+        shapes: extracted,
+        runs,
+    } = &mut *extracted;
+    extracted.clear();
+    runs.clear();
+    let usual = RenderLayers::default();
+    for (one, several, transform, visible, layers) in &shapes {
         if visible.get() {
             let into_world = into_world(transform);
             let one = one.map(|shape| &shape.0);
             let several = several.map_or(&[][..], |shapes| &shapes.0);
             let all = one.into_iter().chain(several);
-            extracted.0.extend(all.map(|s| s.transformed(into_world)));
+            extracted.extend(all.map(|s| s.transformed(into_world)));
+            let layers = layers.unwrap_or(&usual);
+            match runs.last_mut() {
+                Some((on, end)) if on == layers => *end = extracted.len(),
+                _ => runs.push((layers.clone(), extracted.len())),
+            }
         }
     }
 }
@@ -162,6 +190,7 @@ struct ExtractedLayer {
     absorption: AssetId<Image>,
     surface: Option<AssetId<Image>>,
     over: Affine2,
+    layers: RenderLayers,
 }
 
 #[derive(Resource, Default)]
@@ -175,17 +204,19 @@ fn extract_layers(
             Option<&LightLayerSurface>,
             &GlobalTransform,
             &InheritedVisibility,
+            Option<&RenderLayers>,
         )>,
     >,
 ) {
     extracted.0.clear();
-    for (layer, surface, transform, visible) in &layers {
+    for (layer, surface, transform, visible, on) in &layers {
         if visible.get() {
             extracted.0.push(ExtractedLayer {
                 emission: layer.emission.id(),
                 absorption: layer.absorption.id(),
                 surface: surface.map(|s| s.0.id()),
                 over: into_world(transform) * Affine2::from_scale(layer.size),
+                layers: on.cloned().unwrap_or_default(),
             });
         }
     }
@@ -500,8 +531,7 @@ fn run_engines(
         let size = grid.size.as_ivec2();
         let mut lobes = Lobes::default();
         let in_grid: Vec<_> = shapes
-            .0
-            .iter()
+            .on(&grid.layers)
             .filter_map(|shape| shape.on_grid(&placement, grid.size, &mut lobes))
             .collect();
         let mut from = LitFrom {
@@ -521,6 +551,7 @@ fn run_engines(
         let gpu_layers: Vec<_> = layers
             .0
             .iter()
+            .filter(|layer| layer.layers.intersects(&grid.layers))
             .filter_map(|layer| {
                 let emission = images.get(layer.emission)?;
                 let absorption = images.get(layer.absorption)?;
@@ -938,25 +969,28 @@ fn composite(
             let glow = grid
                 .glow
                 .and_then(|(id, min, max)| Some((images.get(id)?, min, max)));
-            let uniform = device.create_buffer_init(&BufferInitDescriptor {
-                label: Some("hrc composite"),
-                contents: &composite_uniform(
-                    grid,
-                    extracted,
-                    settings,
-                    glow.map(|(_, min, max)| (min, max)),
-                    mask.is_some(),
-                    weight,
-                    Surfaces {
-                        shares: gpu.settings.directional(),
-                        spreads: gpu.settings.spreads(),
-                        maps: maps.map(|map| map.is_some()),
-                        occluded: occlusion.is_some(),
-                        shadowed: shadows.is_some(),
-                    },
-                ),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+            let uniform = filled_buffer(
+                device,
+                &BufferInitDescriptor {
+                    label: Some("hrc composite"),
+                    contents: &composite_uniform(
+                        grid,
+                        extracted,
+                        settings,
+                        glow.map(|(_, min, max)| (min, max)),
+                        mask.is_some(),
+                        weight,
+                        Surfaces {
+                            shares: gpu.settings.directional(),
+                            spreads: gpu.settings.spreads(),
+                            maps: maps.map(|map| map.is_some()),
+                            occluded: occlusion.is_some(),
+                            shadowed: shadows.is_some(),
+                        },
+                    ),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                },
+            );
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("hrc composite"),
                 layout: &pipeline.get_bind_group_layout(0),

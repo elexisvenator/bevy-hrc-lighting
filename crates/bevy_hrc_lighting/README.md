@@ -5,7 +5,6 @@
 ![A demo scene of nine rooms, each lit differently](https://raw.githubusercontent.com/elexisvenator/bevy-hrc-lighting/main/docs/images/gallery.png)
 
 ```rust,no_run
-use bevy::camera::Hdr;
 use bevy::prelude::*;
 use bevy_hrc_lighting::{LightFollow, LightShape, LightingPlugin, Material, Shape};
 
@@ -18,7 +17,7 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     // A camera lit by grids that follow it.
-    commands.spawn((Camera2d, Hdr, LightFollow::default()));
+    commands.spawn((Camera2d, LightFollow::default()));
     // Something to light: any sprite will do.
     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
     // A wall and a lamp.

@@ -37,20 +37,35 @@ pub(super) fn build(app: &mut App) {
 /// the camera's viewport, just before the camera itself renders. Draw only
 /// the mask on `layers`, and keep the camera's own layers off it. Without
 /// the component the whole view is lit again.
-#[derive(Component, Clone, Debug)]
+///
+/// That child has a `Camera2d`, so look for your own camera by something else: see
+/// [`RadianceCascades2d`](super::RadianceCascades2d#finding-the-camera).
+#[derive(Component, Clone, Debug, Reflect)]
+#[reflect(Component, Default, Debug, Clone)]
 pub struct LightMask {
     pub layers: RenderLayers,
 }
 
+impl Default for LightMask {
+    /// On no layers, so nothing is lit until it's given some.
+    fn default() -> Self {
+        Self {
+            layers: RenderLayers::none(),
+        }
+    }
+}
+
 /// The image a camera's [`LightMask`] is rendered into: red is how much of
 /// each pixel is lit. The plugin adds it.
-#[derive(Component, Clone, Debug, ExtractComponent)]
+#[derive(Component, Clone, Debug, ExtractComponent, Reflect)]
 #[extract_app(RenderApp)]
+#[reflect(Component, Debug, Clone)]
 pub struct LightMaskImage(pub Handle<Image>);
 
 /// The camera that renders a [`LightMask`], on a child of the lit camera so
 /// it pans and zooms with it.
-#[derive(Component, Debug)]
+#[derive(Component, Debug, Reflect)]
+#[reflect(Component, Debug)]
 pub struct LightMaskCamera;
 
 /// Gives each camera with a new [`LightMask`] its image and the camera that

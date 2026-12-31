@@ -229,7 +229,6 @@ fn setup(
     let mut camera = commands.spawn((
         MainCamera,
         Camera2d,
-        Hdr,
         // TonyMcMapface and AgX need the `tonemapping_luts` feature.
         Tonemapping::AcesFitted,
         Bloom::NATURAL,
@@ -282,7 +281,7 @@ fn overlay_camera() -> impl Bundle {
             clear_color: ClearColorConfig::None,
             ..default()
         },
-        // HDR like the main camera, so they share its image; it's tonemapped
+        // HDR like the main camera's lighting, so they share its image; it's tonemapped
         // already.
         Hdr,
         Tonemapping::None,

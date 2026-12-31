@@ -71,10 +71,12 @@
 //! [`Scene::set_open`]). Space is usually the background (`open` 1), and
 //! the hull's fills close it again with `open` −1.
 
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 use glam::{Affine2, IVec2, UVec2, Vec2, Vec3, Vec4};
 
 use crate::sun::{how_open, step_transmittance};
-use crate::{Aim, Lobes, Material, Scene, Tag};
+use crate::{Aim, Lobes, Material, Rgb, Scene, Tag};
 
 /// Where a grid sits in the world: its top left corner and its cell size,
 /// in world units. The world's `+y` is up and the grid's is down (row 0 at
@@ -113,6 +115,11 @@ impl Placement {
 
 /// The outline of a [`Shape`], in world units.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Debug, Clone, PartialEq)
+)]
 #[non_exhaustive]
 pub enum Outline {
     /// Every point within `radius` of the segment from `a` to `b`: a wall, a
@@ -128,6 +135,11 @@ pub enum Outline {
 
 /// Something that lights or blocks light: an outline and what fills it.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub struct Shape {
     pub outline: Outline,
     /// Per world unit (see the module docs).
@@ -159,6 +171,13 @@ pub struct Shape {
     /// `Settings::aimed`. Where two such shapes overlap, the later one has
     /// the cell's light, and so has either over one that shines all round.
     pub aim: Option<Aim>,
+}
+
+impl Default for Shape {
+    /// A disc of radius 1 made of nothing, to fill in from.
+    fn default() -> Self {
+        Self::disc(Vec2::ZERO, 1.0, Material::EMPTY)
+    }
 }
 
 impl Shape {
@@ -224,9 +243,9 @@ impl Shape {
     /// The shape's surface reflecting `albedo` (linear RGB, 0 to 1) of the
     /// light that falls on it, for bounce light.
     #[must_use]
-    pub fn with_albedo(self, albedo: Vec3) -> Self {
+    pub fn with_albedo(self, albedo: impl Rgb) -> Self {
         Self {
-            albedo: Some(albedo),
+            albedo: Some(albedo.rgb()),
             ..self
         }
     }

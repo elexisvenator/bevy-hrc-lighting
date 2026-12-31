@@ -1,6 +1,7 @@
 //! Grids that follow a camera: [`LightFollow`].
 
 use bevy::camera::CameraUpdateSystems;
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 
@@ -56,9 +57,11 @@ pub(super) fn build(app: &mut App) {
 /// or by the camera's `Transform` scale. It can have a parent, and goes by
 /// where that puts it, how it scales it and, with [`turns`](Self::turns), how
 /// it turns it. Its [`RadianceCascades2d`] keeps its view settings; the grids are set for
-/// it. They're in [`LightFollowGrids`], and go with this component.
-#[derive(Component, Clone, Debug)]
+/// it. They're in [`LightFollowGrids`], and go with this component. They have the
+/// camera's [`RenderLayers`], so they draw the shapes and layers that it would.
+#[derive(Component, Clone, Debug, Reflect)]
 #[require(RadianceCascades2d)]
+#[reflect(Component, Default, Debug, Clone)]
 pub struct LightFollow {
     /// What the grids are lit with, and how.
     pub lighting: GridLighting,
@@ -87,8 +90,10 @@ pub struct LightFollow {
 
 /// The two grids that light a [`LightFollow`] camera. The plugin adds it,
 /// once it knows the camera's viewport, and despawns the grids when it goes.
-#[derive(Component, Debug)]
+#[derive(Component, Debug, Reflect)]
+#[reflect(Component, Debug)]
 pub struct LightFollowGrids {
+    #[entities]
     grids: [Entity; 2],
     /// Each grid's cell size.
     cells: [f32; 2],
@@ -230,15 +235,16 @@ fn follow_cameras(
         &Camera,
         &Projection,
         &GlobalTransform,
+        Option<&RenderLayers>,
     )>,
     // Cameras' own transforms and their parents', then the grids', which
     // can't be borrowed at once.
     mut transforms: ParamSet<(
         TransformHelper,
-        Query<(&mut LightGrid, &mut Transform), Without<LightFollow>>,
+        Query<(&mut LightGrid, &mut Transform, &mut RenderLayers), Without<LightFollow>>,
     )>,
 ) {
-    for (entity, follow, state, mut lit, camera, projection, last) in &mut cameras {
+    for (entity, follow, state, mut lit, camera, projection, last, layers) in &mut cameras {
         let (Projection::Orthographic(ortho), Some(viewport)) =
             (projection, camera.physical_viewport_size())
         else {
@@ -267,6 +273,8 @@ fn follow_cameras(
             Transform::from_translation(follow_centre(at, cell_size, follow.step).extend(0.0))
         };
 
+        let layers = layers.cloned().unwrap_or_default();
+
         let Some(mut state) = state else {
             let cell_size = follow_cell_size(
                 world_per_pixel,
@@ -275,8 +283,11 @@ fn follow_cameras(
                 None,
             );
             // Both alike, so their engines are built together.
-            let grids =
-                [(); 2].map(|_| commands.spawn((grid_for(cell_size), place(cell_size))).id());
+            let grids = [(); 2].map(|_| {
+                commands
+                    .spawn((grid_for(cell_size), place(cell_size), layers.clone()))
+                    .id()
+            });
             lit.grid = grids[0];
             lit.crossfade = None;
             commands.entity(entity).try_insert(LightFollowGrids {
@@ -306,9 +317,10 @@ fn follow_cameras(
         let mut grids = transforms.p1();
         for (grid, cell_size) in state.grids.into_iter().zip(state.cells) {
             match grids.get_mut(grid) {
-                Ok((mut grid, mut grid_transform)) => {
+                Ok((mut grid, mut grid_transform, mut grid_layers)) => {
                     *grid = grid_for(cell_size);
                     *grid_transform = place(cell_size);
+                    grid_layers.set_if_neq(layers.clone());
                 }
                 Err(_) => lost = true,
             }
@@ -389,6 +401,28 @@ mod tests {
         app.world_mut().despawn(camera);
         app.update();
         assert_eq!(grids(&mut app), []);
+    }
+
+    /// Its grids draw what's on the camera's layers, and change with them.
+    #[test]
+    fn grids_have_their_cameras_layers() {
+        let mut app = app(build);
+        let camera = camera(&mut app, UVec2::splat(40));
+        app.world_mut().entity_mut(camera).insert(follow());
+        app.update();
+        let both = |app: &mut App, wanted: RenderLayers| {
+            for grid in grids(app) {
+                assert_eq!(app.world().get::<RenderLayers>(grid), Some(&wanted));
+            }
+        };
+        both(&mut app, RenderLayers::layer(0));
+        let minimap = RenderLayers::from_layers(&[2, 70]);
+        app.world_mut().entity_mut(camera).insert(minimap.clone());
+        app.update();
+        both(&mut app, minimap);
+        app.world_mut().entity_mut(camera).remove::<RenderLayers>();
+        app.update();
+        both(&mut app, RenderLayers::layer(0));
     }
 
     /// Done following, a camera keeps a grid of its own that it's been given.

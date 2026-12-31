@@ -5,7 +5,6 @@
 //! cargo run -p bevy_hrc_lighting --example tilemap
 //! ```
 
-use bevy::camera::Hdr;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_hrc_lighting::{LightFollow, LightShape, LightShapes, LightingPlugin, Material, Shape};
@@ -45,7 +44,7 @@ struct Torch;
 
 fn setup(mut commands: Commands) {
     // A cell every 4 pixels.
-    commands.spawn((Camera2d, Hdr, LightFollow::default()));
+    commands.spawn((Camera2d, LightFollow::default()));
 
     let size = Vec2::new(MAP[0].len() as f32, MAP.len() as f32) * TILE;
     // What's drawn is up to the game: here a sprite for the floor, and one
