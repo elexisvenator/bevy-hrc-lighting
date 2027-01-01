@@ -1,9 +1,11 @@
 //! The render world: each [`LightGrid`]'s inputs drawn from the world's
-//! shapes and layers and lit by its [`HrcEngine`], before the cameras, and
+//! shapes and canvases and lit by its [`HrcEngine`], before the cameras, and
 //! the composite after each lit camera's main pass.
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::Core2dSystems;
 use bevy::core_pipeline::schedule::{Core2d, camera_driver};
+use bevy::math::Affine2;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
@@ -14,39 +16,35 @@ use bevy::render::renderer::{
 };
 use bevy::render::texture::{CachedTexture, GpuImage, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
-use bevy::render::{Extract, ExtractSchedule, Render, RenderSystems};
-use hrc_lighting::gpu::wgpu::{
-    self,
-    util::{BufferInitDescriptor, DeviceExt},
-};
+use bevy::render::{Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderSystems};
+use hrc_lighting::gpu::wgpu::{self, util::BufferInitDescriptor};
 
 use super::{
-    Background, LightGrid, LightLayer, LightLayerSurface, LightLobes, LightMaskImage, LightShape,
-    LightSurfaceImages, LightView, RadianceCascades2d, Upscale,
+    Background, LightCanvas, LightCanvasAlbedo, LightGrid, LightMaskImage, LightShape, LightShapes,
+    LightSurfaceImages, LightView, LightingSystems, RadianceCascades2d, Upscale,
 };
 use hrc_lighting::gpu::textures::output_texture;
-use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, shaders};
-use hrc_lighting::reference::hrc::{Quadrant, Settings};
+use hrc_lighting::gpu::{GpuLayer, HrcEngine, Outputs, Painter, Storage, filled_buffer, shaders};
+use hrc_lighting::reference::hrc::{GridSettings, Quadrant};
 use hrc_lighting::scene::{SIDE_STEP, valid_side};
-use hrc_lighting::shapes::{GridShape, Outline, Placement, Shape};
-use hrc_lighting::{Aim, Bounce, EdgeRing, Lobe, Sun};
+use hrc_lighting::shapes::{GridShape, Placement, Shape};
+use hrc_lighting::{Bounce, EdgeRing, Lobes, Sun};
 
 pub(super) fn build(render_app: &mut SubApp) {
     render_app
         .init_resource::<ExtractedGrids>()
         .init_resource::<ExtractedShapes>()
-        .init_resource::<ExtractedLobes>()
-        .init_resource::<ExtractedLayers>()
+        .init_resource::<ExtractedCanvases>()
         .init_resource::<ImageChanges>()
-        .init_resource::<GridEngines>()
-        .init_resource::<CompositePipelines>()
+        // Made anew if the GPU is lost, with whatever device comes next.
+        .init_gpu_resource::<GridEngines>()
+        .init_gpu_resource::<CompositePipelines>()
         .add_systems(
             ExtractSchedule,
             (
                 extract_grids,
                 extract_shapes,
-                extract_lobes,
-                extract_layers,
+                extract_canvases,
                 extract_changes,
             ),
         )
@@ -54,10 +52,16 @@ pub(super) fn build(render_app: &mut SubApp) {
             Render,
             (prepare_engines, prepare_pipelines).in_set(RenderSystems::Prepare),
         )
-        .add_systems(RenderGraph, run_engines.before(camera_driver))
+        .add_systems(
+            RenderGraph,
+            run_engines
+                .in_set(LightingSystems::Light)
+                .before(camera_driver),
+        )
         .add_systems(
             Core2d,
             composite
+                .in_set(LightingSystems::Composite)
                 .in_set(Core2dSystems::EarlyPostProcess)
                 .after(Core2dSystems::MainPass)
                 .before(Core2dSystems::PostProcess),
@@ -72,12 +76,15 @@ struct ExtractedGrid {
     background: Background,
     /// The glow image and its world rectangle.
     glow: Option<(AssetId<Image>, Vec2, Vec2)>,
-    settings: Settings,
+    settings: GridSettings,
+    /// In the grid's frame, `+y` down, as is the sun.
     edge: EdgeRing,
     sun: Option<Sun>,
     bounce: Option<Bounce>,
     only_seen: bool,
     only_quadrant: Option<Quadrant>,
+    /// Those whose shapes and canvases it draws.
+    layers: RenderLayers,
 }
 
 impl ExtractedGrid {
@@ -91,128 +98,139 @@ struct ExtractedGrids(HashMap<Entity, ExtractedGrid>);
 
 fn extract_grids(
     mut extracted: ResMut<ExtractedGrids>,
-    grids: Extract<Query<(Entity, &LightGrid, &GlobalTransform)>>,
+    grids: Extract<Query<(Entity, &LightGrid, &GlobalTransform, Option<&RenderLayers>)>>,
 ) {
     extracted.0.clear();
-    for (entity, grid, transform) in &grids {
+    for (entity, grid, transform, layers) in &grids {
+        let lighting = &grid.lighting;
         extracted.0.insert(
             entity,
             ExtractedGrid {
                 size: grid.size,
                 cell_size: grid.cell_size,
                 centre: transform.translation().truncate(),
-                background: grid.background,
-                glow: grid.glow.as_ref().map(|g| (g.image.id(), g.min, g.max)),
-                settings: grid.settings,
-                edge: grid.edge.clone(),
-                sun: grid.sun,
-                bounce: grid.bounce,
-                only_seen: grid.only_seen,
-                only_quadrant: grid.only_quadrant,
+                background: lighting.background,
+                glow: lighting
+                    .glow_image
+                    .as_ref()
+                    .map(|g| (g.image.id(), g.min, g.max)),
+                settings: lighting.settings(grid.cell_size),
+                edge: lighting.edge.mirrored(),
+                sun: lighting.sun.map(|sun| sun.in_grid(grid.cell_size)),
+                bounce: lighting.bounce,
+                only_seen: lighting.only_seen,
+                only_quadrant: lighting.only_quadrant,
+                layers: layers.cloned().unwrap_or_default(),
             },
         );
     }
 }
 
+/// `transform` seen from above.
+fn into_world(transform: &GlobalTransform) -> Affine2 {
+    let affine = transform.affine();
+    Affine2::from_cols(
+        affine.matrix3.x_axis.truncate(),
+        affine.matrix3.y_axis.truncate(),
+        affine.translation.truncate(),
+    )
+}
+
 /// Every visible shape, in world units.
 #[derive(Resource, Default)]
-struct ExtractedShapes(Vec<Shape>);
+struct ExtractedShapes {
+    shapes: Vec<Shape>,
+    /// Runs of them on the same layers, and where in `shapes` each ends.
+    runs: Vec<(RenderLayers, usize)>,
+}
+
+impl ExtractedShapes {
+    /// Those with any layer in common with `layers`, in order.
+    fn on(&self, layers: &RenderLayers) -> impl Iterator<Item = &Shape> {
+        let starts = std::iter::once(0).chain(self.runs.iter().map(|&(_, end)| end));
+        let runs = starts.zip(&self.runs);
+        runs.filter(|(_, (on, _))| on.intersects(layers))
+            .flat_map(|(start, &(_, end))| &self.shapes[start..end])
+    }
+}
 
 fn extract_shapes(
     mut extracted: ResMut<ExtractedShapes>,
-    shapes: Extract<Query<(&LightShape, &GlobalTransform, &InheritedVisibility)>>,
+    shapes: Extract<
+        Query<
+            (
+                Option<&LightShape>,
+                Option<&LightShapes>,
+                &GlobalTransform,
+                &InheritedVisibility,
+                Option<&RenderLayers>,
+            ),
+            Or<(With<LightShape>, With<LightShapes>)>,
+        >,
+    >,
 ) {
-    extracted.0.clear();
-    extracted.0.extend(
-        shapes
-            .iter()
-            .filter(|(_, _, visible)| visible.get())
-            .map(|(LightShape(shape), transform, _)| in_world(shape, transform)),
-    );
-}
-
-#[derive(Resource, Default)]
-struct ExtractedLobes(Vec<Lobe>);
-
-fn extract_lobes(mut extracted: ResMut<ExtractedLobes>, lobes: Extract<Res<LightLobes>>) {
-    if extracted.0 != lobes.0 {
-        if lobes.0.len() > Lobe::MOST {
-            warn_once!("LightLobes has room for {} lobes", Lobe::MOST);
-        }
-        extracted.0.clone_from(&lobes.0);
-        extracted.0.truncate(Lobe::MOST);
-    }
-}
-
-/// A shape in its entity's frame moved into the world.
-fn in_world(shape: &Shape, transform: &GlobalTransform) -> Shape {
-    let affine = transform.affine();
-    let point = |p: Vec2| affine.transform_point3(p.extend(0.0)).truncate();
-    let outline = match shape.outline {
-        Outline::Capsule { a, b, radius } => {
-            let scale = affine.matrix3.x_axis.truncate().length()
-                + affine.matrix3.y_axis.truncate().length();
-            Outline::Capsule {
-                a: point(a),
-                b: point(b),
-                radius: radius * scale / 2.0,
+    let ExtractedShapes {
+        shapes: extracted,
+        runs,
+    } = &mut *extracted;
+    extracted.clear();
+    runs.clear();
+    let usual = RenderLayers::default();
+    for (one, several, transform, visible, layers) in &shapes {
+        if visible.get() {
+            let into_world = into_world(transform);
+            let one = one.map(|shape| &shape.0);
+            let several = several.map_or(&[][..], |shapes| &shapes.0);
+            let all = one.into_iter().chain(several);
+            extracted.extend(all.map(|s| s.transformed(into_world)));
+            let layers = layers.unwrap_or(&usual);
+            match runs.last_mut() {
+                Some((on, end)) if on == layers => *end = extracted.len(),
+                _ => runs.push((layers.clone(), extracted.len())),
             }
         }
-        Outline::Triangle(points) => Outline::Triangle(points.map(point)),
-    };
-    let aim = shape.aim.map(|aim| Aim {
-        angle: affine
-            .transform_vector3(Vec2::from_angle(aim.angle).extend(0.0))
-            .truncate()
-            .to_angle(),
-        ..aim
-    });
-    Shape {
-        outline,
-        aim,
-        ..*shape
     }
 }
 
-/// A visible layer: its images and world rectangle.
-struct ExtractedLayer {
+/// A visible canvas: its images and where it is (`Layer::over`).
+struct ExtractedCanvas {
     emission: AssetId<Image>,
     absorption: AssetId<Image>,
     surface: Option<AssetId<Image>>,
-    min: Vec2,
-    max: Vec2,
+    over: Affine2,
+    layers: RenderLayers,
 }
 
 #[derive(Resource, Default)]
-struct ExtractedLayers(Vec<ExtractedLayer>);
+struct ExtractedCanvases(Vec<ExtractedCanvas>);
 
-fn extract_layers(
-    mut extracted: ResMut<ExtractedLayers>,
-    layers: Extract<
+fn extract_canvases(
+    mut extracted: ResMut<ExtractedCanvases>,
+    canvases: Extract<
         Query<(
-            &LightLayer,
-            Option<&LightLayerSurface>,
+            &LightCanvas,
+            Option<&LightCanvasAlbedo>,
             &GlobalTransform,
             &InheritedVisibility,
+            Option<&RenderLayers>,
         )>,
     >,
 ) {
     extracted.0.clear();
-    for (layer, surface, transform, visible) in &layers {
+    for (canvas, surface, transform, visible, on) in &canvases {
         if visible.get() {
-            let centre = transform.translation().truncate();
-            extracted.0.push(ExtractedLayer {
-                emission: layer.emission.id(),
-                absorption: layer.absorption.id(),
+            extracted.0.push(ExtractedCanvas {
+                emission: canvas.emission.id(),
+                absorption: canvas.absorption.id(),
                 surface: surface.map(|s| s.0.id()),
-                min: centre - layer.size / 2.0,
-                max: centre + layer.size / 2.0,
+                over: into_world(transform) * Affine2::from_scale(canvas.size),
+                layers: on.cloned().unwrap_or_default(),
             });
         }
     }
 }
 
-/// When each image last changed, in frames, to tell whether layers have.
+/// When each image last changed, in frames, to tell whether canvases have.
 #[derive(Resource, Default)]
 struct ImageChanges {
     frame: u64,
@@ -245,8 +263,10 @@ struct LitFrom {
     placement: Placement,
     background: Background,
     shapes: Vec<GridShape>,
-    /// Each layer's images and when they last changed, and its rectangle.
-    layers: Vec<([Option<(AssetId<Image>, u64)>; 3], Vec2, Vec2)>,
+    /// How those of them that shine one way spread.
+    lobes: Lobes,
+    /// Each canvas's images and when they last changed, and where it is.
+    canvases: Vec<([Option<(AssetId<Image>, u64)>; 3], Affine2)>,
     sun: Option<Sun>,
     bounce: Option<Bounce>,
     only_quadrant: Option<Quadrant>,
@@ -274,10 +294,10 @@ struct GridGpu {
     painter: Painter,
     engine: HrcEngine,
     size: UVec2,
-    settings: Settings,
+    settings: GridSettings,
     edge: EdgeRing,
-    /// The lobes the engine has, with [`Settings::aimed`].
-    lobes: Vec<Lobe>,
+    /// The lobes the engine has, with [`GridSettings::aimed`].
+    lobes: Lobes,
     output: wgpu::TextureView,
     /// Whether `output` holds light yet.
     lit: bool,
@@ -310,7 +330,7 @@ impl GridEngines {
     }
 
     /// An engine for a grid of `size` with `settings`, in use or spare.
-    fn alike(&self, size: UVec2, settings: Settings) -> Option<&HrcEngine> {
+    fn alike(&self, size: UVec2, settings: GridSettings) -> Option<&HrcEngine> {
         self.grids
             .values()
             .chain(&self.spares)
@@ -318,7 +338,14 @@ impl GridEngines {
             .map(|gpu| &gpu.engine)
     }
 
-    fn spare(&mut self, size: UVec2, settings: Settings) -> Option<GridGpu> {
+    /// Takes away the engine of `entity`'s grid, if it has one.
+    fn drop_grid(&mut self, entity: Entity) {
+        if let Some(gpu) = self.grids.remove(&entity) {
+            self.retire(gpu);
+        }
+    }
+
+    fn spare(&mut self, size: UVec2, settings: GridSettings) -> Option<GridGpu> {
         let index = self
             .spares
             .iter()
@@ -332,7 +359,6 @@ impl GridEngines {
 /// changes.
 fn prepare_engines(
     grids: Res<ExtractedGrids>,
-    lobes: Res<ExtractedLobes>,
     mut engines: ResMut<GridEngines>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -345,8 +371,7 @@ fn prepare_engines(
         .copied()
         .collect();
     for entity in gone {
-        let gpu = engines.grids.remove(&entity).expect("listed above");
-        engines.retire(gpu);
+        engines.drop_grid(entity);
     }
     for (entity, grid) in &grids.0 {
         if !valid_side(grid.size.x) || !valid_side(grid.size.y) {
@@ -354,14 +379,24 @@ fn prepare_engines(
                 "LightGrid sides must be powers of two (at least 4) or multiples of {SIDE_STEP}, not {}",
                 grid.size
             );
+            engines.drop_grid(*entity);
+            continue;
+        }
+        let storage = Storage::best(&adapter);
+        if !HrcEngine::fits(grid.size, grid.settings, storage, &device.limits()) {
+            warn_once!(
+                "a LightGrid of {} cells is more than this GPU can make, so what it lights shows unlit. Give it fewer, bigger cells",
+                grid.size
+            );
+            engines.drop_grid(*entity);
             continue;
         }
         let stale = engines
             .grids
             .get(entity)
             .is_none_or(|gpu| gpu.size != grid.size || gpu.settings != grid.settings);
-        if stale && let Some(old) = engines.grids.remove(entity) {
-            engines.retire(old);
+        if stale {
+            engines.drop_grid(*entity);
         }
         if stale && let Some(mut gpu) = engines.spare(grid.size, grid.settings) {
             gpu.lit = false;
@@ -370,7 +405,6 @@ fn prepare_engines(
             engines.grids.insert(*entity, gpu);
         } else if stale {
             let device = device.wgpu_device();
-            let storage = Storage::best(&adapter);
             // Grids alike, as `LightFollow`'s pairs are, share what they
             // work in: they're lit one after the other.
             let engine = match engines.alike(grid.size, grid.settings) {
@@ -388,7 +422,7 @@ fn prepare_engines(
                     size: grid.size,
                     settings: grid.settings,
                     edge: grid.edge.clone(),
-                    lobes: Vec::new(),
+                    lobes: Lobes::default(),
                     output,
                     lit: false,
                     lit_at: None,
@@ -401,11 +435,6 @@ fn prepare_engines(
         if gpu.edge != grid.edge {
             gpu.engine.set_edge(&queue, &grid.edge);
             gpu.edge = grid.edge.clone();
-            gpu.lit_from = None;
-        }
-        if grid.settings.aimed && gpu.lobes != lobes.0 {
-            gpu.engine.set_lobes(&queue, &lobes.0);
-            gpu.lobes.clone_from(&lobes.0);
             gpu.lit_from = None;
         }
         if gpu.engine.sun() != grid.sun {
@@ -487,7 +516,7 @@ fn run_engines(
     cameras: Query<(&RadianceCascades2d, &ExtractedView), With<ExtractedCamera>>,
     grids: Res<ExtractedGrids>,
     shapes: Res<ExtractedShapes>,
-    layers: Res<ExtractedLayers>,
+    canvases: Res<ExtractedCanvases>,
     changes: Res<ImageChanges>,
     mut engines: ResMut<GridEngines>,
     images: Res<RenderAssets<GpuImage>>,
@@ -523,36 +552,34 @@ fn run_engines(
         };
         let placement = grid.placement();
         let size = grid.size.as_ivec2();
+        let mut lobes = Lobes::default();
         let in_grid: Vec<_> = shapes
-            .0
-            .iter()
-            .map(|shape| shape.in_grid(&placement))
-            .filter(|shape| {
-                let (min, max) = shape.cells();
-                max.cmpge(IVec2::ZERO).all() && min.cmplt(size).all()
-            })
+            .on(&grid.layers)
+            .filter_map(|shape| shape.on_grid(&placement, grid.size, &mut lobes))
             .collect();
         let mut from = LitFrom {
             placement,
             background: grid.background,
             shapes: in_grid,
-            layers: Vec::new(),
+            lobes,
+            canvases: Vec::new(),
             sun: grid.sun,
             bounce: grid.bounce,
             only_quadrant: grid.only_quadrant,
         };
-        // Whether the GPU draws any of the layers, so nobody says when they
+        // Whether the GPU draws any of the canvases, so nobody says when they
         // change.
         let mut drawn = false;
-        // Layers whose images aren't on the GPU yet are left out.
-        let gpu_layers: Vec<_> = layers
+        // Canvases whose images aren't on the GPU yet are left out.
+        let gpu_layers: Vec<_> = canvases
             .0
             .iter()
-            .filter_map(|layer| {
-                let emission = images.get(layer.emission)?;
-                let absorption = images.get(layer.absorption)?;
+            .filter(|canvas| canvas.layers.intersects(&grid.layers))
+            .filter_map(|canvas| {
+                let emission = images.get(canvas.emission)?;
+                let absorption = images.get(canvas.absorption)?;
                 let extent = emission.texture_descriptor.size;
-                let surface = layer
+                let surface = canvas
                     .surface
                     .and_then(|s| images.get(s))
                     .filter(|s| s.texture_descriptor.size == extent);
@@ -564,22 +591,20 @@ fn run_engines(
                     .any(|image| image.texture_descriptor.usage.intersects(written));
                 let dated =
                     |id: AssetId<Image>| (id, changes.last.get(&id).copied().unwrap_or_default());
-                from.layers.push((
+                from.canvases.push((
                     [
-                        Some(dated(layer.emission)),
-                        Some(dated(layer.absorption)),
-                        surface.and(layer.surface).map(dated),
+                        Some(dated(canvas.emission)),
+                        Some(dated(canvas.absorption)),
+                        surface.and(canvas.surface).map(dated),
                     ],
-                    layer.min,
-                    layer.max,
+                    canvas.over,
                 ));
                 Some(GpuLayer {
                     emission: &emission.texture_view,
                     absorption: &absorption.texture_view,
                     surface: surface.map(|s| &*s.texture_view),
                     size: UVec2::new(extent.width, extent.height),
-                    min: layer.min,
-                    max: layer.max,
+                    over: canvas.over,
                 })
             })
             .collect();
@@ -588,8 +613,9 @@ fn run_engines(
         // light by quadrant, and in place, to the cell, when the grid moves.
         let everything = (IVec2::ZERO, size);
         let turns = grid.bounce.is_some();
-        let some =
-            grid.only_seen && grid.only_quadrant.is_none() && (!turns || grid.settings.directional);
+        let some = grid.only_seen
+            && grid.only_quadrant.is_none()
+            && (!turns || grid.settings.directional());
         let seen = some.then(|| seen_cells(shown, placement, size));
         let moved = gpu.lit_at.and_then(|then| moved(then, placement));
         let view = seen.filter(|_| !turns || moved.is_some());
@@ -608,6 +634,10 @@ fn run_engines(
         };
         if frames > settles {
             continue;
+        }
+        if grid.settings.aimed && gpu.lobes != from.lobes {
+            gpu.engine.set_lobes(&queue, from.lobes.as_slice());
+            gpu.lobes.clone_from(&from.lobes);
         }
         gpu.engine.set_view(&queue, view, rest);
         gpu.lit_cells = cells;
@@ -926,7 +956,7 @@ fn composite(
     let from_heights: Vec<Option<FromHeights>> = passes
         .iter()
         .map(|&((grid, gpu), _)| {
-            let casts = casts && gpu.settings.directional;
+            let casts = casts && gpu.settings.directional();
             let mut texture = |across, format| {
                 let size = extracted.viewport.zw();
                 textures.get(&device, texture_across(size, across, format))
@@ -962,25 +992,28 @@ fn composite(
             let glow = grid
                 .glow
                 .and_then(|(id, min, max)| Some((images.get(id)?, min, max)));
-            let uniform = device.create_buffer_init(&BufferInitDescriptor {
-                label: Some("hrc composite"),
-                contents: &composite_uniform(
-                    grid,
-                    extracted,
-                    settings,
-                    glow.map(|(_, min, max)| (min, max)),
-                    mask.is_some(),
-                    weight,
-                    Surfaces {
-                        shares: gpu.settings.directional,
-                        spreads: gpu.settings.spreads(),
-                        maps: maps.map(|map| map.is_some()),
-                        occluded: occlusion.is_some(),
-                        shadowed: shadows.is_some(),
-                    },
-                ),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+            let uniform = filled_buffer(
+                device,
+                &BufferInitDescriptor {
+                    label: Some("hrc composite"),
+                    contents: &composite_uniform(
+                        grid,
+                        extracted,
+                        settings,
+                        glow.map(|(_, min, max)| (min, max)),
+                        mask.is_some(),
+                        weight,
+                        Surfaces {
+                            shares: gpu.settings.directional(),
+                            spreads: gpu.settings.spreads(),
+                            maps: maps.map(|map| map.is_some()),
+                            occluded: occlusion.is_some(),
+                            shadowed: shadows.is_some(),
+                        },
+                    ),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                },
+            );
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("hrc composite"),
                 layout: &pipeline.get_bind_group_layout(0),
@@ -1336,7 +1369,7 @@ fn composite_uniform(
         view_mode,
         upscale,
         settings.exposure.to_bits(),
-        settings.glow.to_bits(),
+        settings.glow_strength.to_bits(),
         u32::from(glow.is_some()),
         weight.to_bits(),
     ] {

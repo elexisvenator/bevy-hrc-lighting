@@ -8,8 +8,9 @@ use crate::{Interval, Medium};
 /// can matter, so marching stops.
 const CUTOFF: f32 = 1e-7;
 
-/// Integrates the segment from `from` to `to` (in cells) through `scene`,
-/// cell by cell (the Amanatides and Woo DDA). Each cell's piece is integrated
+/// Integrates the segment from `from` to `to` (in cells) through `scene`.
+///
+/// It goes cell by cell (the Amanatides and Woo DDA). Each cell's piece is integrated
 /// exactly. The parts of the segment outside the grid are empty space.
 ///
 /// The result describes light travelling from `to` towards `from`: `from` is
@@ -122,7 +123,7 @@ fn first_edge(p: f32, cell: i32, d: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Material, Scene};
+    use crate::{LightMaterial, Scene};
     use glam::Vec3;
 
     fn close(a: Interval, b: Interval, tolerance: f32) -> bool {
@@ -130,7 +131,7 @@ mod tests {
             && (a.transmittance - b.transmittance).abs().max_element() <= tolerance
     }
 
-    fn uniform(size: u32, m: Material) -> Scene {
+    fn uniform(size: u32, m: LightMaterial) -> Scene {
         let mut scene = Scene::new(size);
         scene.fill_rect(IVec2::ZERO, IVec2::splat(size as i32), m);
         scene
@@ -149,7 +150,7 @@ mod tests {
     /// length, at any angle.
     #[test]
     fn lengths_add_up_at_every_angle() {
-        let m = Material {
+        let m = LightMaterial {
             emission: Vec3::new(0.3, 0.6, 0.9),
             absorption: Vec3::new(0.05, 0.1, 0.2),
         };
@@ -169,7 +170,7 @@ mod tests {
 
     #[test]
     fn outside_the_grid_is_clipped() {
-        let m = Material::glow(Vec3::ONE);
+        let m = LightMaterial::glow(Vec3::ONE);
         let scene = uniform(8, m);
         // Starts 2 cells left of the grid and ends 3 cells right of it.
         let marched = march(&scene, Vec2::new(-2.0, 4.5), Vec2::new(11.0, 4.5));
@@ -182,8 +183,8 @@ mod tests {
     #[test]
     fn near_cells_come_first() {
         let mut scene = Scene::new(8);
-        scene.set(IVec2::new(2, 4), Material::wall());
-        scene.set(IVec2::new(5, 4), Material::lamp(Vec3::ONE));
+        scene.set(IVec2::new(2, 4), LightMaterial::wall());
+        scene.set(IVec2::new(5, 4), LightMaterial::lamp(Vec3::ONE));
         let from_left = march(&scene, Vec2::new(0.5, 4.5), Vec2::new(7.5, 4.5));
         let from_right = march(&scene, Vec2::new(7.5, 4.5), Vec2::new(0.5, 4.5));
         assert_eq!(from_left.radiance, Vec3::ZERO);

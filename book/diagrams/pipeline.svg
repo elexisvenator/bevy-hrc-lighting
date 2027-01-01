@@ -1,0 +1,58 @@
+<svg class="diagram" viewBox="0 0 720 300" role="img" aria-label="The steps of a frame, from drawing the scene into the grid to the picture on the screen">
+<rect class="box" x="20.0" y="30.0" width="140.0" height="84.0" rx="6"/>
+<text class="strong" x="90.0" y="56.0" text-anchor="middle">Paint</text>
+<text class="small" x="90.0" y="78.0" text-anchor="middle">shapes and canvases</text>
+<text class="small" x="90.0" y="94.0" text-anchor="middle">into the grid</text>
+<rect class="box" x="200.0" y="30.0" width="140.0" height="84.0" rx="6"/>
+<text class="strong" x="270.0" y="56.0" text-anchor="middle">Prepare</text>
+<text class="small" x="270.0" y="78.0" text-anchor="middle">add last frame's</text>
+<text class="small" x="270.0" y="94.0" text-anchor="middle">bounced light</text>
+<rect class="box" x="380.0" y="30.0" width="140.0" height="84.0" rx="6"/>
+<text class="strong" x="450.0" y="56.0" text-anchor="middle">Trace</text>
+<text class="small" x="450.0" y="78.0" text-anchor="middle">the shortest rays,</text>
+<text class="small" x="450.0" y="94.0" text-anchor="middle">levels 0 to 2</text>
+<rect class="box" x="560.0" y="30.0" width="140.0" height="84.0" rx="6"/>
+<text class="strong" x="630.0" y="56.0" text-anchor="middle">Extend</text>
+<text class="small" x="630.0" y="78.0" text-anchor="middle">join them into</text>
+<text class="small" x="630.0" y="94.0" text-anchor="middle">longer ones</text>
+<rect class="box" x="560.0" y="180.0" width="140.0" height="84.0" rx="6"/>
+<text class="strong" x="630.0" y="206.0" text-anchor="middle">Merge</text>
+<text class="small" x="630.0" y="228.0" text-anchor="middle">cones, from the</text>
+<text class="small" x="630.0" y="244.0" text-anchor="middle">longest down</text>
+<rect class="box" x="380.0" y="180.0" width="140.0" height="84.0" rx="6"/>
+<text class="strong" x="450.0" y="206.0" text-anchor="middle">Gather</text>
+<text class="small" x="450.0" y="228.0" text-anchor="middle">four quadrants,</text>
+<text class="small" x="450.0" y="244.0" text-anchor="middle">and a small blur</text>
+<rect class="box" x="200.0" y="180.0" width="140.0" height="84.0" rx="6"/>
+<text class="strong" x="270.0" y="206.0" text-anchor="middle">Apply</text>
+<text class="small" x="270.0" y="228.0" text-anchor="middle">light × colour,</text>
+<text class="small" x="270.0" y="244.0" text-anchor="middle">maps, shadows</text>
+<line class="plain" x1="160.0" y1="72.0" x2="200.0" y2="72.0"/>
+<line class="plain" x1="200.0" y1="72.0" x2="193.1" y2="76.1"/>
+<line class="plain" x1="200.0" y1="72.0" x2="193.1" y2="67.9"/>
+<line class="plain" x1="340.0" y1="72.0" x2="380.0" y2="72.0"/>
+<line class="plain" x1="380.0" y1="72.0" x2="373.1" y2="76.1"/>
+<line class="plain" x1="380.0" y1="72.0" x2="373.1" y2="67.9"/>
+<line class="plain" x1="520.0" y1="72.0" x2="560.0" y2="72.0"/>
+<line class="plain" x1="560.0" y1="72.0" x2="553.1" y2="76.1"/>
+<line class="plain" x1="560.0" y1="72.0" x2="553.1" y2="67.9"/>
+<line class="plain" x1="630.0" y1="114.0" x2="630.0" y2="180.0"/>
+<line class="plain" x1="630.0" y1="180.0" x2="625.9" y2="173.1"/>
+<line class="plain" x1="630.0" y1="180.0" x2="634.1" y2="173.1"/>
+<line class="plain" x1="560.0" y1="222.0" x2="520.0" y2="222.0"/>
+<line class="plain" x1="520.0" y1="222.0" x2="526.9" y2="217.9"/>
+<line class="plain" x1="520.0" y1="222.0" x2="526.9" y2="226.1"/>
+<line class="plain" x1="380.0" y1="222.0" x2="340.0" y2="222.0"/>
+<line class="plain" x1="340.0" y1="222.0" x2="346.9" y2="217.9"/>
+<line class="plain" x1="340.0" y1="222.0" x2="346.9" y2="226.1"/>
+<line class="plain" x1="200.0" y1="222.0" x2="90.0" y2="222.0"/>
+<line class="plain" x1="90.0" y1="222.0" x2="96.9" y2="217.9"/>
+<line class="plain" x1="90.0" y1="222.0" x2="96.9" y2="226.1"/>
+<text class="strong" x="60.0" y="226.0" text-anchor="middle">screen</text>
+<line class="warm dash" x1="450.0" y1="180.0" x2="450.0" y2="148.0"/>
+<line class="warm dash" x1="450.0" y1="148.0" x2="270.0" y2="148.0"/>
+<line class="warm" x1="270.0" y1="148.0" x2="270.0" y2="114.0"/>
+<line class="warm" x1="270.0" y1="114.0" x2="274.1" y2="120.9"/>
+<line class="warm" x1="270.0" y1="114.0" x2="265.9" y2="120.9"/>
+<text class="small" x="360.0" y="166.0" text-anchor="middle">next frame, for bounce light</text>
+</svg>

@@ -7,6 +7,8 @@ Real-time 2D global illumination on the GPU, with holographic radiance cascades 
 
 **[Try it in your browser](https://elexisvenator.github.io/bevy-hrc-lighting/)**: the sandbox runs on the project page, in browsers with WebGPU.
 
+**[Read the guide](https://elexisvenator.github.io/bevy-hrc-lighting/guide/)**: a quick start, a page for each feature with pictures and what it costs, how the method works, and how to choose settings.
+
 ![Nine rooms, each lit differently: shadows, coloured lamps, tinted windows, glass and smoke, glowing gas, pillars, a strip light and a corridor](docs/images/gallery.png)
 
 This repository holds two crates:
@@ -47,12 +49,15 @@ The idea and the algorithm are theirs. This project has no connection with them,
 
 **In Bevy**
 - Lamps and walls are components (`LightShape`): move, turn, recolour or hide them freely
-- Give a shape an `Aim` and it shines one way, turning with its entity: any number of screens, spotlights and torches (with `Settings::aimed`)
-- Images as light sources and blockers, for simulated smoke or painted maps (`LightLayer`)
+- Discs, lines, rectangles and polygons, at any angle, one to an entity or a whole tilemap on one (`LightShapes`)
+- Give a shape an `Aim` and it shines one way, as wide and soft as you say, turning with its entity: any number of screens, spotlights and torches (with `GridLighting::aimed`)
+- Images as light sources and blockers, for simulated smoke, painted maps or ships that turn (`LightCanvas`)
 - Grids that follow the camera and change resolution as it zooms (`LightFollow`)
 - Masks for what's lit and what's left as drawn (`LightMask`)
+- Different light for a minimap or a second view, with Bevy's `RenderLayers`
 - Sprites that carry their own surface maps (`LitSprite`)
 - Works with HDR, bloom and tonemapping
+- Takes Bevy's colours, shows in inspectors, and can be saved in scenes and written in `bsn!`
 - Only what's on screen is lit, and nothing is worked out again while nothing changes
 
 ## Pictures
@@ -81,10 +86,17 @@ bevy = "0.20"
 bevy_hrc_lighting = "0.1"
 ```
 
+The plugin turns on only the Bevy features it uses (`std`, `bevy_log`, `bevy_core_pipeline` and, for sprites, `bevy_sprite_render`). If you turn off Bevy's default features, pick your own for windows, input, threads and the rest: `2d` has them all.
+
+The plugin has one feature of its own, `sprites`, which is on by default. It's for `LitSprite`, and brings in Bevy's sprites. If you draw everything another way, leave it out:
+
+```toml
+bevy_hrc_lighting = { version = "0.1", default-features = false }
+```
+
 ```rust
-use bevy::camera::Hdr;
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::prelude::*;
 
 fn main() {
     App::new()
@@ -95,33 +107,45 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     // A camera lit by grids that follow it.
-    let grid = LightGrid::new(UVec2::splat(64), 1.0);
-    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    commands.spawn((Camera2d, LightFollow::default()));
     // Something to light: any sprite will do.
     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
     // A wall and a lamp.
-    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, LightMaterial::wall())));
     commands.spawn((
-        LightShape(Shape::disc(Vec2::ZERO, 24.0, Material::lamp(Vec3::new(20.0, 15.0, 10.0)))),
+        LightShape(Shape::disc(Vec2::ZERO, 24.0, LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0)))),
         Transform::from_xyz(200.0, 0.0, 0.0),
     ));
 }
 ```
 
-For bounce light, set `grid.settings.directional = true` and `grid.bounce = Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`.
+For bounce light, give `LightFollow::new` a `GridLighting` with `direction: LightDirection::Mean` and `bounce: Some(Bounce::default())`. For surface maps, give the camera `LightSurfaces` and set `RadianceCascades2d::shading`. If something does nothing for want of another setting, a warning in the log says which.
+
+The prelude holds what most games use, and the rest is at the top of the crate. The engine isn't: for its own API, add [`hrc_lighting`](crates/hrc_lighting) to your dependencies.
+
+Coming from 0.1? [UPGRADING.md](UPGRADING.md) lists what has a new name, and what acts differently.
+
+Good to know in a bigger game:
+
+- **Find your camera by something of its own**, such as `With<LightFollow>` or `With<RadianceCascades2d>`. `LightMask` and `LightSurfaces` add helper cameras that have a `Camera2d` too, so a `Single<_, With<Camera2d>>` stops matching. In the same way `LitSprite` adds children with sprites of their own, which `Without<LitSpriteMap>` leaves out of a query.
+- **Lit cameras get `Hdr`**, as light goes above 1. If a second camera draws over the same window, give it `Hdr` as well.
+- **`RenderLayers` count.** Lamps and walls light only the grids that share a layer with them, and the grids of a `LightFollow` have their camera's layers.
+- **A server can add the plugin too.** Without a renderer (`MinimalPlugins`) it does nothing, and lamps and walls are just components. Anywhere else, add it after `DefaultPlugins`.
 
 Then look at the examples:
 
 ```
 cargo run -p bevy_hrc_lighting --example minimal
+cargo run -p bevy_hrc_lighting --example tilemap
 cargo run -p bevy_hrc_lighting --example sandbox
 cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi
 ```
 
-In the sandbox you can paint walls, lamps, glass and smoke, and change every setting from its panel. Rest the mouse on a setting to see what it does and its key. `./scripts/build-site.sh` builds the project page with the sandbox in it.
+In the sandbox you can paint walls, lamps, glass and smoke, and change every setting from its panel. Rest the mouse on a setting to see what it does and its key. `./scripts/build-site.sh` builds the project page with the sandbox and the guide in it, and [book/README.md](book/README.md) is about writing the guide.
 
 | bevy_hrc_lighting | hrc_lighting | Bevy | wgpu |
 | --- | --- | --- | --- |
+| 0.2 | 0.2 | 0.20 | 30 |
 | 0.1 | 0.1 | 0.20 | 30 |
 
 ## Performance
@@ -157,6 +181,7 @@ It prints the time of each pass. `cargo run --release -p hrc_lighting --example 
 - A slight cross shape round lamps, a few percent, which comes with the method.
 - Very small lamps (under about 8 cells) shimmer as they move unless you make them steady, with `Shape::steady()`.
 - The first time a grid size or setting is used on a machine, its shaders take a few seconds to compile. After that it's milliseconds.
+- If the graphics driver restarts and your game asks Bevy to recover, the lighting does. But Bevy 0.20's own sprites and 2D meshes didn't when we tried it.
 - Only tested on one NVIDIA GPU, with Vulkan on Windows. It should run wherever wgpu has compute shaders; reports are welcome.
 
 [The design doc](docs/design.md) has more on these, and on how it all works.
@@ -167,7 +192,7 @@ Being clear about where this came from:
 
 - **Claude wrote it.** Nearly all of the code, shaders, tests and documentation here, this page included, was written by Claude (Opus 5.5 and 5.6), Anthropic's AI model, using [Claude Code](https://claude.com/claude-code). Every commit to the lighting code had it as a co-author.
 - **A person directed it.** Ben Edwards chose what to build, judged how it looked, asked for changes and decided what to keep. Don't take that as a line-by-line human review of the code.
-- **How it's checked.** By tests more than by reading: a brute-force CPU version sets what the light should be, a CPU transcription of the paper is checked against that, and the GPU engine is checked against the transcription. About 175 tests cover the engine and the plugin.
+- **How it's checked.** By tests more than by reading: a brute-force CPU version sets what the light should be, a CPU transcription of the paper is checked against that, and the GPU engine is checked against the transcription. About 250 tests cover the engine and the plugin.
 - **What to make of that.** It's new and little used so far. Read the parts you depend on, and expect the API to change before 1.0.
 
 Contributions are welcome whether or not AI helped. If it did, please say so.

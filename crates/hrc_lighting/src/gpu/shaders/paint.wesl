@@ -18,7 +18,7 @@ struct Shape {
     p2: vec2<f32>,
     /// A capsule's radius as drawn, in cells.
     radius: f32,
-    /// `CAPSULE` or `TRIANGLE` in the first `KIND_BITS`, then its tag
+    /// `CAPSULE`, `TRIANGLE` or `PARALLELOGRAM` in the first `KIND_BITS`, then its tag
     /// (`aim.wesl`).
     kind: u32,
     /// Per cell when fully covered; `.w` is scattering.
@@ -32,6 +32,7 @@ struct Shape {
 const KIND_BITS: u32 = 8u;
 const CAPSULE: u32 = 0u;
 const TRIANGLE: u32 = 1u;
+const PARALLELOGRAM: u32 = 2u;
 /// Points per side counted in each cell for triangles.
 const SAMPLES: i32 = 4;
 /// A cell whose centre is this far inside a triangle has every point
@@ -67,8 +68,9 @@ fn clip(cells: vec2<f32>) -> vec4<f32> {
 
 /// Six corners of the rectangle round each shape: every cell it can
 /// cover has its centre inside: for a capsule, a box along it (a long
-/// diagonal wall covers few cells of its bounding square); for a triangle,
-/// its bounding box.
+/// diagonal wall covers few cells of its bounding square); for a
+/// parallelogram, one half a cell bigger all round; for a triangle, its
+/// bounding box.
 @vertex
 fn shape_vertex(
     @builtin(vertex_index) corner: u32,
@@ -109,6 +111,17 @@ fn corner_of(index: u32, corner: u32, margin: f32) -> ShapeVaryings {
         let at = s.p0 + axis * mix(-reach, length + reach, c.x) + side * mix(-reach, reach, c.y);
         return ShapeVaryings(clip(at), index);
     }
+    if kind_of(s) == PARALLELOGRAM {
+        let u = s.p1 - s.p0;
+        let v = s.p2 - s.p1;
+        let area = max(abs(perp_dot(u, v)), 1e-12);
+        // A side's length for each cell across it.
+        let more = vec2(length(v), length(u)) / area * 2.0 * reach;
+        let at = (s.p0 + s.p2) / 2.0
+            + u * (c.x - 0.5) * (1.0 + more.x)
+            + v * (c.y - 0.5) * (1.0 + more.y);
+        return ShapeVaryings(clip(at), index);
+    }
     let lo = min(min(s.p0, s.p1), s.p2) - reach;
     let hi = max(max(s.p0, s.p1), s.p2) + reach;
     return ShapeVaryings(clip(mix(lo, hi, c)), index);
@@ -133,29 +146,58 @@ fn perp_dot(a: vec2<f32>, b: vec2<f32>) -> f32 {
     return a.x * b.y - a.y * b.x;
 }
 
-/// How far `p` is inside the triangle (negative outside): the least of its
-/// distances to the edges' lines, either way round.
-fn depth_in_triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
-    let turn = sign(perp_dot(b - a, c - a));
-    let d0 = edge_distance(p, a, b);
-    let d1 = edge_distance(p, b, c);
-    let d2 = edge_distance(p, c, a);
-    return turn * select(max(max(d0, d1), d2), min(min(d0, d1), d2), turn > 0.0);
+/// The line through `start` and `end` as seen from `p`: how far `p` is to its
+/// left, times its length, in `.x`, and which way it goes in `.yz`. `.w` is 1
+/// if the inside is what's to its left, or on it, and -1 if it's the rest.
+/// It's the same line for both triangles that share it, whichever way each
+/// goes along it, so what's right on it is in just one.
+fn edge(p: vec2<f32>, start: vec2<f32>, end: vec2<f32>, left: bool) -> vec4<f32> {
+    let swap = start.x > end.x || (start.x == end.x && start.y > end.y);
+    let a = select(start, end, swap);
+    let along = select(end, start, swap) - a;
+    return vec4(perp_dot(along, p - a), along, select(-1.0, 1.0, left != swap));
 }
 
-/// Distance from `p` to the line through `start` and `end`, positive on its
-/// left (`perp_dot` > 0).
-fn edge_distance(p: vec2<f32>, start: vec2<f32>, end: vec2<f32>) -> f32 {
-    let along = end - start;
-    return perp_dot(along, p - start) / max(length(along), 1e-12);
+/// How much of the cell centred on `centre` the triangle covers, either way
+/// round.
+fn triangle_cover(centre: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
+    let turn = perp_dot(b - a, c - a);
+    if turn == 0.0 {
+        return 0.0;
+    }
+    let e0 = edge(centre, a, b, turn > 0.0);
+    let e1 = edge(centre, b, c, turn > 0.0);
+    let e2 = edge(centre, c, a, turn > 0.0);
+    let at = vec3(e0.x, e1.x, e2.x);
+    let x = vec3(e0.y, e1.y, e2.y);
+    let y = vec3(e0.z, e1.z, e2.z);
+    let way = vec3(e0.w, e1.w, e2.w);
+    // Cells well inside or outside need no counting.
+    let depths = at * way * inverseSqrt(max(x * x + y * y, vec3(1e-24)));
+    let depth = min(min(depths.x, depths.y), depths.z);
+    if depth >= SURE {
+        return 1.0;
+    }
+    if depth <= -SURE {
+        return 0.0;
+    }
+    let left = way > vec3(0.0);
+    var inside = 0;
+    for (var j = 0; j < SAMPLES; j++) {
+        for (var i = 0; i < SAMPLES; i++) {
+            let offset = (vec2(f32(i), f32(j)) + 0.5) / f32(SAMPLES) - 0.5;
+            let there = at + (x * offset.y - y * offset.x);
+            inside += i32(all((there >= vec3(0.0)) == left));
+        }
+    }
+    return f32(inside) / f32(SAMPLES * SAMPLES);
 }
 
-/// Inside the triangle or on its edge, either way round.
-fn in_triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> bool {
-    let e0 = perp_dot(b - a, p - a);
-    let e1 = perp_dot(c - b, p - b);
-    let e2 = perp_dot(a - c, p - c);
-    return (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0);
+/// How much of a cell's width, whose centre is `off` from the middle of a
+/// parallelogram of `area`, is between the sides along `side`.
+fn between(side: vec2<f32>, area: f32, off: vec2<f32>) -> f32 {
+    let inside = area / 2.0 - abs(perp_dot(side, off));
+    return clamp(inside / max(length(side), 1e-12) + 0.5, 0.0, 1.0);
 }
 
 /// How much of the cell centred on `centre` the shape covers, if its edge
@@ -165,22 +207,14 @@ fn cover(s: Shape, centre: vec2<f32>) -> f32 {
         let d = distance_to_segment(centre, s.p0, s.p1) - s.radius;
         return clamp(0.5 - d, 0.0, 1.0);
     }
-    // Cells well inside or outside need no counting.
-    let depth = depth_in_triangle(centre, s.p0, s.p1, s.p2);
-    if depth >= SURE {
-        return 1.0;
+    if kind_of(s) == PARALLELOGRAM {
+        let u = s.p1 - s.p0;
+        let v = s.p2 - s.p1;
+        let area = abs(perp_dot(u, v));
+        let off = centre - (s.p0 + s.p2) / 2.0;
+        return between(u, area, off) * between(v, area, off);
     }
-    if depth <= -SURE {
-        return 0.0;
-    }
-    var inside = 0;
-    for (var j = 0; j < SAMPLES; j++) {
-        for (var i = 0; i < SAMPLES; i++) {
-            let offset = (vec2(f32(i), f32(j)) + 0.5) / f32(SAMPLES) - 0.5;
-            inside += i32(in_triangle(centre + offset, s.p0, s.p1, s.p2));
-        }
-    }
-    return f32(inside) / f32(SAMPLES * SAMPLES);
+    return triangle_cover(centre, s.p0, s.p1, s.p2);
 }
 
 @fragment

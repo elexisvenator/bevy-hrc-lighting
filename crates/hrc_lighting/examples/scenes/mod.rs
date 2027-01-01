@@ -10,7 +10,7 @@
 use std::f32::consts::{PI, TAU};
 
 use glam::{IVec2, UVec2, Vec2, Vec3};
-use hrc_lighting::{EdgeRing, Lobe, Material, Scene, Tag};
+use hrc_lighting::{EdgeRing, LightMaterial, Lobe, Scene, Tag};
 
 pub struct Example {
     pub name: &'static str,
@@ -96,8 +96,12 @@ impl Layout {
 pub fn occluder(size: u32) -> Example {
     let l = Layout::new(size);
     let mut scene = Scene::new(size);
-    scene.fill_circle(l.at(36.0, 64.0), l.length(6.0), Material::lamp(WARM * 4.0));
-    scene.fill_rect(l.cell(64, 40), l.cell(72, 88), Material::wall());
+    scene.fill_circle(
+        l.at(36.0, 64.0),
+        l.length(6.0),
+        LightMaterial::lamp(WARM * 4.0),
+    );
+    scene.fill_rect(l.cell(64, 40), l.cell(72, 88), LightMaterial::wall());
     Example {
         name: "occluder",
         scene,
@@ -113,19 +117,19 @@ pub fn pinhole(size: u32) -> Example {
     scene.fill_circle(
         l.at(28.0, 64.0),
         l.length(10.0),
-        Material::lamp(Vec3::new(0.6, 0.9, 1.0) * 4.0),
+        LightMaterial::lamp(Vec3::new(0.6, 0.9, 1.0) * 4.0),
     );
     let wall_x = l.cell(56, 0).x;
     let middle = size as i32 / 2;
     scene.fill_rect(
         IVec2::new(wall_x, 0),
         IVec2::new(wall_x + 4.max(l.cell(4, 0).x), size as i32),
-        Material::wall(),
+        LightMaterial::wall(),
     );
     scene.fill_rect(
         IVec2::new(wall_x, middle - 1),
         IVec2::new(wall_x + 4, middle + 1),
-        Material::EMPTY,
+        LightMaterial::EMPTY,
     );
     Example {
         name: "pinhole",
@@ -140,24 +144,24 @@ pub fn pinhole(size: u32) -> Example {
 pub fn room(size: u32) -> Example {
     let l = Layout::new(size);
     let mut scene = Scene::new(size);
-    let wall = Material::wall();
+    let wall = LightMaterial::wall();
     // Outer hull, 3 cells thick at 128², around (16, 32) to (112, 96).
     scene.fill_rect(l.cell(16, 32), l.cell(112, 96), wall);
-    scene.fill_rect(l.cell(19, 35), l.cell(109, 93), Material::EMPTY);
+    scene.fill_rect(l.cell(19, 35), l.cell(109, 93), LightMaterial::EMPTY);
     // Dividing wall with a doorway.
     scene.fill_rect(l.cell(62, 35), l.cell(64, 93), wall);
-    scene.fill_rect(l.cell(62, 70), l.cell(64, 80), Material::EMPTY);
+    scene.fill_rect(l.cell(62, 70), l.cell(64, 80), LightMaterial::EMPTY);
     // Window in the right room's top wall.
     scene.fill_rect(
         l.cell(80, 32),
         l.cell(100, 35),
-        Material::medium(Vec3::new(0.75, 0.85, 0.95)),
+        LightMaterial::medium(Vec3::new(0.75, 0.85, 0.95)),
     );
     // A ceiling lamp and a crate casting a shadow.
     scene.fill_circle(
         l.at(36.0, 50.0),
         l.length(3.0).max(1.0),
-        Material::lamp(WARM * 6.0),
+        LightMaterial::lamp(WARM * 6.0),
     );
     scene.fill_rect(l.cell(42, 62), l.cell(50, 70), wall);
     Example {
@@ -192,17 +196,21 @@ pub fn smoke(size: u32) -> Example {
             if density > 0.0 {
                 scene.set(
                     IVec2::new(x, y),
-                    Material::medium(Vec3::splat((-density).exp())),
+                    LightMaterial::medium(Vec3::splat((-density).exp())),
                 );
             }
         }
     }
-    scene.fill_circle(l.at(64.0, 64.0), l.length(5.0), Material::lamp(WARM * 6.0));
+    scene.fill_circle(
+        l.at(64.0, 64.0),
+        l.length(5.0),
+        LightMaterial::lamp(WARM * 6.0),
+    );
     let line_y = l.cell(0, 108).y;
     scene.fill_rect(
         IVec2::new(l.cell(16, 0).x, line_y),
         IVec2::new(l.cell(112, 0).x, line_y + 1),
-        Material::glow(Vec3::new(0.2, 0.6, 1.0) * 1.5 / l.scale),
+        LightMaterial::glow(Vec3::new(0.2, 0.6, 1.0) * 1.5 / l.scale),
     );
     Example {
         name: "smoke",
@@ -214,7 +222,7 @@ pub fn smoke(size: u32) -> Example {
 
 /// Sixteen rooms joined by doors, each with a torch and a screen that shine
 /// one way and every third with a lamp that doesn't, for timing
-/// `Settings::aimed`: most rays hold some light that's aimed.
+/// `GridSettings::aimed`: most rays hold some light that's aimed.
 pub fn torches(size: u32) -> Example {
     let l = Layout::new(size);
     let mut scene = Scene::new(size);
@@ -230,8 +238,8 @@ pub fn torches(size: u32) -> Example {
     ]);
     for i in 0..5 {
         let at = (32 * i).min(127);
-        scene.fill_rect(l.cell(at, 0), l.cell(at + 1, 128), Material::wall());
-        scene.fill_rect(l.cell(0, at), l.cell(128, at + 1), Material::wall());
+        scene.fill_rect(l.cell(at, 0), l.cell(at + 1, 128), LightMaterial::wall());
+        scene.fill_rect(l.cell(0, at), l.cell(128, at + 1), LightMaterial::wall());
     }
     for i in 0..4 {
         for wall in [32, 64, 96] {
@@ -239,18 +247,18 @@ pub fn torches(size: u32) -> Example {
             scene.fill_rect(
                 l.cell(wall, door),
                 l.cell(wall + 1, door + 8),
-                Material::EMPTY,
+                LightMaterial::EMPTY,
             );
             scene.fill_rect(
                 l.cell(door, wall),
                 l.cell(door + 8, wall + 1),
-                Material::EMPTY,
+                LightMaterial::EMPTY,
             );
         }
     }
     let mut lamp = |x: f32, y: f32, radius: f32, light: Vec3, tag: Tag| {
         let (at, radius) = (l.at(x, y), l.length(radius).max(1.0));
-        scene.fill_circle(at, radius, Material::lamp(light));
+        scene.fill_circle(at, radius, LightMaterial::lamp(light));
         let (min, max) = ((at - radius).floor(), (at + radius).ceil());
         for y in min.y as i32..max.y as i32 {
             for x in min.x as i32..max.x as i32 {
@@ -322,20 +330,24 @@ pub fn stress(size: u32) -> Example {
 
     // Outside: faint haze below, a faint glowing cloud top right, a glowing
     // strip along row 0.
-    scene.fill_where(Material::medium(Vec3::splat(0.999_f32.powf(unit))), |c| {
-        let p = at(c);
-        p.y >= 96.0 && p.x < 64.0
-    });
-    scene.fill_where(Material::glow(Vec3::new(0.04, 0.02, 0.06) * unit), |c| {
-        at(c).distance(Vec2::new(112.0, 16.0)) < 14.0
-    });
-    scene.fill_where(Material::glow(Vec3::new(1.0, 0.5, 0.1) * unit), |c| {
+    scene.fill_where(
+        LightMaterial::medium(Vec3::splat(0.999_f32.powf(unit))),
+        |c| {
+            let p = at(c);
+            p.y >= 96.0 && p.x < 64.0
+        },
+    );
+    scene.fill_where(
+        LightMaterial::glow(Vec3::new(0.04, 0.02, 0.06) * unit),
+        |c| at(c).distance(Vec2::new(112.0, 16.0)) < 14.0,
+    );
+    scene.fill_where(LightMaterial::glow(Vec3::new(1.0, 0.5, 0.1) * unit), |c| {
         let p = at(c);
         p.y < thin && (20.0..100.0).contains(&p.x)
     });
 
     // The hull: 3 units thick, open space outside it.
-    scene.fill_where(Material::wall(), |c| {
+    scene.fill_where(LightMaterial::wall(), |c| {
         let p = at(c);
         hull(p, 0.0) && !hull(p, 3.0)
     });
@@ -346,14 +358,18 @@ pub fn stress(size: u32) -> Example {
         }
     }
     // Door from the main room to the wing, through both walls.
-    scene.fill_rect(l.cell(78, 60), l.cell(90, 68), Material::EMPTY);
+    scene.fill_rect(l.cell(78, 60), l.cell(90, 68), LightMaterial::EMPTY);
     // Coloured windows in the top wall.
     for (x0, x1, through) in [
         (54, 62, Vec3::new(0.9, 0.2, 0.2)),
         (64, 72, Vec3::new(0.2, 0.9, 0.2)),
         (74, 80, Vec3::new(0.25, 0.4, 0.95)),
     ] {
-        scene.fill_rect(l.cell(x0, 12), l.cell(x1, 15), Material::medium(through));
+        scene.fill_rect(
+            l.cell(x0, 12),
+            l.cell(x1, 15),
+            LightMaterial::medium(through),
+        );
     }
 
     // Main room, left: dividing wall with a pinhole and a door.
@@ -361,43 +377,47 @@ pub fn stress(size: u32) -> Example {
     scene.fill_rect(
         IVec2::new(wall_x, l.cell(0, 15).y),
         IVec2::new(wall_x + w, l.cell(0, 73).y),
-        Material::wall(),
+        LightMaterial::wall(),
     );
     let pinhole = l.cell(0, 30).y;
     scene.fill_rect(
         IVec2::new(wall_x, pinhole),
         IVec2::new(wall_x + w, pinhole + w),
-        Material::EMPTY,
+        LightMaterial::EMPTY,
     );
     scene.fill_rect(
         IVec2::new(wall_x, l.cell(0, 55).y),
         IVec2::new(wall_x + w, l.cell(0, 63).y),
-        Material::EMPTY,
+        LightMaterial::EMPTY,
     );
     for i in 0..5 {
         for j in 0..4 {
             let c = l.cell(20 + 4 * i, 40 + 4 * j);
-            scene.fill_rect(c, c + IVec2::splat(w), Material::wall());
+            scene.fill_rect(c, c + IVec2::splat(w), LightMaterial::wall());
         }
     }
     scene.fill_circle(
         l.at(26.0, 26.0),
         l.length(4.0),
-        Material::lamp(Vec3::new(6.0, 0.3, 0.1)),
+        LightMaterial::lamp(Vec3::new(6.0, 0.3, 0.1)),
     );
     let tiny = l.cell(40, 60);
-    scene.fill_rect(tiny, tiny + IVec2::ONE, Material::lamp(Vec3::splat(20.0)));
+    scene.fill_rect(
+        tiny,
+        tiny + IVec2::ONE,
+        LightMaterial::lamp(Vec3::splat(20.0)),
+    );
 
     // Main room, right: a dark box and a lit box, then smoke.
     for (x0, lamp) in [(54, false), (68, true)] {
         let (min, max) = (l.cell(x0, 20), l.cell(x0 + 10, 30));
-        scene.fill_rect(min, max, Material::wall());
-        scene.fill_rect(min + w, max - w, Material::EMPTY);
+        scene.fill_rect(min, max, LightMaterial::wall());
+        scene.fill_rect(min + w, max - w, LightMaterial::EMPTY);
         if lamp {
             scene.fill_circle(
                 l.at(x0 as f32 + 5.0, 25.0),
                 l.length(2.0).max(1.0),
-                Material::lamp(Vec3::new(0.5, 3.0, 4.0)),
+                LightMaterial::lamp(Vec3::new(0.5, 3.0, 4.0)),
             );
         }
     }
@@ -408,7 +428,7 @@ pub fn stress(size: u32) -> Example {
                 let density = 0.001 + 0.35 * ((p.x - 52.0) / 28.0).powi(2);
                 scene.set(
                     IVec2::new(x, y),
-                    Material::medium(Vec3::splat((-density * unit).exp())),
+                    LightMaterial::medium(Vec3::splat((-density * unit).exp())),
                 );
             }
         }
@@ -416,25 +436,25 @@ pub fn stress(size: u32) -> Example {
     scene.fill_circle(
         l.at(66.0, 58.0),
         l.length(2.5).max(1.0),
-        Material::lamp(Vec3::new(0.5, 5.0, 1.0)),
+        LightMaterial::lamp(Vec3::new(0.5, 5.0, 1.0)),
     );
 
     // Wing: a grating under a lamp, a shallow wall, glass at 45°, a glow.
     scene.fill_rect(
         l.cell(87, 72),
         l.cell(113, 72) + IVec2::new(0, w),
-        Material::wall(),
+        LightMaterial::wall(),
     );
     for x in (88..112).step_by(3) {
         let c = l.cell(x, 72);
-        scene.fill_rect(c, c + IVec2::splat(w), Material::EMPTY);
+        scene.fill_rect(c, c + IVec2::splat(w), LightMaterial::EMPTY);
     }
     scene.fill_circle(
         l.at(100.0, 62.0),
         l.length(2.5).max(1.0),
-        Material::lamp(Vec3::new(5.0, 4.0, 0.5)),
+        LightMaterial::lamp(Vec3::new(5.0, 4.0, 0.5)),
     );
-    scene.fill_where(Material::wall(), |c| {
+    scene.fill_where(LightMaterial::wall(), |c| {
         near_segment(
             at(c),
             Vec2::new(88.0, 80.0),
@@ -442,7 +462,7 @@ pub fn stress(size: u32) -> Example {
             0.5 * thin,
         )
     });
-    scene.fill_where(Material::medium(Vec3::new(0.3, 0.5, 0.95)), |c| {
+    scene.fill_where(LightMaterial::medium(Vec3::new(0.3, 0.5, 0.95)), |c| {
         near_segment(
             at(c),
             Vec2::new(88.0, 92.0),
@@ -453,9 +473,9 @@ pub fn stress(size: u32) -> Example {
     scene.fill_circle(
         l.at(91.0, 102.0),
         l.length(2.0).max(1.0),
-        Material::lamp(Vec3::splat(4.0)),
+        LightMaterial::lamp(Vec3::splat(4.0)),
     );
-    scene.fill_where(Material::glow(Vec3::new(0.0, 0.8, 0.8) * unit), |c| {
+    scene.fill_where(LightMaterial::glow(Vec3::new(0.0, 0.8, 0.8) * unit), |c| {
         near_segment(
             at(c),
             Vec2::new(90.0, 48.0),
@@ -468,9 +488,13 @@ pub fn stress(size: u32) -> Example {
     scene.fill_circle(
         l.at(2.0, 126.0),
         l.length(5.0),
-        Material::lamp(Vec3::new(4.0, 0.5, 3.0)),
+        LightMaterial::lamp(Vec3::new(4.0, 0.5, 3.0)),
     );
-    scene.fill_circle(l.at(12.0, 44.0), l.length(3.0), Material::lamp(WARM * 5.0));
+    scene.fill_circle(
+        l.at(12.0, 44.0),
+        l.length(3.0),
+        LightMaterial::lamp(WARM * 5.0),
+    );
 
     Example {
         name: "stress",

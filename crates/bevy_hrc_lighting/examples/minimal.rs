@@ -4,9 +4,9 @@
 //! cargo run -p bevy_hrc_lighting --example minimal
 //! ```
 
-use bevy::camera::Hdr;
+// ANCHOR: minimal
 use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+use bevy_hrc_lighting::prelude::*;
 
 fn main() {
     App::new()
@@ -27,19 +27,22 @@ fn setup(mut commands: Commands) {
     ));
 
     // A camera lit by grids that follow it, with a cell every 4 pixels.
-    let grid = LightGrid::new(UVec2::splat(64), 1.0);
     // Light values above 1 are normal, so it's HDR.
-    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    commands.spawn((Camera2d, LightFollow::default()));
 
     // Something in the way...
-    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn(LightShape(Shape::disc(
+        Vec2::ZERO,
+        60.0,
+        LightMaterial::wall(),
+    )));
     // ...and something to light it, which moves with its entity.
     commands.spawn((
         Circling,
         LightShape(Shape::disc(
             Vec2::ZERO,
             24.0,
-            Material::lamp(Vec3::new(20.0, 15.0, 10.0)),
+            LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0)),
         )),
     ));
 }
@@ -49,3 +52,4 @@ fn circle(time: Res<Time>, mut lamps: Query<&mut Transform, With<Circling>>) {
         lamp.translation = (Vec2::from_angle(time.elapsed_secs()) * 200.0).extend(0.0);
     }
 }
+// ANCHOR_END: minimal

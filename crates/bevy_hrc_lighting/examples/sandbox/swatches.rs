@@ -10,12 +10,12 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy_hrc_lighting::{Aim, LightShape, LightSurfaces, LitSprite, Material, Shading};
+use bevy_hrc_lighting::{Aim, LightMaterial, LightShape, LightSurfaces, LitSprite, Shading};
 use hrc_lighting::shapes::Shape;
 
 use crate::canvas::canvas_to_world;
 use crate::kinds::{CANVAS_CELL, per_unit};
-use crate::lamps::{HEADLIGHT_LOBE, Moves, TORCH_LOBE};
+use crate::lamps::{HEADLIGHT_BEAM, Moves, TORCH_BEAM};
 use crate::settings::Settings;
 
 pub const NORMALS_LAYER: usize = 2;
@@ -148,8 +148,8 @@ pub struct Carried {
     /// Its radiance, RGB, and its radius in world units.
     pub radiance: Vec3,
     pub radius: f32,
-    /// Which of the lobes it shines as, if not all round.
-    pub lobe: Option<u8>,
+    /// Its beam, if it doesn't shine all round.
+    pub beam: Option<Aim>,
 }
 
 /// A torch in the right hand, and a glimmer behind it, clear of its light, that
@@ -160,14 +160,14 @@ pub const TORCH: &[Carried] = &[
         turn: 0.0,
         radiance: Vec3::new(38.0, 42.0, 50.0),
         radius: 2.0,
-        lobe: Some(TORCH_LOBE),
+        beam: Some(TORCH_BEAM),
     },
     Carried {
         at: Vec2::new(-2.0, -4.0),
         turn: 0.0,
         radiance: Vec3::new(1.5, 1.6, 2.0),
         radius: 2.0,
-        lobe: None,
+        beam: None,
     },
 ];
 
@@ -177,7 +177,7 @@ const fn headlight(across: f32, turn: f32) -> Carried {
         turn,
         radiance: Vec3::new(50.0, 45.0, 35.0),
         radius: 3.5,
-        lobe: Some(HEADLIGHT_LOBE),
+        beam: Some(HEADLIGHT_BEAM),
     }
 }
 
@@ -285,7 +285,6 @@ pub fn spawn_swatches(
             sprite,
             // Its maps are in its own frame, `y` up, and turn with it.
             LitSprite {
-                size: world,
                 normals: add(rgba8(size, &texels, false, |t| {
                     (0.5 + 0.5 * t.normal.truncate())
                         .extend(t.height)
@@ -298,7 +297,7 @@ pub fn spawn_swatches(
                     Vec4::new(t.wet, t.dirt, 0.0, t.cover)
                 })),
                 emissive: add(emissive(size, &texels)),
-                layers: light_surfaces(),
+                ..default()
             },
             // Over the canvas's sprite; driving ones over the rest.
             Transform::from_translation(centre.extend(1.0)),
@@ -318,10 +317,10 @@ pub fn spawn_swatches(
             for light in swatch.lights {
                 let at = Transform::from_translation(light.at.extend(0.0))
                     .with_rotation(Quat::from_rotation_z(light.turn));
-                let lamp = per_unit(Material::lamp(light.radiance));
+                let lamp = per_unit(LightMaterial::lamp(light.radiance));
                 let mut shape = Shape::disc(Vec2::ZERO, light.radius, lamp);
-                if let Some(lobe) = light.lobe {
-                    shape = shape.aimed(Aim { lobe, angle: 0.0 });
+                if let Some(beam) = light.beam {
+                    shape = shape.aimed(beam);
                 }
                 carried.spawn((LightShape(shape), at, Moves));
             }

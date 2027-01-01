@@ -8,9 +8,11 @@ use crate::{Fluence, Scene};
 /// other, so light doesn't smear across walls.
 pub const OPACITY_STEP: f32 = 0.5;
 
-/// Blurs with the kernel `[0 1 0; 1 4 1; 0 1 0] / 8`, skipping neighbours
-/// outside the grid or with an opacity (light blocked by one cell) more than
-/// [`OPACITY_STEP`] from the centre's, and renormalising over the rest.
+/// Blurs with the kernel `[0 1 0; 1 4 1; 0 1 0] / 8`, but not across walls.
+///
+/// It skips neighbours outside the grid, or with an opacity (light blocked by one
+/// cell) more than [`OPACITY_STEP`] from the centre's, and renormalises over the
+/// rest.
 pub fn cross_blur(scene: &Scene, fluence: &Fluence) -> Fluence {
     let size = scene.size().as_ivec2();
     let opacity = |cell: IVec2| 1.0 - (-scene.get(cell).absorption).exp().max_element();
@@ -42,7 +44,7 @@ pub fn plain_cross_blur(fluence: &Fluence) -> Fluence {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Material;
+    use crate::LightMaterial;
     use glam::{UVec2, Vec3};
 
     fn at(fluence: &Fluence, x: u32, y: u32) -> Vec3 {
@@ -69,7 +71,7 @@ mod tests {
     #[test]
     fn walls_stop_the_blur() {
         let mut scene = Scene::new(8);
-        scene.fill_rect(IVec2::new(5, 0), IVec2::new(6, 8), Material::wall());
+        scene.fill_rect(IVec2::new(5, 0), IVec2::new(6, 8), LightMaterial::wall());
         let mut light = Fluence::new(UVec2::splat(8));
         light.values_mut()[4 * 8 + 4] = Vec3::splat(8.0);
         let blurred = cross_blur(&scene, &light);

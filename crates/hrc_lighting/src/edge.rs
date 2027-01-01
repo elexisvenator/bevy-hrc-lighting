@@ -2,7 +2,11 @@
 
 use std::f32::consts::TAU;
 
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 use glam::Vec3;
+
+use crate::Rgb;
 
 /// Radiance arriving from outside the grid, by direction.
 ///
@@ -14,6 +18,11 @@ use glam::Vec3;
 /// Bins are evenly spaced, with bin `i` centred on angle `i · 2π / n`, and
 /// sampled with linear interpolation around the circle. No bins means dark.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub struct EdgeRing {
     bins: Vec<Vec3>,
 }
@@ -25,9 +34,9 @@ impl EdgeRing {
     }
 
     /// The same radiance from every direction.
-    pub fn uniform(radiance: Vec3) -> Self {
+    pub fn uniform(radiance: impl Rgb) -> Self {
         Self {
-            bins: vec![radiance],
+            bins: vec![radiance.rgb()],
         }
     }
 
@@ -37,11 +46,20 @@ impl EdgeRing {
     }
 
     /// `n` bins, each set from its centre angle.
-    pub fn from_fn(n: usize, radiance: impl Fn(f32) -> Vec3) -> Self {
+    pub fn from_fn<C: Rgb>(n: usize, radiance: impl Fn(f32) -> C) -> Self {
         Self {
             bins: (0..n)
-                .map(|i| radiance(i as f32 / n as f32 * TAU))
+                .map(|i| radiance(i as f32 / n as f32 * TAU).rgb())
                 .collect(),
+        }
+    }
+
+    /// The same light in a frame whose `y` points the other way, where
+    /// angles turn the other way too.
+    pub fn mirrored(&self) -> Self {
+        let n = self.bins.len();
+        Self {
+            bins: (0..n).map(|i| self.bins[(n - i) % n]).collect(),
         }
     }
 
@@ -129,6 +147,20 @@ mod tests {
         let ring = EdgeRing::uniform(Vec3::splat(2.0));
         for k in 0..10 {
             assert_eq!(ring.radiance(k as f32 * 0.9 - 3.0), Vec3::splat(2.0));
+        }
+    }
+
+    #[test]
+    fn mirrored_turns_the_other_way() {
+        for n in [0, 1, 2, 5, 8] {
+            let ring = EdgeRing::from_fn(n, |a| Vec3::new(a, a.sin(), 1.0));
+            let mirrored = ring.mirrored();
+            for k in 0..20 {
+                let angle = k as f32 * 0.37 - 3.0;
+                let off = ring.radiance(angle) - mirrored.radiance(-angle);
+                assert!(off.abs().max_element() < 1e-4, "{n} bins at {angle}: {off}");
+            }
+            assert_eq!(mirrored.mirrored(), ring);
         }
     }
 

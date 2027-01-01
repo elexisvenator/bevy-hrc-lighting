@@ -10,6 +10,8 @@ The method is from [Holographic Radiance Cascades for 2D Global Illumination](ht
 
 **Built with AI:** almost all of this code, its tests and its docs were written by Claude, Anthropic's AI model, under a person's direction. The [project readme](https://github.com/elexisvenator/bevy-hrc-lighting#built-with-ai) says how, and has pictures, timings and the limits.
 
+The `bevy` feature, off by default, is for use under Bevy without the plugin: colours can be Bevy's, and the types can be reflected.
+
 `wgpu` is part of this crate's public API, so your version has to match: 0.1 uses wgpu 30.
 
 Licensed under [MIT](https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/LICENSE-MIT) or [Apache-2.0](https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/LICENSE-APACHE), as you prefer.

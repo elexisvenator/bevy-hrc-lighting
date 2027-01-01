@@ -3,7 +3,7 @@
 use glam::Vec3;
 
 use crate::aim::{Aimed, Sight};
-use crate::{Lobe, Material, Tag};
+use crate::{LightMaterial, Lobe, Tag};
 
 /// What a straight segment does to light travelling along it towards its
 /// near end: the radiance it adds, and the fraction of light from beyond its
@@ -33,7 +33,7 @@ impl Interval {
 
     /// A segment of `length` through a uniform cell of `material`,
     /// integrated exactly.
-    pub fn through_cell(material: Material, length: f32) -> Self {
+    pub fn through_cell(material: LightMaterial, length: f32) -> Self {
         let e = material.emission;
         let s = material.absorption;
         let optical_depth = s * length;
@@ -107,9 +107,9 @@ mod tests {
 
     fn sample() -> [Interval; 3] {
         [
-            Interval::through_cell(Material::lamp(Vec3::new(1.0, 2.0, 3.0)), 0.3),
-            Interval::through_cell(Material::medium(Vec3::new(0.5, 0.6, 0.9)), 1.4),
-            Interval::through_cell(Material::glow(Vec3::splat(0.25)), 2.0),
+            Interval::through_cell(LightMaterial::lamp(Vec3::new(1.0, 2.0, 3.0)), 0.3),
+            Interval::through_cell(LightMaterial::medium(Vec3::new(0.5, 0.6, 0.9)), 1.4),
+            Interval::through_cell(LightMaterial::glow(Vec3::splat(0.25)), 2.0),
         ]
     }
 
@@ -129,22 +129,22 @@ mod tests {
 
     #[test]
     fn near_segment_hides_far_one() {
-        let wall = Interval::through_cell(Material::wall(), 1.0);
-        let lamp = Interval::through_cell(Material::lamp(Vec3::ONE), 1.0);
+        let wall = Interval::through_cell(LightMaterial::wall(), 1.0);
+        let lamp = Interval::through_cell(LightMaterial::lamp(Vec3::ONE), 1.0);
         assert_eq!(wall.then(lamp).radiance, Vec3::ZERO);
         assert!(lamp.then(wall).radiance.x > 0.99);
     }
 
     #[test]
     fn glow_adds_emission_times_length() {
-        let i = Interval::through_cell(Material::glow(Vec3::new(1.0, 2.0, 0.0)), 1.5);
+        let i = Interval::through_cell(LightMaterial::glow(Vec3::new(1.0, 2.0, 0.0)), 1.5);
         assert_eq!(i.radiance, Vec3::new(1.5, 3.0, 0.0));
         assert_eq!(i.transmittance, Vec3::ONE);
     }
 
     #[test]
     fn thick_block_shows_its_source_function() {
-        let lamp = Interval::through_cell(Material::lamp(Vec3::new(4.0, 2.0, 1.0)), 10.0);
+        let lamp = Interval::through_cell(LightMaterial::lamp(Vec3::new(4.0, 2.0, 1.0)), 10.0);
         assert!(
             (lamp.radiance - Vec3::new(4.0, 2.0, 1.0))
                 .abs()
@@ -158,7 +158,7 @@ mod tests {
     /// joining the pieces gives the same answer.
     #[test]
     fn split_segments_join_to_the_whole() {
-        let m = Material {
+        let m = LightMaterial {
             emission: Vec3::new(0.7, 1.3, 2.0),
             absorption: Vec3::new(0.0, 0.4, 3.0),
         };
@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(both.radiance, Vec3::splat(3.0));
         assert_eq!(both.transmittance, Vec3::splat(0.25));
         // The same blocks built from materials.
-        let m = Material {
+        let m = LightMaterial {
             emission: Vec3::splat(4.0 * std::f32::consts::LN_2),
             absorption: Vec3::splat(std::f32::consts::LN_2),
         };

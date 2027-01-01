@@ -18,10 +18,15 @@ pub fn tonemap(values: &[Vec3], size: UVec2, exposure: f32) -> RgbImage {
     })
 }
 
-/// How far `test` is from `reference` as they would look: the root mean
-/// square difference of their tonemapped values (0 to 1, before sRGB
-/// encoding), as in [`fluence_image`] at `exposure`. Comparable to the
+/// How far `test` is from `reference` as they would look.
+///
+/// It's the root mean square difference of their tonemapped values (0 to 1, before
+/// sRGB encoding), as in [`fluence_image`] at `exposure`. Comparable to the
 /// paper's RMSE figures, which compare displayed images.
+///
+/// # Panics
+///
+/// If they aren't the same size.
 pub fn display_rmse(reference: &Fluence, test: &Fluence, exposure: f32) -> f32 {
     assert_eq!(reference.size(), test.size(), "grids differ in size");
     let scale = exposure / std::f32::consts::TAU;
@@ -63,7 +68,9 @@ pub fn fluence_image(fluence: &Fluence, exposure: f32) -> RgbImage {
     )
 }
 
-/// What the scene is made of: emitters in their own colour (their source
+/// What the scene is made of, as a picture.
+///
+/// It shows emitters in their own colour (their source
 /// function, or their emission if they don't absorb), absorbers as grey by
 /// how much of the light one cell blocks, tinted by what they let through.
 pub fn scene_image(scene: &Scene) -> RgbImage {
@@ -146,6 +153,10 @@ pub fn column(images: &[RgbImage], gap: u32) -> RgbImage {
 }
 
 /// Saves a PNG, creating its folder if needed.
+///
+/// # Errors
+///
+/// If the folder can't be made or the file can't be written.
 pub fn save(image: &RgbImage, path: impl AsRef<Path>) -> ImageResult<()> {
     let path = path.as_ref();
     if let Some(parent) = path.parent() {

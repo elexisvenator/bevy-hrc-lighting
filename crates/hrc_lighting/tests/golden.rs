@@ -16,7 +16,7 @@ use glam::{UVec2, Vec3};
 use hrc_lighting::debug;
 use hrc_lighting::gpu::textures::{SceneTextures, fluence_from_rgba, output_texture};
 use hrc_lighting::gpu::{Headless, HrcEngine, Storage};
-use hrc_lighting::reference::hrc::Settings;
+use hrc_lighting::reference::hrc::GridSettings;
 use hrc_lighting::reference::{self, hrc};
 use hrc_lighting::{Fluence, Sun};
 use image::{Rgb, RgbImage};
@@ -47,7 +47,7 @@ fn gpu_output_matches_golden_images() {
         let engine = HrcEngine::new(
             &gpu.device,
             UVec2::splat(SIZE),
-            Settings::default(),
+            GridSettings::default(),
             gpu.storage,
         );
         engine.set_edge(&gpu.queue, &example.ring);
@@ -127,7 +127,7 @@ const STRESS_SIZE: u32 = 512;
 /// The stress scene's setups: every feature at once, then with the sun pass
 /// and a light range (open space, fading), then without the blur or the
 /// near field.
-fn stress_setups() -> Vec<(&'static str, Settings, Option<Sun>)> {
+fn stress_setups() -> Vec<(&'static str, GridSettings, Option<Sun>)> {
     let sun = Sun {
         angle: scenes::STRESS_SUN,
         // The edge ring's sun disc: 60 across 0.08 radians.
@@ -135,21 +135,21 @@ fn stress_setups() -> Vec<(&'static str, Settings, Option<Sun>)> {
         bounce: 0.05,
     };
     vec![
-        ("stress", Settings::default(), None),
+        ("stress", GridSettings::default(), None),
         (
             "stress-sun-range",
-            Settings {
+            GridSettings {
                 range: Some(STRESS_SIZE / 4),
-                ..Settings::default()
+                ..GridSettings::default()
             },
             Some(sun),
         ),
         (
             "stress-raw",
-            Settings {
+            GridSettings {
                 blur: false,
                 near_field: false,
-                ..Settings::default()
+                ..GridSettings::default()
             },
             None,
         ),
@@ -247,7 +247,7 @@ fn run_engine(
     gpu: &Headless,
     scene: &hrc_lighting::Scene,
     ring: &hrc_lighting::EdgeRing,
-    settings: Settings,
+    settings: GridSettings,
     sun: Option<Sun>,
     storage: Storage,
 ) -> Fluence {

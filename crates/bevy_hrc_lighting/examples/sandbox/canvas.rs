@@ -2,7 +2,7 @@
 //! painting with the mouse.
 //!
 //! The painting lives on a fine 1024² canvas (2 world units per cell),
-//! which the light grid draws as a layer: the GPU averages its emission and
+//! which the light grid draws as a `LightCanvas`: the GPU averages its emission and
 //! absorption per world unit over each grid cell and scales them by the cell
 //! size, every frame, so a 1-cell wall stays opaque at every resolution and
 //! changing the cell size redraws nothing on the CPU. A stroke rewrites only
@@ -57,7 +57,7 @@ impl Canvas {
     }
 }
 
-/// The images made from the canvas: the light layer's two, the glow and
+/// The images made from the canvas: the light canvas's two, the glow and
 /// the albedo the sprite shows.
 pub struct CanvasImages {
     pub emission: Handle<Image>,
@@ -75,7 +75,7 @@ pub fn halves(values: [f32; 4]) -> [u8; 8] {
     bytes
 }
 
-/// A kind's texels in the layer's two images and the glow image.
+/// A kind's texels in the light canvas's two images and the glow image.
 struct KindTexels {
     emission: [u8; 8],
     absorption: [u8; 8],
@@ -87,7 +87,7 @@ fn kind_texels(kind: Kind) -> KindTexels {
     let m = info.material;
     let unit = per_unit(m);
     let open = f32::from(u8::from(info.open));
-    // What a canvas cell shows of itself, as `glow_image` works it out.
+    // What a canvas cell shows of itself, as `GlowImage` works it out.
     let glow = Vec3::from_array(std::array::from_fn(|i| {
         let (e, a) = (m.emission[i], m.absorption[i]);
         if a > 1e-4 {

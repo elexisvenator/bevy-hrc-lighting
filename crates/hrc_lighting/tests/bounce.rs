@@ -10,17 +10,11 @@
 use glam::{IVec2, UVec2, Vec2, Vec3};
 use hrc_lighting::gpu::textures::output_texture;
 use hrc_lighting::gpu::{Background, Bounce, Headless, HrcEngine, Outputs, Painter, Storage};
-use hrc_lighting::reference::hrc::Settings;
+use hrc_lighting::reference::hrc::{GridSettings, LightDirection};
 use hrc_lighting::shapes::{Placement, Shape};
-use hrc_lighting::{Aim, EdgeRing, Lobe, Material};
+use hrc_lighting::{Aim, EdgeRing, LightMaterial, Lobes};
 
 const SIZE: u32 = 128;
-
-/// The one lobe aimed shapes have here: a torch's.
-const TORCH: Lobe = Lobe {
-    half_angle: 0.4,
-    softness: 0.6,
-};
 
 fn gpu() -> Option<Headless> {
     let gpu = Headless::new();
@@ -79,34 +73,41 @@ fn run_viewing(
     previous: Option<IVec2>,
     set_view: impl Fn(&mut HrcEngine),
 ) -> Lit {
-    let settings = Settings::default();
+    let settings = directional();
     run_with_settings(gpu, shapes, bounce, frames, previous, settings, set_view)
 }
 
-/// `run_viewing`, with `settings` but always directional.
+fn directional() -> GridSettings {
+    GridSettings {
+        direction: LightDirection::Mean,
+        ..GridSettings::default()
+    }
+}
+
+/// `run_viewing`, with `settings`.
 fn run_with_settings(
     gpu: &Headless,
     shapes: &[Shape],
     bounce: Option<Bounce>,
     frames: usize,
     previous: Option<IVec2>,
-    settings: Settings,
+    settings: GridSettings,
     set_view: impl Fn(&mut HrcEngine),
 ) -> Lit {
     let size = UVec2::splat(SIZE);
-    let settings = Settings {
-        directional: true,
-        ..settings
-    };
     let mut engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
     engine.set_edge(&gpu.queue, &EdgeRing::dark());
     engine.set_bounce(&gpu.queue, bounce);
-    engine.set_lobes(&gpu.queue, &[TORCH]);
     let mut painter = Painter::new(&gpu.device, size);
     painter.set_aimed(&gpu.device, settings.aimed);
     let output = output_texture(&gpu.device, size, Storage::F32);
     let view = output.create_view(&Default::default());
-    let in_grid: Vec<_> = shapes.iter().map(|s| s.in_grid(&placement())).collect();
+    let mut lobes = Lobes::default();
+    let in_grid: Vec<_> = shapes
+        .iter()
+        .map(|s| s.in_grid(&placement(), &mut lobes))
+        .collect();
+    engine.set_lobes(&gpu.queue, lobes.as_slice());
     for _ in 0..frames {
         set_view(&mut engine);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -141,7 +142,7 @@ fn run_with_settings(
 /// A closed room 80 cells across with walls 4 thick, grey but for the right
 /// wall, which is `right`, and a white lamp in the middle.
 fn room(right: Vec3) -> Vec<Shape> {
-    let wall = Material::wall();
+    let wall = LightMaterial::wall();
     let grey = Vec3::splat(0.5);
     let (lo, hi) = (-40.0, 40.0);
     let side = |a: Vec2, b: Vec2, albedo: Vec3| Shape::line(a, b, 4.0, wall).with_albedo(albedo);
@@ -150,7 +151,7 @@ fn room(right: Vec3) -> Vec<Shape> {
         side(Vec2::new(lo, lo), Vec2::new(hi, lo), grey),
         side(Vec2::new(lo, lo), Vec2::new(lo, hi), grey),
         side(Vec2::new(hi, lo), Vec2::new(hi, hi), right),
-        Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(4.0))),
+        Shape::disc(Vec2::ZERO, 2.0, LightMaterial::lamp(Vec3::splat(4.0))),
     ]
 }
 
@@ -214,17 +215,47 @@ fn bounce_settles() {
     assert!(worst < 1e-3, "still changing by {worst}");
 }
 
+/// Nor does it grow for ever with no direction to go by, even between white
+/// walls close together. It's about as bright as with one.
+#[test]
+fn bounce_settles_without_a_direction() {
+    let Some(gpu) = gpu() else { return };
+    let wall = |x: f32| {
+        let (a, b) = (Vec2::new(x, -60.0), Vec2::new(x, 60.0));
+        Shape::line(a, b, 4.0, LightMaterial::wall()).with_albedo(Vec3::splat(0.8))
+    };
+    let lamp = LightMaterial::lamp(Vec3::splat(4.0));
+    let shapes = [wall(-10.0), wall(10.0), Shape::disc(Vec2::ZERO, 2.0, lamp)];
+    let light = |settings, frames| {
+        let (bounce, still) = (Some(Bounce::default()), Some(IVec2::ZERO));
+        let lit = run_with_settings(&gpu, &shapes, bounce, frames, still, settings, |_| {});
+        lit.at(across(5)).x
+    };
+    let (a, b) = (
+        light(GridSettings::default(), 60),
+        light(GridSettings::default(), 120),
+    );
+    let with = light(directional(), 60);
+    println!("{a} after 60 frames, {b} after 120, {with} with a direction");
+    assert!((a - b).abs() < 1e-3 * a, "{a} then {b}");
+    assert!((0.6..1.4).contains(&(b / with)), "{b} against {with}");
+}
+
 /// A wall one cell thick with a lamp on one side: bounce mustn't light the
 /// other side by making the wall glow there.
 #[test]
 fn thin_walls_dont_leak() {
     let Some(gpu) = gpu() else { return };
-    let wall = Material::wall();
+    let wall = LightMaterial::wall();
     let shapes = vec![
         Shape::line(Vec2::new(0.0, -50.0), Vec2::new(0.0, 50.0), 1.0, wall)
             .at_least(1.0)
             .with_albedo(Vec3::ONE),
-        Shape::disc(Vec2::new(-10.0, 0.0), 2.0, Material::lamp(Vec3::splat(4.0))),
+        Shape::disc(
+            Vec2::new(-10.0, 0.0),
+            2.0,
+            LightMaterial::lamp(Vec3::splat(4.0)),
+        ),
     ];
     let plain = run(&gpu, &shapes, None, 1);
     let lit = run(&gpu, &shapes, Some(Bounce::default()), 20);
@@ -243,10 +274,10 @@ fn thin_walls_dont_leak() {
 #[test]
 fn fog_glows_where_lit() {
     let Some(gpu) = gpu() else { return };
-    let haze = Material::medium(Vec3::splat(0.9));
+    let haze = LightMaterial::medium(Vec3::splat(0.9));
     let sigma = -(0.9f32.ln());
     let shapes = vec![
-        Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(4.0))),
+        Shape::disc(Vec2::ZERO, 2.0, LightMaterial::lamp(Vec3::splat(4.0))),
         Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(sigma),
     ];
     let lit = run(&gpu, &shapes, Some(Bounce::default()), 1);
@@ -270,8 +301,8 @@ fn fog_glows_where_lit() {
 #[test]
 fn coloured_fog_tints_what_it_scatters() {
     let Some(gpu) = gpu() else { return };
-    let haze = Material::medium(Vec3::splat(0.9));
-    let lamp = Shape::disc(Vec2::ZERO, 2.0, Material::lamp(Vec3::splat(4.0)));
+    let haze = LightMaterial::medium(Vec3::splat(0.9));
+    let lamp = Shape::disc(Vec2::ZERO, 2.0, LightMaterial::lamp(Vec3::splat(4.0)));
     let fog = Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln()));
     let blue = fog.with_albedo(Vec3::new(0.1, 0.2, 0.4));
     let run = |fog, bounce, frames| run(&gpu, &[lamp, fog], bounce, frames);
@@ -305,15 +336,12 @@ fn aimed_light_bounces_all_round() {
     let Some(gpu) = gpu() else { return };
     let mut shapes = room(Vec3::new(0.9, 0.1, 0.1));
     let lamp = shapes.pop().expect("the room's lamp");
-    shapes.push(lamp.aimed(Aim {
-        lobe: 0,
-        angle: 0.0,
-    }));
-    let haze = Material::medium(Vec3::splat(0.9));
+    shapes.push(lamp.aimed(Aim::default()));
+    let haze = LightMaterial::medium(Vec3::splat(0.9));
     shapes.push(Shape::disc(Vec2::new(20.0, 0.0), 6.0, haze).with_scatter(-(0.9f32.ln())));
-    let settings = Settings {
+    let settings = GridSettings {
         aimed: true,
-        ..Settings::default()
+        ..directional()
     };
     let run = |bounce, frames| {
         let previous = Some(IVec2::ZERO);
@@ -354,9 +382,9 @@ fn aimed_light_bounces_all_round() {
 fn direction_says_where_light_comes_from() {
     let Some(gpu) = gpu() else { return };
     let size = UVec2::splat(SIZE);
-    let settings = Settings {
-        directional: true,
-        ..Settings::default()
+    let settings = GridSettings {
+        direction: LightDirection::Mean,
+        ..GridSettings::default()
     };
     let engine = HrcEngine::new(&gpu.device, size, settings, Storage::F32);
     engine.set_edge(&gpu.queue, &EdgeRing::dark());
@@ -366,7 +394,8 @@ fn direction_says_where_light_comes_from() {
     // A lamp right of the middle in the world (+x), and one above it (world
     // +y, grid −y).
     for (lamp, want) in [(Vec2::new(20.0, 0.0), 0), (Vec2::new(0.0, 20.0), 3)] {
-        let shapes = [Shape::disc(lamp, 2.0, Material::lamp(Vec3::ONE)).in_grid(&placement())];
+        let shapes = [Shape::disc(lamp, 2.0, LightMaterial::lamp(Vec3::ONE))
+            .in_grid(&placement(), &mut Lobes::default())];
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         painter.paint(
             &gpu.device,
@@ -394,13 +423,13 @@ fn direction_says_where_light_comes_from() {
 fn walls_reflect_only_what_hits_them() {
     let Some(gpu) = gpu() else { return };
     let lamp = |at: Vec2, colour: Vec3| {
-        Shape::disc(at, 2.0, Material::lamp(4.0 * colour)).with_albedo(Vec3::ZERO)
+        Shape::disc(at, 2.0, LightMaterial::lamp(4.0 * colour)).with_albedo(Vec3::ZERO)
     };
     let wall = Shape::line(
         Vec2::new(32.0, -4.0),
         Vec2::new(32.0, 4.0),
         4.0,
-        Material::wall(),
+        LightMaterial::wall(),
     )
     .with_albedo(Vec3::ONE);
     let blue = lamp(Vec2::new(0.0, 0.0), Vec3::Z);
@@ -428,7 +457,7 @@ fn settled_bounce_light_holds_still() {
     shapes.push(Shape::disc(
         Vec2::new(20.0, 25.0),
         2.0,
-        Material::lamp(Vec3::new(0.02, 0.05, 0.3)),
+        LightMaterial::lamp(Vec3::new(0.02, 0.05, 0.3)),
     ));
     let frames: Vec<Lit> = (60..64)
         .map(|n| run(&gpu, &shapes, Some(Bounce::default()), n))
@@ -463,9 +492,9 @@ fn turns_settle_to_the_whole_light() {
     let view = Some((IVec2::splat(32), IVec2::splat(64)));
     let still = Some(IVec2::ZERO);
     let whole = run(&gpu, &shapes, bounce, 60);
-    let unblurred = Settings {
+    let unblurred = GridSettings {
         blur: false,
-        ..Settings::default()
+        ..directional()
     };
     let raw = run_with_settings(&gpu, &shapes, bounce, 60, still, unblurred, |_| {});
     let turns = run_viewing(&gpu, &shapes, bounce, 160, still, |engine| {

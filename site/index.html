@@ -116,6 +116,7 @@
   <a href="#features">Features</a>
   <a href="#performance">Performance</a>
   <a href="#start-using">Quick start</a>
+  <a href="guide/">Guide</a>
   <a href="#ai">Built with AI</a>
   <a href="https://github.com/elexisvenator/bevy-hrc-lighting">GitHub</a>
 </header>
@@ -179,6 +180,7 @@
 
 <section id="features">
   <h2>Features</h2>
+  <p>The guide has <a href="guide/features/index.html">a page for each</a>: how to turn it on, pictures with and without it, and what it costs.</p>
   <div class="three">
     <div>
       <h3>Light</h3>
@@ -218,7 +220,7 @@
   <p>The lighting implements <em>holographic radiance cascades</em> (HRC), from this paper:</p>
   <p>Rouli Freeman, Alexander Sannikov, Adrian Margel. <a href="https://arxiv.org/abs/2505.02041">Holographic Radiance Cascades for 2D Global Illumination</a>. arXiv:2505.02041, 2025.</p>
   <p>The idea and the algorithm are theirs. This project has no connection with them, and any mistakes in it are its own. The authors' implementation is <a href="https://github.com/entropylost/amitabha">amitabha</a>. The cost depends on the size of the light grid, not on what's in it, which is why a hundred lamps cost the same as one.</p>
-  <p><a href="https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/docs/design.md">The design doc</a> explains how it works and what's added or changed here.</p>
+  <p><a href="https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/docs/design.md">The design doc</a> has the details, and what's added or changed here. For a gentler start, with diagrams, read <a href="guide/how-it-works.html">how radiance cascades work</a>.</p>
 </section>
 
 <section id="performance" class="wide">
@@ -244,9 +246,8 @@
 <pre tabindex="0"><code>[dependencies]
 bevy = "0.20"
 bevy_hrc_lighting = "0.1"</code></pre>
-<pre tabindex="0"><code>use bevy::camera::Hdr;
-use bevy::prelude::*;
-use bevy_hrc_lighting::{LightFollow, LightGrid, LightShape, LightingPlugin, Material, Shape};
+<pre tabindex="0"><code>use bevy::prelude::*;
+use bevy_hrc_lighting::prelude::*;
 
 fn main() {
     App::new()
@@ -257,14 +258,13 @@ fn main() {
 
 fn setup(mut commands: Commands) {
     // A camera lit by grids that follow it.
-    let grid = LightGrid::new(UVec2::splat(64), 1.0);
-    commands.spawn((Camera2d, Hdr, LightFollow::new(grid)));
+    commands.spawn((Camera2d, LightFollow::default()));
     // Something to light: any sprite will do.
     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
     // A wall and a lamp.
-    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, Material::wall())));
+    commands.spawn(LightShape(Shape::disc(Vec2::ZERO, 60.0, LightMaterial::wall())));
     commands.spawn((
-        LightShape(Shape::disc(Vec2::ZERO, 24.0, Material::lamp(Vec3::new(20.0, 15.0, 10.0)))),
+        LightShape(Shape::disc(Vec2::ZERO, 24.0, LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0)))),
         Transform::from_xyz(200.0, 0.0, 0.0),
     ));
 }</code></pre>

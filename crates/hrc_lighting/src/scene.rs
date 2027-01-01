@@ -33,28 +33,52 @@
 //!
 //! - **Brightness.** Radiance 1 is a well-lit surface before exposure and
 //!   tonemapping. Lamps are about 1 to 20, the sun up to about 1000.
-//! - **Walls** use σ = [`Material::WALL_ABSORPTION`] (1000): nothing gets
+//! - **Walls** use σ = [`LightMaterial::WALL_ABSORPTION`] (1000): nothing gets
 //!   through one cell.
-//! - **Lamps** are dense emitting blocks ([`Material::lamp`]) with σ =
-//!   [`Material::LAMP_ABSORPTION`] (8), so they look the same brightness
+//! - **Lamps** are dense emitting blocks ([`LightMaterial::lamp`]) with σ =
+//!   [`LightMaterial::LAMP_ABSORPTION`] (8), so they look the same brightness
 //!   whatever their size, and their emission (`8 ×` their radiance) stays
 //!   small.
 //! - **Glass and smoke** are set by how much light gets through one cell.
 
 use glam::{IVec2, UVec2, Vec2, Vec3};
 
-use crate::{Lobe, Tag};
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 
-/// What one cell is made of.
+use crate::{Lobe, Rgb, Tag};
+
+/// What a cell, or something drawn into cells, is made of.
+///
+/// Its values are per unit of length: a cell in a [`Scene`], and a world unit in a
+/// [`Shape`](crate::shapes::Shape).
+///
+/// ```
+/// # use glam::Vec3;
+/// # use hrc_lighting::LightMaterial;
+/// let wall = LightMaterial::wall();
+/// let lamp = LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0));
+/// // A bulb a tenth of a unit across, in a game measured in metres.
+/// let bulb = LightMaterial::small_lamp(Vec3::splat(40.0), 0.1);
+/// // A pane two units thick that lets through most of the blue.
+/// let window = LightMaterial::glass(Vec3::new(0.5, 0.7, 0.9), 2.0);
+/// // Smoke that lets 98% of the light through for each unit it crosses.
+/// let smoke = LightMaterial::medium(Vec3::splat(0.98));
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Material {
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
+pub struct LightMaterial {
     /// Radiance added per unit length, RGB.
     pub emission: Vec3,
     /// Extinction coefficient σ per unit length, RGB.
     pub absorption: Vec3,
 }
 
-impl Material {
+impl LightMaterial {
     /// Empty space: no emission, no absorption.
     pub const EMPTY: Self = Self {
         emission: Vec3::ZERO,
@@ -74,35 +98,65 @@ impl Material {
     }
 
     /// A lamp that shines with `radiance`: a dense block whose source
-    /// function is `radiance`.
-    pub fn lamp(radiance: Vec3) -> Self {
+    /// function is `radiance`. In a [`Shape`](crate::shapes::Shape) much narrower
+    /// than a world unit some light gets through it, so it's dimmer: half as bright
+    /// at a tenth of a unit. Make those with [`small_lamp`](Self::small_lamp).
+    pub fn lamp(radiance: impl Rgb) -> Self {
         Self {
-            emission: radiance * Self::LAMP_ABSORPTION,
+            emission: radiance.rgb() * Self::LAMP_ABSORPTION,
             absorption: Vec3::splat(Self::LAMP_ABSORPTION),
         }
     }
 
-    /// Glass, smoke or anything that lets `transmittance` of the light
-    /// through per cell crossed (per channel, so it can tint). Emits nothing.
-    pub fn medium(transmittance: Vec3) -> Self {
+    /// A lamp that shines with `radiance` however small it is, `width` across: for
+    /// games measured in metres, where a bulb is a tenth of a unit. It's as dense
+    /// for its width as a [`lamp`](Self::lamp) a unit across, and the same as one
+    /// from there up.
+    pub fn small_lamp(radiance: impl Rgb, width: f32) -> Self {
+        let mut lamp = Self::lamp(radiance);
+        let denser = width.clamp(1e-3, 1.0).recip();
+        lamp.emission *= denser;
+        lamp.absorption *= denser;
+        lamp
+    }
+
+    /// Glass, smoke or anything that lets `transmittance` of the light through
+    /// for each unit of length it crosses (per channel, so it can tint). Emits
+    /// nothing. The unit is a cell in a [`Scene`], and a world unit in a
+    /// [`Shape`](crate::shapes::Shape), where a pane 4 thick lets
+    /// `transmittance` to the power of 4 through: see [`glass`](Self::glass).
+    pub fn medium(transmittance: impl Rgb) -> Self {
         Self {
             emission: Vec3::ZERO,
-            absorption: -transmittance.max(Vec3::splat(f32::MIN_POSITIVE)).ln(),
+            absorption: -transmittance.rgb().max(Vec3::splat(f32::MIN_POSITIVE)).ln(),
         }
+    }
+
+    /// Glass that lets `transmittance` of the light through a pane `thickness`
+    /// across, so windows look the same however thick they are: light that
+    /// crosses at a slant goes through more, and loses more. Draw the pane that
+    /// thick: [`Shape::at_least`](crate::shapes::Shape::at_least) can make it
+    /// thicker, and so darker.
+    pub fn glass(transmittance: impl Rgb, thickness: f32) -> Self {
+        let mut glass = Self::medium(transmittance);
+        glass.absorption /= thickness.max(1e-6);
+        glass
     }
 
     /// A glow that adds `emission` per unit length and blocks nothing (hot
     /// gas, the blueprint's glowing linework).
-    pub const fn glow(emission: Vec3) -> Self {
+    pub fn glow(emission: impl Rgb) -> Self {
         Self {
-            emission,
+            emission: emission.rgb(),
             absorption: Vec3::ZERO,
         }
     }
 }
 
 /// Whether `side` can be a side of a grid: a power of two of at least 4, or
-/// any multiple of [`SIDE_STEP`]. HRC halves the grid level by level, so a
+/// any multiple of [`SIDE_STEP`].
+///
+/// HRC halves the grid level by level, so a
 /// side that isn't a power of two has a last probe column that falls short
 /// of the edge at the levels that don't divide it; the GPU's passes cover
 /// the grid in tiles that the step keeps whole.
@@ -127,7 +181,7 @@ pub trait Medium {
     fn size(&self) -> UVec2;
 
     /// The material at `cell`, or empty space outside the grid.
-    fn get(&self, cell: IVec2) -> Material;
+    fn get(&self, cell: IVec2) -> LightMaterial;
 
     /// Whether `cell` is open space (see [`Scene::set_open`]). False outside
     /// the grid, where the edge ring stands in for everything.
@@ -161,7 +215,7 @@ impl Medium for Scene {
         Scene::size(self)
     }
 
-    fn get(&self, cell: IVec2) -> Material {
+    fn get(&self, cell: IVec2) -> LightMaterial {
         Scene::get(self, cell)
     }
 
@@ -238,19 +292,19 @@ impl Scene {
     }
 
     /// The material at `cell`, or empty space outside the grid.
-    pub fn get(&self, cell: IVec2) -> Material {
+    pub fn get(&self, cell: IVec2) -> LightMaterial {
         if !self.contains(cell) {
-            return Material::EMPTY;
+            return LightMaterial::EMPTY;
         }
         let i = self.index(cell);
-        Material {
+        LightMaterial {
             emission: self.emission[i],
             absorption: self.absorption[i],
         }
     }
 
     /// Sets the material at `cell`. Cells outside the grid are ignored.
-    pub fn set(&mut self, cell: IVec2, material: Material) {
+    pub fn set(&mut self, cell: IVec2, material: LightMaterial) {
         if self.contains(cell) {
             let i = self.index(cell);
             self.emission[i] = material.emission;
@@ -259,7 +313,7 @@ impl Scene {
     }
 
     /// Whether `cell` is open space: outside every hull, with nothing beyond
-    /// it but sky. With a light range (`Settings::range`), a ray that
+    /// it but sky. With a light range (`GridSettings::range`), a ray that
     /// reaches the end of the range in open space takes the edge ring's
     /// light from there on, so a planet's glow still comes in through
     /// windows anywhere in the grid. False outside the grid.
@@ -287,7 +341,7 @@ impl Scene {
 
     /// Has the light `cell` emits shine as `tag` says, with one of the
     /// [`set_lobes`](Self::set_lobes). Cells outside the grid are ignored.
-    /// The GPU engine needs `Settings::aimed` for it.
+    /// The GPU engine needs `GridSettings::aimed` for it.
     pub fn set_tag(&mut self, cell: IVec2, tag: Tag) {
         if self.contains(cell) {
             let i = self.index(cell);
@@ -331,7 +385,7 @@ impl Scene {
 
     /// Fills the cells from `min` (inclusive) to `max` (exclusive), clipped
     /// to the grid.
-    pub fn fill_rect(&mut self, min: IVec2, max: IVec2, material: Material) {
+    pub fn fill_rect(&mut self, min: IVec2, max: IVec2, material: LightMaterial) {
         let size = self.size.as_ivec2();
         let min = min.clamp(IVec2::ZERO, size);
         let max = max.clamp(IVec2::ZERO, size);
@@ -343,12 +397,12 @@ impl Scene {
     }
 
     /// Fills the cells whose centres are within `radius` of `centre`.
-    pub fn fill_circle(&mut self, centre: Vec2, radius: f32, material: Material) {
+    pub fn fill_circle(&mut self, centre: Vec2, radius: f32, material: LightMaterial) {
         self.fill_where(material, |p| p.distance_squared(centre) <= radius * radius);
     }
 
     /// Fills the cells whose centres pass `inside`.
-    pub fn fill_where(&mut self, material: Material, inside: impl Fn(Vec2) -> bool) {
+    pub fn fill_where(&mut self, material: LightMaterial, inside: impl Fn(Vec2) -> bool) {
         for y in 0..self.size.y as i32 {
             for x in 0..self.size.x as i32 {
                 let cell = IVec2::new(x, y);
@@ -380,6 +434,44 @@ impl Scene {
 mod tests {
     use super::*;
 
+    /// A small lamp is as solid as one a unit across, and as bright.
+    #[test]
+    fn small_lamps_are_as_bright() {
+        let light = Vec3::new(4.0, 2.0, 0.5);
+        let across = |lamp: LightMaterial, width: f32| {
+            let solid = 1.0 - (-lamp.absorption * width).exp();
+            solid * lamp.emission / lamp.absorption
+        };
+        let unit = across(LightMaterial::lamp(light), 1.0);
+        for width in [0.002, 0.1, 0.4] {
+            let small = across(LightMaterial::small_lamp(light, width), width);
+            assert!(small.abs_diff_eq(unit, 1e-3), "{small} at {width}");
+        }
+        // The plain one isn't.
+        assert!(across(LightMaterial::lamp(light), 0.1).x < 0.6 * unit.x);
+        for width in [1.0, 24.0] {
+            let wide = LightMaterial::small_lamp(light, width);
+            assert_eq!(wide, LightMaterial::lamp(light));
+        }
+        let none = LightMaterial::small_lamp(light, 0.0);
+        assert!(none.emission.is_finite() && none.absorption.is_finite());
+    }
+
+    /// A pane of glass lets the same light through, however thick it is.
+    #[test]
+    fn glass_goes_by_its_thickness() {
+        let tint = Vec3::new(0.9, 0.5, 1.0);
+        for thickness in [0.05, 1.0, 12.0] {
+            let glass = LightMaterial::glass(tint, thickness);
+            let through = (-glass.absorption * thickness).exp();
+            assert!(through.abs_diff_eq(tint, 1e-6), "{through}");
+            assert_eq!(glass.emission, Vec3::ZERO);
+        }
+        assert_eq!(LightMaterial::glass(tint, 1.0), LightMaterial::medium(tint));
+        let none = LightMaterial::glass(Vec3::ZERO, 0.0).absorption;
+        assert!(none.is_finite(), "{none}");
+    }
+
     #[test]
     #[should_panic(expected = "powers of two")]
     fn size_must_be_a_power_of_two_or_a_multiple_of_the_step() {
@@ -409,25 +501,25 @@ mod tests {
     #[test]
     fn outside_the_grid_is_empty_space() {
         let mut scene = Scene::new(4);
-        scene.set(IVec2::new(-1, 0), Material::wall());
-        scene.set(IVec2::new(0, 4), Material::wall());
-        assert_eq!(scene.get(IVec2::new(-1, 0)), Material::EMPTY);
+        scene.set(IVec2::new(-1, 0), LightMaterial::wall());
+        scene.set(IVec2::new(0, 4), LightMaterial::wall());
+        assert_eq!(scene.get(IVec2::new(-1, 0)), LightMaterial::EMPTY);
         assert!(scene.absorption().iter().all(|&a| a == Vec3::ZERO));
     }
 
     #[test]
     fn rects_are_clipped_and_exclusive() {
         let mut scene = Scene::new(4);
-        scene.fill_rect(IVec2::new(-2, 1), IVec2::new(2, 2), Material::wall());
+        scene.fill_rect(IVec2::new(-2, 1), IVec2::new(2, 2), LightMaterial::wall());
         let walls = scene.absorption().iter().filter(|a| a.x > 0.0).count();
         assert_eq!(walls, 2);
-        assert_eq!(scene.get(IVec2::new(1, 1)), Material::wall());
-        assert_eq!(scene.get(IVec2::new(2, 1)), Material::EMPTY);
+        assert_eq!(scene.get(IVec2::new(1, 1)), LightMaterial::wall());
+        assert_eq!(scene.get(IVec2::new(2, 1)), LightMaterial::EMPTY);
     }
 
     #[test]
     fn medium_transmits_what_it_says() {
-        let glass = Material::medium(Vec3::new(0.5, 0.8, 1.0));
+        let glass = LightMaterial::medium(Vec3::new(0.5, 0.8, 1.0));
         let through = (-glass.absorption).exp();
         assert!((through - Vec3::new(0.5, 0.8, 1.0)).abs().max_element() < 1e-6);
     }

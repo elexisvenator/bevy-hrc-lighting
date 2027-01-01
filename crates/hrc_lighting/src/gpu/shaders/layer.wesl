@@ -1,5 +1,5 @@
 // Draws a layer into a grid's scene inputs: an image of materials per
-// world unit stretched over a world rectangle, added into the emission,
+// world unit stretched over a world rectangle at any angle, added into the emission,
 // absorption and surface textures (render targets one cell a pixel).
 // Matches `Painting::draw_layer` in `shapes.rs` for emission and
 // absorption; the emission's alpha is scattering per world unit.
@@ -10,7 +10,9 @@ import package::targets::Targets;
 /// CPU), and the cell size the layer's materials are multiplied by.
 struct Layer {
     origin: vec2<f32>,
-    per_cell: vec2<f32>,
+    /// A cell's sides.
+    right: vec2<f32>,
+    down: vec2<f32>,
     cell_size: f32,
 }
 
@@ -32,13 +34,46 @@ fn layer_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f3
     return vec4(uv * 2.0 - 1.0, 0.0, 1.0);
 }
 
+/// ∫ of x held to 0 to 1.
+fn ramp(x: vec4<f32>) -> vec4<f32> {
+    let held = saturate(x);
+    return 0.5 * held * held + max(x - 1.0, vec4(0.0));
+}
+
+/// The area that a parallelogram, its corners at `x` and `y` in order, shares
+/// with the unit square from the origin: `shared_area` in `shapes.rs`, all four
+/// sides at once.
+fn shared_area(x: vec4<f32>, y: vec4<f32>) -> f32 {
+    let dy = y.yzwx - y;
+    let level = abs(dy) < vec4(1e-6);
+    let slope = select((x.yzwx - x) / select(dy, vec4(1.0), level), vec4(0.0), level);
+    let lo = saturate(y);
+    let hi = saturate(y.yzwx);
+    let x0 = x + (lo - y) * slope;
+    let x1 = x + (hi - y) * slope;
+    let dx = x1 - x0;
+    let steep = abs(dx) < vec4(1e-2);
+    let mean = select(
+        (ramp(x1) - ramp(x0)) / select(dx, vec4(1.0), steep),
+        saturate(0.5 * (x0 + x1)),
+        steep,
+    );
+    return dot(hi - lo, mean);
+}
+
 /// The mean of the layer's texels over the cell's square, each weighted by
 /// how much of it it covers.
 @fragment
 fn layer_fragment(@builtin(position) position: vec4<f32>) -> Targets {
     let cell = floor(position.xy);
-    let lo = layer.origin + cell * layer.per_cell;
-    let hi = lo + layer.per_cell;
+    let corner = layer.origin + cell.x * layer.right + cell.y * layer.down;
+    let xs = corner.x + vec4(0.0, layer.right.x, layer.right.x + layer.down.x, layer.down.x);
+    let ys = corner.y + vec4(0.0, layer.right.y, layer.right.y + layer.down.y, layer.down.y);
+    let lo = vec2(min(min(xs.x, xs.y), min(xs.z, xs.w)), min(min(ys.x, ys.y), min(ys.z, ys.w)));
+    let hi = vec2(max(max(xs.x, xs.y), max(xs.z, xs.w)), max(max(ys.x, ys.y), max(ys.z, ys.w)));
+    // Square to the texels, as most are, it's quicker.
+    let upright = layer.right.y == 0.0 && layer.down.x == 0.0;
+    let turned_area = layer.right.x * layer.down.y - layer.right.y * layer.down.x;
     let dims = vec2<i32>(textureDimensions(layer_emission));
     // Texels outside the layer add nothing.
     let first = max(vec2<i32>(floor(lo)), vec2(0));
@@ -54,11 +89,16 @@ fn layer_fragment(@builtin(position) position: vec4<f32>) -> Targets {
     for (var ty = first.y; ty <= last.y; ty++) {
         let h = max(min(hi.y, f32(ty) + 1.0) - max(lo.y, f32(ty)), 0.0);
         for (var tx = first.x; tx <= last.x; tx++) {
-            let w = max(min(hi.x, f32(tx) + 1.0) - max(lo.x, f32(tx)), 0.0);
+            var covered = 0.0;
+            if upright {
+                covered = h * max(min(hi.x, f32(tx) + 1.0) - max(lo.x, f32(tx)), 0.0);
+            } else {
+                covered = sign(turned_area) * shared_area(xs - f32(tx), ys - f32(ty));
+            }
             let texel = vec2(tx, ty);
-            emission += textureLoad(layer_emission, texel, 0) * (w * h);
+            emission += textureLoad(layer_emission, texel, 0) * covered;
             let a = textureLoad(layer_absorption, texel, 0);
-            absorption += a * (w * h);
+            absorption += a * covered;
             if has_surface {
                 // By how opaque it is too: it's walls that bounce light, so
                 // a wall's cell takes the wall's colour, not the floor's
@@ -66,11 +106,11 @@ fn layer_fragment(@builtin(position) position: vec4<f32>) -> Targets {
                 let through = exp(-a.rgb * layer.cell_size);
                 let opaque = 1.0 - max(through.r, max(through.g, through.b));
                 let s = textureLoad(layer_surface, texel, 0);
-                surface += vec4(s.rgb, 1.0) * (s.a * max(opaque, LEAST_SURFACE) * w * h);
+                surface += vec4(s.rgb, 1.0) * (s.a * max(opaque, LEAST_SURFACE) * covered);
             }
         }
     }
-    let area = layer.per_cell.x * layer.per_cell.y;
+    let area = abs(turned_area);
     // Emission, absorption and scattering are per world unit; openness and
     // surface weight are not.
     let scale = vec4(vec3(layer.cell_size), 1.0) / area;

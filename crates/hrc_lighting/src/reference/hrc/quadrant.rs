@@ -4,7 +4,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use glam::{IVec2, UVec2};
 
-use crate::{Lobe, Material, Medium, Tag};
+use crate::{LightMaterial, Lobe, Medium, Tag};
 
 /// One of the four quadrants HRC splits the light into.
 ///
@@ -63,6 +63,7 @@ pub struct QuadrantView<'a, M> {
 }
 
 impl<'a, M: Medium> QuadrantView<'a, M> {
+    /// `medium` as `quadrant` sees it, whose light comes from local `+x`.
     pub fn new(medium: &'a M, quadrant: Quadrant) -> Self {
         Self { medium, quadrant }
     }
@@ -73,7 +74,7 @@ impl<M: Medium> Medium for QuadrantView<'_, M> {
         self.quadrant.local_size(self.medium.size())
     }
 
-    fn get(&self, local: IVec2) -> Material {
+    fn get(&self, local: IVec2) -> LightMaterial {
         self.medium
             .get(self.quadrant.to_world(local, self.medium.size()))
     }
@@ -132,9 +133,9 @@ mod tests {
     #[test]
     fn view_reads_through_the_mapping() {
         let mut scene = crate::Scene::new(8);
-        scene.set(IVec2::new(7, 2), Material::wall());
+        scene.set(IVec2::new(7, 2), LightMaterial::wall());
         let view = QuadrantView::new(&scene, Quadrant(2));
-        assert_eq!(view.get(IVec2::new(0, 5)), Material::wall());
-        assert_eq!(view.get(IVec2::new(-1, 5)), Material::EMPTY);
+        assert_eq!(view.get(IVec2::new(0, 5)), LightMaterial::wall());
+        assert_eq!(view.get(IVec2::new(-1, 5)), LightMaterial::EMPTY);
     }
 }

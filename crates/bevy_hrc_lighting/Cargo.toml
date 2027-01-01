@@ -12,12 +12,23 @@ keywords = ["bevy", "lighting", "global-illumination", "radiance-cascades", "2d"
 categories = ["game-development", "graphics", "rendering"]
 exclude = ["/tests"]
 
+[features]
+default = ["sprites"]
+# `LitSprite`: sprites with surface maps of their own.
+sprites = ["bevy/bevy_sprite_render"]
+
 [dependencies]
-hrc_lighting = { workspace = true }
-bevy = { workspace = true, features = ["2d"] }
+hrc_lighting = { workspace = true, features = ["bevy"] }
+# Only what the plugin uses: windows, input and the rest are up to the game.
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_core_pipeline"] }
 half = { workspace = true }
 
 [dev-dependencies]
+# To load a saved scene. Bevy has them already.
+ron = "0.12"
+serde = "1"
+# The guide's pictures.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # The sandbox's settings panel and pan camera.
 bevy = { workspace = true, features = ["2d", "ui", "bevy_feathers", "pan_camera"] }
 
@@ -26,6 +37,15 @@ bevy = { workspace = true, features = ["2d", "ui", "bevy_feathers", "pan_camera"
 bevy = { workspace = true, features = ["webgpu"] }
 # Its options come from the page's address.
 web-sys = { version = "0.3", features = ["Location", "Window"] }
+
+[[example]]
+name = "sandbox"
+required-features = ["sprites"]
+
+# The guide's samples: see book/README.md.
+[[example]]
+name = "guide"
+required-features = ["sprites"]
 
 [lints]
 workspace = true

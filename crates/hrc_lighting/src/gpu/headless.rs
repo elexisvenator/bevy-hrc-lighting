@@ -19,7 +19,9 @@ use wgpu::{
 
 /// A device and its queue, with no window.
 pub struct Headless {
+    /// The GPU, with every limit the adapter has.
     pub device: Device,
+    /// Where to send its work.
     pub queue: Queue,
     /// The adapter's name and backend, for messages.
     pub name: String,
@@ -73,6 +75,10 @@ impl Headless {
     }
 
     /// The whole of `buffer` as `f32`s. The buffer needs `COPY_SRC`.
+    ///
+    /// # Panics
+    ///
+    /// If the GPU is lost, as anything that reads from it does.
     pub fn read_buffer(&self, buffer: &Buffer) -> Vec<f32> {
         let staging = self.staging(buffer.size());
         let mut encoder = self
@@ -85,6 +91,10 @@ impl Headless {
 
     /// A 2D `Rgba32Float`, `Rgba16Float` or `Rgba8Unorm` texture as `f32`s,
     /// row by row, four per texel. The texture needs `COPY_SRC`.
+    ///
+    /// # Panics
+    ///
+    /// If the texture has another format.
     pub fn read_texture(&self, texture: &Texture) -> Vec<f32> {
         match texture.format() {
             wgpu::TextureFormat::Rgba32Float => self
@@ -111,6 +121,10 @@ impl Headless {
     }
 
     /// A texture of tags ([`Tag::bits`](crate::Tag::bits)), row by row.
+    ///
+    /// # Panics
+    ///
+    /// If the texture's format isn't [`TAG_FORMAT`](super::TAG_FORMAT).
     pub fn read_tags(&self, texture: &Texture) -> Vec<u32> {
         assert_eq!(texture.format(), super::TAG_FORMAT);
         self.read_texels(texture, 4)
@@ -123,6 +137,10 @@ impl Headless {
 
     /// A direction texture ([`HrcEngine::direction_texture`]) as each
     /// cell's light from each quadrant, row by row.
+    ///
+    /// # Panics
+    ///
+    /// If the texture's format isn't [`DIRECTION_FORMAT`](super::DIRECTION_FORMAT).
     ///
     /// [`HrcEngine::direction_texture`]: super::HrcEngine::direction_texture
     pub fn read_directions(&self, texture: &Texture) -> Vec<[Vec3; 4]> {

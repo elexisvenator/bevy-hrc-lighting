@@ -18,9 +18,12 @@
 //! size. Small ones shimmer as they move or turn, as other small lamps do,
 //! unless they're steady ([`Shape::steady`](crate::shapes::Shape::steady)).
 
+use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 use std::ops::Mul;
 
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 use glam::Vec3;
 
 /// How a sort of light spreads: as bright as an ordinary lamp ahead of it,
@@ -37,7 +40,7 @@ pub struct Lobe {
 const LEAST_FADE: f32 = 1e-3;
 
 impl Lobe {
-    /// The most lobes there can be.
+    /// The most lobes there can be in a grid.
     pub const MOST: usize = 256;
 
     /// As a lamp that isn't aimed: what lobes that aren't set are.
@@ -93,13 +96,94 @@ impl Lobe {
     }
 }
 
-/// How a [`Shape`](crate::shapes::Shape) shines one way.
+/// How a [`Shape`](crate::shapes::Shape) shines one way: as bright as an
+/// ordinary lamp straight ahead, fading to nothing at the sides. By default a
+/// torch, along `+x`.
+///
+/// Wide and soft it's a screen, bright from in front and dark from the side:
+/// 1.5 to each side, all of it fading.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub struct Aim {
-    /// Which of the lobes the engine is given it has.
-    pub lobe: u8,
     /// The way it shines, in radians anticlockwise from `+x` (up is `+y`).
     pub angle: f32,
+    /// How far to each side of that it shines, in radians, up to π for all
+    /// round.
+    pub half_angle: f32,
+    /// How much of that it fades over: 0 for a hard edge, 1 for all of it.
+    pub softness: f32,
+}
+
+impl Default for Aim {
+    fn default() -> Self {
+        Self {
+            angle: 0.0,
+            half_angle: 0.4,
+            softness: 0.6,
+        }
+    }
+}
+
+impl Aim {
+    /// How it spreads, whichever way it shines.
+    pub fn lobe(&self) -> Lobe {
+        Lobe {
+            half_angle: self.half_angle,
+            softness: self.softness,
+        }
+    }
+}
+
+/// The lobes of what shines one way in a grid, for [`Tag`]s to refer to.
+/// Those that spread alike share one.
+#[derive(Clone, Debug, Default)]
+pub struct Lobes {
+    lobes: Vec<Lobe>,
+    /// Where each is, by how it fades.
+    places: HashMap<[u32; 2], u8>,
+}
+
+impl PartialEq for Lobes {
+    fn eq(&self, other: &Self) -> bool {
+        self.lobes == other.lobes
+    }
+}
+
+impl Lobes {
+    /// Which one `lobe` is, added if it's new. Once there are
+    /// [`Lobe::MOST`], it's the one most like it.
+    pub fn place(&mut self, lobe: Lobe) -> u8 {
+        let fades = lobe.fades();
+        let key = fades.map(f32::to_bits);
+        if let Some(&place) = self.places.get(&key) {
+            return place;
+        }
+        let place = if self.lobes.len() < Lobe::MOST {
+            self.lobes.push(lobe);
+            self.lobes.len() - 1
+        } else {
+            let unlike = |other: &Lobe| {
+                let [full, gone] = other.fades();
+                (full - fades[0]).abs() + (gone - fades[1]).abs()
+            };
+            let by_likeness =
+                |a: &usize, b: &usize| unlike(&self.lobes[*a]).total_cmp(&unlike(&self.lobes[*b]));
+            (0..self.lobes.len()).min_by(by_likeness).unwrap_or(0)
+        };
+        // At most `Lobe::MOST` of them.
+        let place = place as u8;
+        self.places.insert(key, place);
+        place
+    }
+
+    /// The lobes, in the order that [`Tag::lobe`] counts them.
+    pub fn as_slice(&self) -> &[Lobe] {
+        &self.lobes
+    }
 }
 
 /// An [`Aim`] in the grid's frame, as cells and rays keep it: a lobe and one
@@ -117,6 +201,7 @@ const AIMED: u32 = 1 << 20;
 const NEAR: i32 = 256;
 
 impl Tag {
+    /// The tag of light that isn't aimed.
     pub const NONE: Self = Self(0);
 
     /// Lobe `lobe`, shining at `angle` radians from `+x` towards the grid's
@@ -132,10 +217,12 @@ impl Tag {
         self.0
     }
 
+    /// Whether it's for light that shines one way, not [`NONE`](Self::NONE).
     pub fn is_aimed(self) -> bool {
         self.0 != 0
     }
 
+    /// Which of the grid's [`Lobes`] the light spreads by.
     pub fn lobe(self) -> u8 {
         (self.0 >> 12) as u8
     }
@@ -193,8 +280,11 @@ impl Tag {
 /// still be seen.
 #[derive(Clone, Copy, Debug)]
 pub struct Sight<'a> {
+    /// The grid's lobes, which tags count into.
     pub lobes: &'a [Lobe],
+    /// The ray's level.
     pub n: u32,
+    /// The ray's number among those of its level from one probe.
     pub k: u32,
 }
 
@@ -213,16 +303,20 @@ impl Sight<'_> {
 /// which way the ray goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Aimed {
+    /// The light, RGB, before that weighing.
     pub light: Vec3,
+    /// How it spreads and which way it shines.
     pub tag: Tag,
 }
 
 impl Aimed {
+    /// No light.
     pub const NONE: Self = Self {
         light: Vec3::ZERO,
         tag: Tag::NONE,
     };
 
+    /// `share` of the light, shining the same way.
     #[must_use]
     pub fn times<T>(self, share: T) -> Self
     where
@@ -234,7 +328,7 @@ impl Aimed {
         }
     }
 
-    /// Both lights, with one tag for them (see the module docs), in the ray
+    /// Both lights, with one tag for them (see [`aim`](self)), in the ray
     /// that's `sight`, if it's one long enough to tell what it shows:
     /// `aim.wesl` has the same.
     #[must_use]
@@ -300,6 +394,24 @@ mod tests {
             }
         }
         assert_eq!(Lobe::ROUND.over(3.0, 3.4), 1.0);
+    }
+
+    #[test]
+    fn lobes_alike_share_a_place() {
+        let lobe = |half_angle| Lobe {
+            half_angle,
+            softness: 0.5,
+        };
+        let mut lobes = Lobes::default();
+        for i in 0..Lobe::MOST {
+            let new = lobe(0.01 + 0.01 * i as f32);
+            assert_eq!(usize::from(lobes.place(new)), i);
+        }
+        assert_eq!(lobes.place(lobe(0.01 + 0.01 * 7.0)), 7);
+        // Full: the nearest.
+        assert_eq!(lobes.place(lobe(0.01 + 0.01 * 200.3)), 200);
+        assert_eq!(lobes.place(lobe(0.0101)), 0);
+        assert_eq!(lobes.as_slice().len(), Lobe::MOST);
     }
 
     #[test]

@@ -1,0 +1,98 @@
+/* Pictures with a feature and without: side by side, or with guide.js one over
+   the other with a slider between. */
+figure { margin: 1.5em 0; }
+figcaption { font-size: 0.9em; opacity: 0.8; margin-top: 0.5em; }
+figure img, figure video { display: block; width: 100%; height: auto; border-radius: 6px; }
+
+.compare .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.compare .pair > div { position: relative; }
+.compare .pair span {
+    position: absolute; top: 8px; padding: 2px 8px; border-radius: 4px;
+    background: rgb(0 0 0 / 0.65); color: #fff; font-size: 0.8em;
+}
+.compare .pair span { left: 8px; }
+.compare.slides .pair { display: block; position: relative; --at: 50%; }
+.compare.slides .pair > div + div { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--at)); }
+.compare.slides .pair > div + div span { left: auto; right: 8px; }
+.compare.slides .pair::after {
+    content: ""; position: absolute; inset: 0 auto 0 var(--at); width: 2px;
+    margin-left: -1px; background: #fff; pointer-events: none;
+}
+.compare input { width: 100%; margin: 10px 0 0; accent-color: #1f7f88; }
+.compare button {
+    margin-top: 6px; padding: 2px 12px; border-radius: 4px; cursor: pointer; font: inherit;
+    color: var(--fg); background: none; border: 1px solid var(--table-border-color);
+}
+
+/* More than two: side by side, or with guide.js one at a time. */
+.stops .stack { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stops .stack > div { position: relative; }
+.stops .stack span {
+    position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 4px;
+    background: rgb(0 0 0 / 0.65); color: #fff; font-size: 0.8em;
+}
+.stops.slides .stack { display: block; position: relative; }
+.stops.slides .stack > div + div { position: absolute; inset: 0; opacity: 0; transition: opacity 0.2s; }
+.stops.slides .stack > div.shown { opacity: 1; }
+.stops input { width: 100%; margin: 10px 0 0; accent-color: #1f7f88; }
+.stops .names { display: flex; justify-content: space-between; gap: 8px; }
+.stops .names button {
+    flex: 1; padding: 2px 0; border: 0; background: none; color: var(--fg); cursor: pointer;
+    font: inherit; font-size: 0.9em; opacity: 0.75;
+}
+.stops .names button:first-child { text-align: left; }
+.stops .names button:last-child { text-align: right; }
+.stops .names button.shown { font-weight: 600; opacity: 1; }
+
+/* Diagrams, in the colours of the page's theme. */
+.diagram { display: block; width: 100%; max-width: 720px; height: auto; margin: 0 auto; }
+.diagram text { fill: var(--fg); font-size: 13px; font-family: inherit; }
+.diagram .small { font-size: 11.5px; }
+.diagram .strong { font-weight: 600; }
+.diagram .rule { stroke: var(--fg); stroke-opacity: 0.25; }
+.diagram .plain { stroke: var(--fg); stroke-opacity: 0.6; fill: none; }
+.diagram .dot { fill: var(--fg); }
+.diagram .faint { fill: var(--fg); fill-opacity: 0.25; }
+.diagram .wall { fill: var(--fg); fill-opacity: 0.7; }
+.diagram .box { fill: var(--fg); fill-opacity: 0.06; stroke: var(--fg); stroke-opacity: 0.35; }
+.diagram .warm { stroke: #d07a1e; stroke-width: 2; fill: none; }
+.diagram .cool { stroke: #1f8fa8; stroke-width: 2; fill: none; }
+.diagram .dash { stroke-dasharray: 5 4; }
+.diagram .warm-fill { fill: #e0913a; }
+.diagram .cool-fill { fill: #1f8fa8; }
+.diagram .warm-area { fill: #e0913a; fill-opacity: 0.25; }
+.diagram .cool-area { fill: #1f8fa8; fill-opacity: 0.22; }
+
+.content main table { margin-inline: 0; }
+
+/* Pictures to compare, two by two. */
+figure.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+figure.grid > div { position: relative; }
+figure.grid span {
+    position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 4px;
+    background: rgb(0 0 0 / 0.65); color: #fff; font-size: 0.8em;
+}
+@media (max-width: 600px) { figure.grid { grid-template-columns: 1fr; } }
+
+/* Rust, by the names that guide.js gives its parts: as VS Code colours it, in
+   light and dark, a little darker in light to be easier to read. */
+html {
+    --rust-keyword: #0000e0; --rust-type: #1d6a80; --rust-function: #74561f; --rust-macro: #8b2fb0;
+    --rust-string: #a31515; --rust-number: #07734c; --rust-comment: #4d7044; --rust-constant: #0062a8;
+    --rust-field: #001080; --rust-attribute: #6b6b6b;
+}
+html:is(.coal, .navy, .ayu) {
+    --rust-keyword: #569cd6; --rust-type: #4ec9b0; --rust-function: #dcdcaa; --rust-macro: #c586c0;
+    --rust-string: #ce9178; --rust-number: #b5cea8; --rust-comment: #7ca668; --rust-constant: #4fc1ff;
+    --rust-field: #9cdcfe; --rust-attribute: #a0a0a0;
+}
+.rust-keyword { color: var(--rust-keyword); }
+.rust-type { color: var(--rust-type); }
+.rust-function { color: var(--rust-function); }
+.rust-macro { color: var(--rust-macro); }
+.rust-string { color: var(--rust-string); }
+.rust-number { color: var(--rust-number); }
+.rust-comment { color: var(--rust-comment); font-style: italic; }
+.rust-constant { color: var(--rust-constant); }
+.rust-field { color: var(--rust-field); }
+.rust-attribute, .rust-lifetime { color: var(--rust-attribute); }

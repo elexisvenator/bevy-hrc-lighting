@@ -2,7 +2,7 @@
 //! colour the sprite shows.
 
 use bevy::prelude::*;
-use hrc_lighting::Material;
+use hrc_lighting::LightMaterial;
 
 /// A canvas cell's kind: an index into [`KINDS`].
 pub type Kind = u8;
@@ -37,10 +37,10 @@ pub struct KindInfo {
     /// What painting it does, for the panel.
     pub about: &'static str,
     /// Per canvas cell (see [`per_unit`]).
-    pub material: Material,
+    pub material: LightMaterial,
     /// sRGB, for floor kinds the tile colour.
     pub albedo: [u8; 3],
-    /// Open space (see `Scene::set_open`).
+    /// Open space (see `Shape::open`).
     pub open: bool,
     /// The fraction of its absorption that scatters rather than absorbs:
     /// smoke glows with the light crossing it, with bounce light on.
@@ -51,84 +51,89 @@ pub const KIND_COUNT: usize = 18;
 
 pub fn info(kind: Kind) -> KindInfo {
     let (name, material, albedo, open) = match kind {
-        WALL => ("wall", Material::wall(), [70, 72, 78], false),
+        WALL => ("wall", LightMaterial::wall(), [70, 72, 78], false),
         GLASS => (
             "glass",
-            Material::medium(Vec3::new(0.8, 0.92, 1.0)),
+            LightMaterial::medium(Vec3::new(0.8, 0.92, 1.0)),
             [150, 190, 215],
             false,
         ),
         SMOKE => (
             "smoke",
-            Material::medium(Vec3::splat(0.99)),
+            LightMaterial::medium(Vec3::splat(0.99)),
             [175, 175, 180],
             false,
         ),
         WARM_LAMP => (
             "warm lamp",
-            Material::lamp(Vec3::new(1.0, 0.8, 0.55) * 16.0),
+            LightMaterial::lamp(Vec3::new(1.0, 0.8, 0.55) * 16.0),
             [255, 255, 255],
             false,
         ),
         CYAN_LAMP => (
             "cyan lamp",
-            Material::lamp(Vec3::new(0.3, 0.8, 1.0) * 16.0),
+            LightMaterial::lamp(Vec3::new(0.3, 0.8, 1.0) * 16.0),
             [255, 255, 255],
             false,
         ),
         PINK_LAMP => (
             "pink lamp",
-            Material::lamp(Vec3::new(1.0, 0.3, 0.75) * 16.0),
+            LightMaterial::lamp(Vec3::new(1.0, 0.3, 0.75) * 16.0),
             [255, 255, 255],
             false,
         ),
         GLOW => (
             "glowing gas",
-            Material::glow(Vec3::new(0.02, 0.2, 0.06)),
+            LightMaterial::glow(Vec3::new(0.02, 0.2, 0.06)),
             [90, 200, 120],
             false,
         ),
-        SPACE => ("space", Material::EMPTY, [0, 0, 0], true),
+        SPACE => ("space", LightMaterial::EMPTY, [0, 0, 0], true),
         RED_GLASS => (
             "red glass",
-            Material::medium(Vec3::new(0.95, 0.2, 0.15)),
+            LightMaterial::medium(Vec3::new(0.95, 0.2, 0.15)),
             [200, 80, 70],
             false,
         ),
         GREEN_GLASS => (
             "green glass",
-            Material::medium(Vec3::new(0.2, 0.9, 0.3)),
+            LightMaterial::medium(Vec3::new(0.2, 0.9, 0.3)),
             [80, 190, 100],
             false,
         ),
         BLUE_GLASS => (
             "blue glass",
-            Material::medium(Vec3::new(0.25, 0.45, 0.95)),
+            LightMaterial::medium(Vec3::new(0.25, 0.45, 0.95)),
             [80, 120, 210],
             false,
         ),
         HAZE => (
             "haze",
-            Material::medium(Vec3::splat(0.997)),
+            LightMaterial::medium(Vec3::splat(0.997)),
             [168, 168, 172],
             false,
         ),
         DENSE_SMOKE => (
             "dense smoke",
-            Material::medium(Vec3::splat(0.95)),
+            LightMaterial::medium(Vec3::splat(0.95)),
             [120, 120, 126],
             false,
         ),
         ORANGE_GLOW => (
             "orange glow",
-            Material::glow(Vec3::new(0.25, 0.09, 0.01)),
+            LightMaterial::glow(Vec3::new(0.25, 0.09, 0.01)),
             [230, 150, 80],
             false,
         ),
-        RED_WALL => ("red wall", Material::wall(), [200, 40, 34], false),
-        GREEN_WALL => ("green wall", Material::wall(), [40, 180, 60], false),
-        WHITE_WALL => ("white wall", Material::wall(), [235, 235, 230], false),
-        _ => ("floor (eraser)", Material::EMPTY, [160, 158, 152], false),
+        RED_WALL => ("red wall", LightMaterial::wall(), [200, 40, 34], false),
+        GREEN_WALL => ("green wall", LightMaterial::wall(), [40, 180, 60], false),
+        WHITE_WALL => ("white wall", LightMaterial::wall(), [235, 235, 230], false),
+        _ => (
+            "floor (eraser)",
+            LightMaterial::EMPTY,
+            [160, 158, 152],
+            false,
+        ),
     };
     let scatter = match kind {
         HAZE => 0.9,
@@ -173,11 +178,11 @@ impl KindInfo {
     /// Its colour in the panel's palette: lamps by the light they give, as
     /// they're all drawn white.
     pub fn swatch(&self) -> Color {
-        let Material {
+        let LightMaterial {
             emission,
             absorption,
         } = self.material;
-        if absorption == Vec3::splat(Material::LAMP_ABSORPTION) {
+        if absorption == Vec3::splat(LightMaterial::LAMP_ABSORPTION) {
             let [r, g, b] = (emission / emission.max_element()).to_array();
             return Color::linear_rgb(r, g, b);
         }
@@ -190,8 +195,8 @@ impl KindInfo {
 pub const CANVAS_CELL: f32 = super::WORLD / super::FINE as f32;
 
 /// A material per canvas cell as per world unit.
-pub fn per_unit(material: Material) -> Material {
-    Material {
+pub fn per_unit(material: LightMaterial) -> LightMaterial {
+    LightMaterial {
         emission: material.emission / CANVAS_CELL,
         absorption: material.absorption / CANVAS_CELL,
     }

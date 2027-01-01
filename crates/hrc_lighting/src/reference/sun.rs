@@ -4,13 +4,14 @@
 
 use glam::IVec2;
 
-use super::hrc::{self, Settings};
+use super::hrc::{self, GridSettings};
 use crate::sun::{Strip, SunLines, how_open, step_transmittance};
-use crate::{EdgeRing, Fluence, Material, Medium, Scene, Sun};
+use crate::{EdgeRing, Fluence, LightMaterial, Medium, Scene, Sun};
 
-/// Each cell's visibility of a sun towards `angle`, row by row: the light
-/// that gets to it along the two lines beside it from the grid's edge, all of
-/// it where those start in open space and none where they don't.
+/// Each cell's visibility of a sun towards `angle`, row by row.
+///
+/// It's the light that gets to the cell along the two lines beside it from the
+/// grid's edge, all of it where those start in open space and none where they don't.
 ///
 /// A cell's own absorption doesn't count against it, only that of the cells
 /// before it, so a wall's face towards the sun is lit.
@@ -63,7 +64,7 @@ pub fn with_bounce(scene: &Scene, sun: &Sun, visibility: &[f32]) -> Scene {
             let seen = visibility[(y * size.x + x) as usize];
             out.set(
                 cell,
-                Material {
+                LightMaterial {
                     emission: m.emission + sun.light * (sun.bounce * seen),
                     ..m
                 },
@@ -75,7 +76,7 @@ pub fn with_bounce(scene: &Scene, sun: &Sun, visibility: &[f32]) -> Scene {
 
 /// The light of a frame with the sun: the cascade over the scene with the
 /// bounce added, then (after the blur) each cell's direct sunlight.
-pub fn fluence(scene: &Scene, ring: &EdgeRing, settings: Settings, sun: &Sun) -> Fluence {
+pub fn fluence(scene: &Scene, ring: &EdgeRing, settings: GridSettings, sun: &Sun) -> Fluence {
     let seen = visibility(scene, sun.angle);
     let mut out = hrc::fluence_with(&with_bounce(scene, sun, &seen), ring, settings);
     for (value, seen) in out.values_mut().iter_mut().zip(&seen) {
@@ -125,11 +126,11 @@ mod tests {
     #[test]
     fn walls_shade_and_glass_dims() {
         let mut scene = building();
-        scene.fill_rect(IVec2::new(26, 0), IVec2::new(28, 32), Material::wall());
+        scene.fill_rect(IVec2::new(26, 0), IVec2::new(28, 32), LightMaterial::wall());
         scene.fill_rect(
             IVec2::new(26, 10),
             IVec2::new(28, 20),
-            Material::medium(Vec3::splat(0.5)),
+            LightMaterial::medium(Vec3::splat(0.5)),
         );
         for angle in [0.0, 2.0 * PI] {
             let seen = visibility(&scene, angle);
@@ -151,7 +152,7 @@ mod tests {
                 scene.set_open(IVec2::new(x, y), true);
             }
         }
-        scene.fill_rect(IVec2::new(0, 16), IVec2::new(32, 18), Material::wall());
+        scene.fill_rect(IVec2::new(0, 16), IVec2::new(32, 18), LightMaterial::wall());
         for i in 1..12 {
             let angle = -(i as f32) * 0.07;
             let seen = visibility(&scene, angle);
@@ -171,7 +172,7 @@ mod tests {
         scene.fill_rect(
             IVec2::new(18, 0),
             IVec2::new(28, 32),
-            Material::medium(Vec3::splat(0.9)),
+            LightMaterial::medium(Vec3::splat(0.9)),
         );
         let straight = visibility(&scene, 0.0);
         assert!((at(&straight, 10, 16) - 0.9f32.powi(10)).abs() < 1e-5);
@@ -187,7 +188,7 @@ mod tests {
         let mut scene = building();
         // An arm towards the sun, over the top half, then a gap of open
         // space, then the far arm.
-        scene.fill_rect(IVec2::new(20, 0), IVec2::new(24, 16), Material::wall());
+        scene.fill_rect(IVec2::new(20, 0), IVec2::new(24, 16), LightMaterial::wall());
         for y in 0..SIZE as i32 {
             for x in 12..20 {
                 scene.set_open(IVec2::new(x, y), true);
@@ -219,8 +220,8 @@ mod tests {
     #[test]
     fn a_slanting_beam_lands_downwind_of_the_window() {
         let mut scene = building();
-        scene.fill_rect(IVec2::new(26, 0), IVec2::new(28, 32), Material::wall());
-        scene.fill_rect(IVec2::new(26, 4), IVec2::new(28, 8), Material::EMPTY);
+        scene.fill_rect(IVec2::new(26, 0), IVec2::new(28, 32), LightMaterial::wall());
+        scene.fill_rect(IVec2::new(26, 4), IVec2::new(28, 8), LightMaterial::EMPTY);
         // From the upper right, 30° below +x on screen: the beam drifts
         // towards +y as it goes left.
         let angle = -PI / 6.0;
@@ -238,11 +239,11 @@ mod tests {
     #[test]
     fn turning_the_scene_turns_the_shadows() {
         let mut scene = building();
-        scene.fill_rect(IVec2::new(10, 3), IVec2::new(14, 20), Material::wall());
+        scene.fill_rect(IVec2::new(10, 3), IVec2::new(14, 20), LightMaterial::wall());
         scene.fill_circle(
             Vec2::new(20.0, 24.0),
             3.0,
-            Material::medium(Vec3::splat(0.6)),
+            LightMaterial::medium(Vec3::splat(0.6)),
         );
         let turned = scene.rotated_quarter();
         for angle in [0.0, 0.3, -1.1] {
@@ -266,8 +267,8 @@ mod tests {
     #[test]
     fn bounce_and_direct_light() {
         let mut scene = building();
-        scene.fill_rect(IVec2::new(26, 0), IVec2::new(28, 32), Material::wall());
-        scene.fill_rect(IVec2::new(26, 14), IVec2::new(28, 18), Material::EMPTY);
+        scene.fill_rect(IVec2::new(26, 0), IVec2::new(28, 32), LightMaterial::wall());
+        scene.fill_rect(IVec2::new(26, 14), IVec2::new(28, 18), LightMaterial::EMPTY);
         let sun = Sun {
             angle: 0.0,
             light: Vec3::new(2.0, 1.5, 1.0),
@@ -279,7 +280,7 @@ mod tests {
         assert_eq!(bounced.get(IVec2::new(20, 16)).emission, sun.light * 0.05);
         assert_eq!(bounced.get(IVec2::new(20, 8)).emission, Vec3::ZERO);
 
-        let settings = Settings::default();
+        let settings = GridSettings::default();
         let dark = EdgeRing::dark();
         let without = hrc::fluence_with(&scene, &dark, settings);
         assert!(without.values().iter().all(|v| *v == Vec3::ZERO));

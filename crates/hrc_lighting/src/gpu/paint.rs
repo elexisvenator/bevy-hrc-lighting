@@ -12,8 +12,10 @@
 //! more, over the cells round them: how solid those are now, and then the
 //! lamps, less what's behind a wall.
 
-use glam::{UVec2, Vec2};
-use wgpu::util::{BufferInitDescriptor, DeviceExt};
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
+use glam::{Affine2, UVec2, Vec2};
+use wgpu::util::BufferInitDescriptor;
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BlendComponent, BlendFactor, BlendOperation,
     BlendState, Buffer, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites,
@@ -23,8 +25,9 @@ use wgpu::{
     TextureView, VertexState,
 };
 
+use super::buffers::filled_buffer;
 use super::{Inputs, TAG_FORMAT, shaders};
-use crate::Material;
+use crate::LightMaterial;
 use crate::shapes::{GridShape, Placement, ShapeKind, footprint};
 
 /// The format of the textures the painter draws: half floats, which every
@@ -40,38 +43,54 @@ const SOLID_FORMAT: TextureFormat = TextureFormat::R16Float;
 /// What fills every cell before anything is drawn: a material per world
 /// unit, and openness.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
 pub struct Background {
-    pub material: Material,
+    /// What every cell is made of, per world unit.
+    pub material: LightMaterial,
+    /// How open every cell is: 1 for open space, which sunlight comes in through,
+    /// and 0 for indoors.
     pub open: f32,
 }
 
 impl Background {
     /// Empty space that isn't open.
     pub const EMPTY: Self = Self {
-        material: Material::EMPTY,
+        material: LightMaterial::EMPTY,
         open: 0.0,
     };
     /// Open space: nothing in it, sky beyond.
     pub const SPACE: Self = Self {
-        material: Material::EMPTY,
+        material: LightMaterial::EMPTY,
         open: 1.0,
     };
 }
 
-/// A layer on the GPU: two textures of materials per world unit (and
-/// openness in the absorption's alpha, scattering per world unit in the
-/// emission's), stretched over a world rectangle, row 0 at the top (at
-/// `max.y`).
+impl Default for Background {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+/// A layer on the GPU: textures of materials stretched over a world rectangle.
+///
+/// Materials are per world unit. The rectangle can be at any angle, and row 0 is at
+/// its top.
 pub struct GpuLayer<'a> {
+    /// Emission in `.rgb`, and scattering in `.a`.
     pub emission: &'a TextureView,
+    /// Absorption in `.rgb`, and openness in `.a`.
     pub absorption: &'a TextureView,
     /// Albedo in `.rgb` and how much of each texel has that surface in
     /// `.a`, for bounce light: the same size as the other two.
     pub surface: Option<&'a TextureView>,
     /// The textures' size in texels.
     pub size: UVec2,
-    pub min: Vec2,
-    pub max: Vec2,
+    /// Where it is: see [`Layer::over`](crate::shapes::Layer::over).
+    pub over: Affine2,
 }
 
 /// A grid's scene inputs, drawn on the GPU.
@@ -125,11 +144,14 @@ impl Painter {
         let no_surface =
             input_texture(device, "no surface", UVec2::ONE).create_view(&Default::default());
         let [shape_pipeline, layer_pipeline, fading_pipeline] = pipelines(device, true);
-        let grid = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("paint grid"),
-            contents: &floats(&[size.x as f32, size.y as f32, 0.0, 0.0]),
-            usage: BufferUsages::UNIFORM,
-        });
+        let grid = filled_buffer(
+            device,
+            &BufferInitDescriptor {
+                label: Some("paint grid"),
+                contents: &floats(&[size.x as f32, size.y as f32, 0.0, 0.0]),
+                usage: BufferUsages::UNIFORM,
+            },
+        );
         let capacity = 64;
         Self {
             size,
@@ -173,7 +195,7 @@ impl Painter {
     }
 
     /// Whether to draw which way each cell's light shines too, for
-    /// `Settings::aimed`: not at first.
+    /// `GridSettings::aimed`: not at first.
     pub fn set_aimed(&mut self, device: &Device, on: bool) {
         if on != self.tags.is_some() {
             self.tags = on.then(|| {
@@ -261,23 +283,26 @@ impl Painter {
         }
         let layer_groups: Vec<_> = layers
             .iter()
-            .map(|layer| {
-                let f = footprint(layer.size, layer.min, layer.max, placement);
-                let params = device.create_buffer_init(&BufferInitDescriptor {
-                    label: Some("paint layer"),
-                    contents: &floats(&[
-                        f.origin.x,
-                        f.origin.y,
-                        f.per_cell.x,
-                        f.per_cell.y,
-                        placement.cell_size,
-                        0.0,
-                        0.0,
-                        0.0,
-                    ]),
-                    usage: BufferUsages::UNIFORM,
-                });
-                device.create_bind_group(&BindGroupDescriptor {
+            .filter_map(|layer| {
+                let f = footprint(layer.size, layer.over, placement)?;
+                let params = filled_buffer(
+                    device,
+                    &BufferInitDescriptor {
+                        label: Some("paint layer"),
+                        contents: &floats(&[
+                            f.origin.x,
+                            f.origin.y,
+                            f.right.x,
+                            f.right.y,
+                            f.down.x,
+                            f.down.y,
+                            placement.cell_size,
+                            0.0,
+                        ]),
+                        usage: BufferUsages::UNIFORM,
+                    },
+                );
+                Some(device.create_bind_group(&BindGroupDescriptor {
                     label: Some("paint layer"),
                     layout: &self.layer_pipeline.get_bind_group_layout(0),
                     entries: &[
@@ -300,7 +325,7 @@ impl Painter {
                             ),
                         },
                     ],
-                })
+                }))
             })
             .collect();
 

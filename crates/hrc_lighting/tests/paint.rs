@@ -8,13 +8,13 @@
 //!
 //! Every test skips, with a message, when there is no GPU adapter.
 
-use glam::{IVec2, UVec2, Vec2, Vec3};
+use glam::{Affine2, IVec2, UVec2, Vec2, Vec3};
 use hrc_lighting::gpu::paint::FORMAT;
 use hrc_lighting::gpu::textures::{fluence_from_rgba, output_texture};
 use hrc_lighting::gpu::{Background, GpuLayer, Headless, HrcEngine, Painter, Storage};
-use hrc_lighting::reference::hrc::{self, Settings};
-use hrc_lighting::shapes::{Layer, Painting, Placement, Shape};
-use hrc_lighting::{Aim, EdgeRing, Lobe, Material, Tag};
+use hrc_lighting::reference::hrc::{self, GridSettings};
+use hrc_lighting::shapes::{Layer, Painting, Placement, Shape, over_rect};
+use hrc_lighting::{Aim, EdgeRing, LightMaterial, Lobe, Lobes, Tag};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 fn gpu() -> Option<Headless> {
@@ -29,7 +29,8 @@ fn gpu() -> Option<Headless> {
 /// A small building in the open, in world units around the origin: a hull of
 /// two triangles closing open space, walls a quarter unit thick (drawn at
 /// least a cell wide), a window, lamps big and small, a strip light, and a
-/// cloud of smoke as a layer.
+/// cloud of smoke as a layer. And rectangles: a square lamp, a thin wall, a
+/// pane of glass squashed askew, and a polygon of haze with a dent.
 fn building() -> (Vec<Shape>, Layer) {
     let (a, b, c, d) = (
         Vec2::new(-11.3, 7.1),
@@ -37,10 +38,10 @@ fn building() -> (Vec<Shape>, Layer) {
         Vec2::new(12.6, -6.9),
         Vec2::new(-11.3, -6.9),
     );
-    let wall = Material::wall();
+    let wall = LightMaterial::wall();
     let mut shapes = vec![
-        Shape::triangle([a, b, c], Material::EMPTY).with_open(-1.0),
-        Shape::triangle([a, c, d], Material::EMPTY).with_open(-1.0),
+        Shape::triangle([a, b, c], LightMaterial::EMPTY).with_open(-1.0),
+        Shape::triangle([a, c, d], LightMaterial::EMPTY).with_open(-1.0),
     ];
     for (from, to) in [
         (a, b),
@@ -55,16 +56,17 @@ fn building() -> (Vec<Shape>, Layer) {
         Vec2::new(12.6, 2.0),
         Vec2::new(12.6, -2.5),
         0.4,
-        Material::medium(Vec3::new(0.9, 0.95, 0.8)),
+        LightMaterial::medium(Vec3::new(0.9, 0.95, 0.8)),
     ));
     shapes.push(
         Shape::disc(
             Vec2::new(-6.2, 3.3),
             1.3,
-            Material::lamp(Vec3::new(4.0, 3.0, 2.0)),
+            LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0)),
         )
         .aimed(Aim {
-            lobe: 0,
+            half_angle: 0.5,
+            softness: 0.4,
             angle: -0.6,
         }),
     );
@@ -76,33 +78,91 @@ fn building() -> (Vec<Shape>, Layer) {
                 Vec2::new(-5.0, 1.0),
                 Vec2::new(-6.0, 2.6),
             ],
-            Material::lamp(Vec3::new(1.0, 1.0, 5.0)),
+            LightMaterial::lamp(Vec3::new(1.0, 1.0, 5.0)),
         )
         .aimed(Aim {
-            lobe: 200,
+            half_angle: 1.5,
+            softness: 1.0,
             angle: 3.9,
         }),
     );
     shapes.push(Shape::disc(
         Vec2::new(6.07, -3.81),
         0.12,
-        Material::glow(Vec3::new(40.0, 60.0, 90.0)),
+        LightMaterial::glow(Vec3::new(40.0, 60.0, 90.0)),
     ));
     shapes.push(Shape::line(
         Vec2::new(-9.5, -5.5),
         Vec2::new(-2.2, -4.1),
         0.08,
-        Material::glow(Vec3::new(0.0, 20.0, 5.0)),
+        LightMaterial::glow(Vec3::new(0.0, 20.0, 5.0)),
     ));
+    let glass = LightMaterial::medium(Vec3::new(0.5, 0.7, 0.9));
+    let turned = |shape: Shape, x, y, angle| {
+        shape.transformed(Affine2::from_angle_translation(angle, Vec2::new(x, y)))
+    };
+    shapes.extend([
+        turned(
+            Shape::rect(
+                Vec2::ZERO,
+                Vec2::new(1.7, 1.1),
+                LightMaterial::lamp(Vec3::new(3.0, 5.0, 2.0)),
+            )
+            .aimed(Aim {
+                half_angle: 0.3,
+                softness: 0.0,
+                angle: 0.2,
+            }),
+            8.4,
+            4.2,
+            0.5,
+        ),
+        turned(
+            Shape::rect(Vec2::ZERO, Vec2::new(5.0, 0.2), wall),
+            5.2,
+            -5.4,
+            -0.3,
+        ),
+        turned(
+            Shape::rect(
+                Vec2::ZERO,
+                Vec2::new(0.3, 0.2),
+                LightMaterial::lamp(Vec3::splat(6.0)),
+            ),
+            -4.0,
+            -3.1,
+            0.0,
+        ),
+        turned(
+            Shape::rect(Vec2::ZERO, Vec2::new(2.0, 1.5), glass),
+            0.0,
+            0.0,
+            0.7,
+        )
+        .transformed(Affine2::from_scale_angle_translation(
+            Vec2::new(1.6, 0.5),
+            0.0,
+            Vec2::new(-8.0, -2.0),
+        )),
+    ]);
+    let dented = [
+        (-4.0, 6.0),
+        (-1.0, 6.0),
+        (-1.0, 3.0),
+        (-2.5, 4.5),
+        (-4.0, 3.0),
+    ];
+    shapes.extend(Shape::polygon(&dented.map(Vec2::from), glass));
     // Lamps that move, whose edges fade: a torch, and a strip light.
     shapes.push(
         Shape::disc(
             Vec2::new(3.3, 4.4),
             0.4,
-            Material::lamp(Vec3::new(9.0, 8.0, 7.0)),
+            LightMaterial::lamp(Vec3::new(9.0, 8.0, 7.0)),
         )
         .aimed(Aim {
-            lobe: 3,
+            half_angle: 0.8,
+            softness: 0.2,
             angle: 2.0,
         })
         .steady(),
@@ -112,7 +172,7 @@ fn building() -> (Vec<Shape>, Layer) {
             Vec2::new(-3.1, -1.2),
             Vec2::new(-1.4, 0.3),
             1.2,
-            Material::lamp(Vec3::new(1.0, 2.0, 3.0)),
+            LightMaterial::lamp(Vec3::new(1.0, 2.0, 3.0)),
         )
         .steady(),
     );
@@ -121,21 +181,22 @@ fn building() -> (Vec<Shape>, Layer) {
         Shape::disc(
             Vec2::new(1.1, 1.7),
             0.4,
-            Material::lamp(Vec3::new(5.0, 6.0, 9.0)),
+            LightMaterial::lamp(Vec3::new(5.0, 6.0, 9.0)),
         )
         .aimed(Aim {
-            lobe: 4,
+            half_angle: 2.5,
+            softness: 0.5,
             angle: 0.5,
         })
         .steady(),
     );
-    let mut smoke = Painting::new(UVec2::new(8, 6), Material::EMPTY, 0.0);
+    let mut smoke = Painting::new(UVec2::new(8, 6), LightMaterial::EMPTY, 0.0);
     for y in 0..6 {
         for x in 0..8 {
             let thick = 0.05 * (x + y) as f32;
             smoke.set(
                 IVec2::new(x, y),
-                Material {
+                LightMaterial {
                     emission: Vec3::new(0.02, 0.0, 0.0) * x as f32,
                     absorption: Vec3::splat(thick),
                 },
@@ -145,8 +206,7 @@ fn building() -> (Vec<Shape>, Layer) {
     }
     let layer = Layer {
         texels: smoke,
-        min: Vec2::new(2.0, -5.0),
-        max: Vec2::new(10.0, 6.5),
+        over: over_rect(Vec2::new(2.0, -5.0), Vec2::new(10.0, 6.5)),
     };
     (shapes, layer)
 }
@@ -216,12 +276,32 @@ fn layer_textures(gpu: &Headless, layer: &Layer) -> (wgpu::Texture, wgpu::Textur
     )
 }
 
-/// Draws the building at `placement` on the GPU, and the same on the CPU.
-fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, Painting) {
-    let (shapes, layer) = building();
-    let in_grid: Vec<_> = shapes.iter().map(|s| s.in_grid(placement)).collect();
+/// How many lobes there are before the building's.
+const OTHER_LOBES: u8 = 199;
 
-    let mut cpu = Painting::new(size, Material::EMPTY, 1.0);
+/// Draws the building at `placement` on the GPU, and the same on the CPU.
+fn paint_both(
+    gpu: &Headless,
+    size: UVec2,
+    placement: &Placement,
+    turn: Affine2,
+) -> (Painter, Painting, Lobes) {
+    let (shapes, mut layer) = building();
+    layer.over = turn * layer.over;
+    // The shapes' come after a lot of others.
+    let mut lobes = Lobes::default();
+    for i in 0..OTHER_LOBES {
+        lobes.place(Lobe {
+            half_angle: 1.0 + 0.01 * f32::from(i),
+            softness: 0.123,
+        });
+    }
+    let in_grid: Vec<_> = shapes
+        .iter()
+        .map(|s| s.in_grid(placement, &mut lobes))
+        .collect();
+
+    let mut cpu = Painting::new(size, LightMaterial::EMPTY, 1.0);
     cpu.draw_layer(&layer, placement);
     cpu.draw_shapes(&in_grid);
 
@@ -244,27 +324,36 @@ fn paint_both(gpu: &Headless, size: UVec2, placement: &Placement) -> (Painter, P
             absorption: &av,
             surface: None,
             size: layer.texels.size(),
-            min: layer.min,
-            max: layer.max,
+            over: layer.over,
         }],
         &in_grid,
     );
     gpu.queue.submit([encoder.finish()]);
-    (painter, cpu)
+    (painter, cpu, lobes)
 }
 
 #[test]
 fn gpu_paints_what_the_cpu_does() {
     let Some(gpu) = gpu() else { return };
     let mut worst: f32 = 0.0;
-    for (size, placement) in placements() {
-        let (painter, cpu) = paint_both(&gpu, size, &placement);
+    let turns = [
+        Affine2::IDENTITY,
+        Affine2::from_angle(0.4),
+        Affine2::from_angle(-2.0) * Affine2::from_scale(Vec2::new(-0.6, 1.3)),
+        Affine2::from_angle(std::f32::consts::FRAC_PI_2),
+        Affine2::from_scale(Vec2::new(1.0, 0.4)) * Affine2::from_angle(0.8),
+    ];
+    for ((size, placement), turn) in placements()
+        .into_iter()
+        .flat_map(|at| turns.map(|turn| (at, turn)))
+    {
+        let (painter, cpu, _) = paint_both(&gpu, size, &placement, turn);
         let emission = gpu.read_texture(painter.emission());
         let absorption = gpu.read_texture(painter.absorption());
         let tags = gpu.read_tags(painter.tags().expect("drawn"));
         let wanted: Vec<u32> = cpu.tags().iter().map(|tag| tag.bits()).collect();
         assert_eq!(tags, wanted, "{size} at {placement:?}");
-        for lobe in [0, 200] {
+        for lobe in [OTHER_LOBES, OTHER_LOBES + 1] {
             let of_lobe = |tag: &&Tag| tag.is_aimed() && tag.lobe() == lobe;
             assert!(cpu.tags().iter().filter(of_lobe).count() > 1, "{lobe}");
         }
@@ -289,7 +378,7 @@ fn gpu_paints_what_the_cpu_does() {
                     worst = worst.max(error);
                     assert!(
                         error < 2e-3,
-                        "{size} at {placement:?}: cell {cell}: CPU {c}, GPU {g}"
+                        "{size} at {placement:?}, {turn:?}: cell {cell}: CPU {c}, GPU {g}"
                     );
                 }
                 covered += i32::from(m.emission.length() > 0.0);
@@ -308,20 +397,18 @@ fn painted_building_lights_like_the_cpu() {
     let ring = EdgeRing::from_fn(64, |a| Vec3::new(0.5, 0.4, 0.3) * a.cos().max(0.0));
     let mut worst: f32 = 0.0;
     for (size, placement) in placements() {
-        let (painter, cpu) = paint_both(&gpu, size, &placement);
+        let turn = Affine2::from_angle(0.4);
+        let (painter, cpu, lobes) = paint_both(&gpu, size, &placement, turn);
         let mut scene = cpu.scene();
-        scene.set_lobes(vec![Lobe {
-            half_angle: 0.5,
-            softness: 0.4,
-        }]);
+        scene.set_lobes(lobes.as_slice().to_vec());
         let output = output_texture(&gpu.device, size, Storage::F32);
         let view = output.create_view(&Default::default());
         let engine = HrcEngine::new(
             &gpu.device,
             size,
-            Settings {
+            GridSettings {
                 aimed: true,
-                ..Settings::default()
+                ..GridSettings::default()
             },
             Storage::F32,
         );
@@ -375,7 +462,7 @@ fn walls_colour_the_cells_they_share_with_floor() {
         texture.create_view(&Default::default())
     };
     let none = [0.0; 4];
-    let wall = Material::wall().absorption.extend(0.0).to_array();
+    let wall = LightMaterial::wall().absorption.extend(0.0).to_array();
     let (dark, pale) = ([0.05, 0.05, 0.05, 1.0], [0.8, 0.8, 0.8, 1.0]);
     let emission = texture("layer emission", [none; 4]);
     let absorption = texture("layer absorption", [wall, none, none, none]);
@@ -396,8 +483,7 @@ fn walls_colour_the_cells_they_share_with_floor() {
             absorption: &absorption,
             surface: Some(&surface),
             size: UVec2::new(4, 2),
-            min: Vec2::ZERO,
-            max: Vec2::new(4.0, 2.0),
+            over: over_rect(Vec2::ZERO, Vec2::new(4.0, 2.0)),
         }],
         &[],
     );

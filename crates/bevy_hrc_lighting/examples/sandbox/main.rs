@@ -58,19 +58,19 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use bevy::winit::WinitSettings;
 use bevy_hrc_lighting::{
-    GlowImage, LightFollow, LightGrid, LightLayer, LightLayerSurface, LightLobes,
-    LightSurfaceCamera, LightingPlugin, RadianceCascades2d,
+    GlowImage, GridLighting, LightCanvas, LightCanvasAlbedo, LightDirection, LightFollow,
+    LightGrid, LightSurfaceCamera, LightingPlugin, RadianceCascades2d,
 };
 use hrc_lighting::Bounce;
 use hrc_lighting::scene::SIDE_STEP;
 
 use canvas::{Canvas, canvas_images, canvas_to_world, write_canvas};
-use lamps::{LOBES, Lamp, animate_lamps, spawn_lamps, steady_lamps};
+use lamps::{Lamp, animate_lamps, spawn_lamps, steady_lamps};
 use options::{CELL_SIZES, Options, START_ZOOM};
 use panel::{PanelPlugin, PointerOnPanel};
 use scenes::SceneChoice;
 use settings::{Drag, Settings, cell_units};
-use sky::{Sky, grid_sun};
+use sky::{Sky, Surroundings, grid_sun, surroundings};
 use smoke::{Smoke, spawn_clouds};
 use swatches::{SwatchSprite, light_surfaces, spawn_swatches};
 
@@ -123,7 +123,6 @@ fn main() {
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
         ))
         .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(LightLobes(LOBES.to_vec()))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -195,30 +194,28 @@ fn setup(
 ) {
     let contents = settings.scene.build();
     let images = canvas_images(&contents.kinds, &mut images);
-    // The canvas, a layer every grid draws from.
+    // The canvas, which every grid draws from.
     // Its colours are what walls and floors reflect, for bounce light.
     commands.spawn((
-        LightLayer {
+        LightCanvas {
             emission: images.emission.clone(),
             absorption: images.absorption.clone(),
             size: Vec2::splat(WORLD),
         },
-        LightLayerSurface(images.albedo.clone()),
+        LightCanvasAlbedo(images.albedo.clone()),
     ));
     let mut grid = LightGrid::new(
         grid_size(settings.cell_size, options.oblong),
         cell_units(&settings),
     );
     // Lamps and glowing gas drawn from the painting, not the coarser grid.
-    grid.glow = Some(GlowImage {
+    grid.lighting.glow_image = Some(GlowImage {
         image: images.glow.clone(),
         min: Vec2::splat(-WORLD / 2.0),
         max: Vec2::splat(WORLD / 2.0),
     });
-    // Where light comes from, for bounce light and surface shading.
-    grid.settings.directional = true;
     let (grid, follow) = if settings.follow {
-        (Entity::PLACEHOLDER, Some(LightFollow::new(grid)))
+        (Entity::PLACEHOLDER, Some(LightFollow::new(grid.lighting)))
     } else {
         (commands.spawn(grid).id(), None)
     };
@@ -232,7 +229,6 @@ fn setup(
     let mut camera = commands.spawn((
         MainCamera,
         Camera2d,
-        Hdr,
         // TonyMcMapface and AgX need the `tonemapping_luts` feature.
         Tonemapping::AcesFitted,
         Bloom::NATURAL,
@@ -285,7 +281,7 @@ fn overlay_camera() -> impl Bundle {
             clear_color: ClearColorConfig::None,
             ..default()
         },
-        // HDR like the main camera, so they share its image; it's tonemapped
+        // HDR like the main camera's lighting, so they share its image; it's tonemapped
         // already.
         Hdr,
         Tonemapping::None,
@@ -293,7 +289,8 @@ fn overlay_camera() -> impl Bundle {
     )
 }
 
-/// Swaps the lamps and labels when the scene is switched or reset.
+/// Swaps the lamps, labels and what's round the canvas when the scene is
+/// switched or reset.
 fn sync_scene(
     mut commands: Commands,
     options: Res<Options>,
@@ -306,6 +303,7 @@ fn sync_scene(
             With<SceneLabel>,
             With<SwatchSprite>,
             With<Smoke>,
+            With<Surroundings>,
         )>,
     >,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -318,6 +316,9 @@ fn sync_scene(
     canvas.new_scene = false;
     for entity in &old {
         commands.entity(entity).despawn();
+    }
+    if canvas.scene.in_space() {
+        commands.spawn(surroundings());
     }
     let contents = canvas.scene.build();
     spawn_lamps(&mut commands, &contents.lamps, &mut meshes, &mut materials);
@@ -467,24 +468,19 @@ fn apply(
     // Following grids take theirs from the follow, every frame.
     for mut follow in &mut follows {
         follow.pixels_per_cell = settings.pixels_per_cell;
-        follow.range = settings.range.map(|m| m * UNITS_PER_METRE);
-        set_grid(&mut follow.grid, &settings, 1.0, None, new_sky);
+        set_lighting(&mut follow.lighting, &settings, new_sky);
     }
     if follows.is_empty() {
         let size = grid_size(settings.cell_size, options.oblong);
         let cell_size = cell_units(&settings);
-        // The range in metres as grid cells.
-        let range = settings
-            .range
-            .map(|m| (m * UNITS_PER_METRE / cell_size).ceil().max(1.0) as u32);
         for mut grid in &mut grids {
-            // The GPU redraws the grid's inputs from the layer every frame,
+            // The GPU redraws the grid's inputs from the canvas every frame,
             // so a new size needs nothing else.
             if grid.size != size || grid.cell_size != cell_size {
                 grid.size = size;
                 grid.cell_size = cell_size;
             }
-            set_grid(&mut grid, &settings, cell_size, range, new_sky);
+            set_lighting(&mut grid.lighting, &settings, new_sky);
         }
     }
 
@@ -507,30 +503,28 @@ fn apply(
     }
 }
 
-/// Applies the settings to a grid of `cell_size` world units (1 for a
-/// follow's, whose bounce is per world unit).
-fn set_grid(
-    grid: &mut LightGrid,
-    settings: &Settings,
-    cell_size: f32,
-    range: Option<u32>,
-    new_sky: bool,
-) {
-    grid.sun = grid_sun(settings, cell_size);
-    grid.bounce = settings.gi.then_some(Bounce {
+/// Applies the settings to what a grid is lit with.
+fn set_lighting(lighting: &mut GridLighting, settings: &Settings, new_sky: bool) {
+    lighting.sun = grid_sun(settings);
+    lighting.range = settings.range.map(|m| m * UNITS_PER_METRE);
+    lighting.bounce = settings.gi.then_some(Bounce {
         scatter: if settings.fog { 1.0 } else { 0.0 },
         ..Bounce::default()
     });
-    grid.only_seen = settings.only_seen;
-    grid.only_quadrant = settings.quadrant;
-    grid.settings.range = range;
-    grid.settings.blur = settings.blur;
-    grid.settings.near_field = settings.near_field;
-    grid.settings.spread = settings.spread;
+    lighting.only_seen = settings.only_seen;
+    lighting.only_quadrant = settings.quadrant;
+    lighting.blur = settings.blur;
+    lighting.near_field = settings.near_field;
+    // Where light comes from, for bounce light and surface shading.
+    lighting.direction = if settings.spread {
+        LightDirection::MeanAndSpread
+    } else {
+        LightDirection::Mean
+    };
     // Only where there's light for it: rays take twice the memory.
-    grid.settings.aimed = settings.aimed && settings.scene == SceneChoice::Torches;
+    lighting.aimed = settings.aimed && settings.scene == SceneChoice::Torches;
     if new_sky {
-        grid.edge = settings.sky.ring();
+        lighting.edge = settings.sky.ring();
     }
 }
 

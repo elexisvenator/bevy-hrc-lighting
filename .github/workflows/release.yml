@@ -53,6 +53,11 @@ jobs:
       - name: Refuse a version that's already released
         run: |
           if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then echo "::error::v$VERSION is already tagged"; exit 1; fi
+      # Also shown on the run's page, so a dry run is a way to read them.
+      - name: Find what the changelog says of it
+        run: |
+          ./scripts/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Set the version
         run: |
           ./scripts/set-version.sh "$VERSION"
@@ -77,6 +82,7 @@ jobs:
         run: |
           git tag -a "v$VERSION" -m "Release $VERSION"
           git push --atomic origin HEAD:main "v$VERSION"
-          gh release create "v$VERSION" --title "v$VERSION" --generate-notes
+          # GitHub's list of what was merged goes under the changelog's notes.
+          gh release create "v$VERSION" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

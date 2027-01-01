@@ -43,21 +43,21 @@ fn main() {
     let variants = [
         (
             "paper",
-            hrc::Settings {
+            hrc::GridSettings {
                 blur: true,
                 near_field: false,
-                ..hrc::Settings::default()
+                ..hrc::GridSettings::default()
             },
         ),
         (
             "no blur",
-            hrc::Settings {
+            hrc::GridSettings {
                 blur: false,
                 near_field: true,
-                ..hrc::Settings::default()
+                ..hrc::GridSettings::default()
             },
         ),
-        ("default", hrc::Settings::default()),
+        ("default", hrc::GridSettings::default()),
     ];
     let gpu = Headless::new();
     match &gpu {
@@ -130,7 +130,7 @@ fn main() {
 /// The GPU's fluence, and its average time per frame.
 fn run_gpu(gpu: &Headless, scene: &Scene, ring: &EdgeRing) -> (Fluence, Duration) {
     let size = scene.size();
-    let engine = HrcEngine::new(&gpu.device, size, hrc::Settings::default(), gpu.storage);
+    let engine = HrcEngine::new(&gpu.device, size, hrc::GridSettings::default(), gpu.storage);
     engine.set_edge(&gpu.queue, ring);
     let textures = SceneTextures::new(&gpu.device, &gpu.queue, scene, gpu.storage.scene_format());
     let output = output_texture(&gpu.device, size, gpu.storage);

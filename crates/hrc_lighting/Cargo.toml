@@ -13,7 +13,14 @@ categories = ["graphics", "rendering", "game-development"]
 # The tests compare against images too big to ship.
 exclude = ["/tests"]
 
+[features]
+# For the Bevy plugin: reflection for what's set through it, and Bevy's colours
+# wherever a colour is asked for.
+bevy = ["dep:bevy_color", "dep:bevy_reflect"]
+
 [dependencies]
+bevy_color = { workspace = true, optional = true }
+bevy_reflect = { workspace = true, optional = true }
 glam = { workspace = true }
 half = { workspace = true }
 # PNG dumps of any grid, for tests, examples and debugging.

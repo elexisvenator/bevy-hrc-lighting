@@ -1,15 +1,15 @@
 //! Clouds of coloured smoke: soft at the edges, uneven with Perlin noise, and
-//! always churning. Each is a [`LightLayer`] of its own, rewritten every frame
+//! always churning. Each is a [`LightCanvas`] of its own, rewritten every frame
 //! as a simulation's would be, with a sprite showing the smoke.
 //!
 //! To the light, smoke takes some of what crosses it and sends most of that
-//! back out, in its albedo's hue ([`LightLayerSurface`]).
+//! back out, in its albedo's hue ([`LightCanvasAlbedo`]).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy_hrc_lighting::{LightLayer, LightLayerSurface};
+use bevy_hrc_lighting::{LightCanvas, LightCanvasAlbedo};
 
 use crate::canvas::{canvas_to_world, halves};
 use crate::settings::Settings;
@@ -62,12 +62,12 @@ pub fn spawn_clouds(commands: &mut Commands, images: &mut Assets<Image>, clouds:
         let colour = blank(TextureFormat::Rgba8UnormSrgb);
         commands.spawn((
             Smoke { cloud, age: 0.0 },
-            LightLayer {
+            LightCanvas {
                 emission: blank(TextureFormat::Rgba16Float),
                 absorption: blank(TextureFormat::Rgba16Float),
                 size,
             },
-            LightLayerSurface(colour.clone()),
+            LightCanvasAlbedo(colour.clone()),
             Sprite {
                 image: colour,
                 custom_size: Some(size),
@@ -83,10 +83,15 @@ pub fn spawn_clouds(commands: &mut Commands, images: &mut Assets<Image>, clouds:
 pub fn churn(
     time: Res<Time>,
     settings: Res<Settings>,
-    mut clouds: Query<(&mut Smoke, &mut Visibility, &LightLayer, &LightLayerSurface)>,
+    mut clouds: Query<(
+        &mut Smoke,
+        &mut Visibility,
+        &LightCanvas,
+        &LightCanvasAlbedo,
+    )>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    for (mut smoke, mut visibility, layer, LightLayerSurface(colour)) in &mut clouds {
+    for (mut smoke, mut visibility, canvas, LightCanvasAlbedo(colour)) in &mut clouds {
         let shown = if settings.smoke {
             Visibility::Inherited
         } else {
@@ -117,10 +122,10 @@ pub fn churn(
                 to.copy_from_slice(&texel(t)[..bytes]);
             }
         };
-        write(&layer.emission, &|t| {
+        write(&canvas.emission, &|t| {
             halves([0.0, 0.0, 0.0, SCATTERED * THICKEST * t])
         });
-        write(&layer.absorption, &|t| {
+        write(&canvas.absorption, &|t| {
             let takes = THICKEST * t;
             halves([takes, takes, takes, 0.0])
         });

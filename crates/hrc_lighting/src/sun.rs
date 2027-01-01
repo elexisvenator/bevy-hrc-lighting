@@ -141,18 +141,23 @@ pub fn how_open(through: f32) -> f32 {
     (through / SOLID).min(1.0)
 }
 
-/// What's left of a strip of light. Walls cut it narrower from either side,
+/// What's left of a strip of light.
+///
+/// Walls cut it narrower from either side,
 /// so one that's in the way at two steps, by half each, hides the same half
 /// twice, or if by a different half, all of it. Media dim what's between.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Strip {
-    /// Where it starts and ends across it, 0 to 1.
+    /// Where what's left starts, across the strip, 0 to 1.
     pub low: f32,
+    /// Where it ends.
     pub high: f32,
+    /// How much of its light media have let through, 0 to 1.
     pub dimmed: f32,
 }
 
 impl Strip {
+    /// A strip that nothing has been in the way of.
     pub const WHOLE: Self = Self {
         low: 0.0,
         high: 1.0,

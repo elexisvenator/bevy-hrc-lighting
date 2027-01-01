@@ -14,7 +14,7 @@ mod scenes;
 
 use glam::{IVec2, Vec2, Vec3};
 use hrc_lighting::reference::{brute, hrc};
-use hrc_lighting::{EdgeRing, Lobe, Material, Scene, Tag, debug};
+use hrc_lighting::{EdgeRing, LightMaterial, Lobe, Scene, Tag, debug};
 
 const RAYS: u32 = 2048;
 
@@ -81,28 +81,28 @@ fn oblong(size: glam::UVec2) -> scenes::Example {
     scene.fill_circle(
         s * Vec2::new(0.2, 0.3),
         s.min_element() * 0.08,
-        Material::lamp(Vec3::new(4.0, 3.0, 2.0)),
+        LightMaterial::lamp(Vec3::new(4.0, 3.0, 2.0)),
     );
     let wall_x = (s.x * 0.5) as i32;
     scene.fill_rect(
         IVec2::new(wall_x, 0),
         IVec2::new(wall_x + 2, (s.y * 0.45) as i32),
-        Material::wall(),
+        LightMaterial::wall(),
     );
     scene.fill_rect(
         IVec2::new(wall_x, (s.y * 0.6) as i32),
         IVec2::new(wall_x + 2, size.y as i32),
-        Material::medium(Vec3::new(0.5, 0.8, 0.9)),
+        LightMaterial::medium(Vec3::new(0.5, 0.8, 0.9)),
     );
     scene.fill_circle(
         s * Vec2::new(0.75, 0.6),
         s.min_element() * 0.15,
-        Material::medium(Vec3::splat(0.85)),
+        LightMaterial::medium(Vec3::splat(0.85)),
     );
     scene.fill_circle(
         s * Vec2::new(0.9, 0.2),
         s.min_element() * 0.05,
-        Material::lamp(Vec3::new(1.0, 2.0, 4.0)),
+        LightMaterial::lamp(Vec3::new(1.0, 2.0, 4.0)),
     );
     scenes::Example {
         name: "oblong",
@@ -143,7 +143,7 @@ fn oblong_square_64() {
 #[test]
 fn ring_light_comes_from_its_direction() {
     let mut scene = Scene::new(64);
-    scene.fill_rect(IVec2::new(40, 0), IVec2::new(42, 32), Material::wall());
+    scene.fill_rect(IVec2::new(40, 0), IVec2::new(42, 32), LightMaterial::wall());
     let ring = EdgeRing::from_fn(256, |a| {
         if a.cos() > 0.99 {
             Vec3::splat(10.0)
@@ -186,7 +186,7 @@ fn aimed(size: u32, radius: f32, lamps: &[(Vec2, u8, f32)]) -> Scene {
         },
     ]);
     for &(at, lobe, angle) in lamps {
-        scene.fill_circle(at, radius, Material::lamp(Vec3::ONE));
+        scene.fill_circle(at, radius, LightMaterial::lamp(Vec3::ONE));
         for y in 0..size as i32 {
             for x in 0..size as i32 {
                 let cell = IVec2::new(x, y);

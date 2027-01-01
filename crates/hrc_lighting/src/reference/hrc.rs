@@ -27,6 +27,8 @@ pub mod rays;
 use std::f32::consts::FRAC_PI_2;
 use std::thread;
 
+#[cfg(feature = "bevy")]
+use bevy_reflect::std_traits::ReflectDefault;
 use glam::IVec2;
 
 pub use quadrant::{Quadrant, QuadrantView};
@@ -35,9 +37,31 @@ use crate::{EdgeRing, Fluence, Scene, march};
 use cones::{Cones, Cut};
 use rays::{centre, ray_angle, ray_levels};
 
+/// How much an engine keeps of where each cell's light comes from. Each
+/// takes a little more time and memory than the one before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "bevy",
+    derive(bevy_reflect::Reflect),
+    reflect(Default, Debug, Clone, PartialEq)
+)]
+pub enum LightDirection {
+    /// Nothing: only how much light there is.
+    #[default]
+    None,
+    /// Each quadrant's light apart, and where in it that comes from on
+    /// average: in the engine's direction and tilt textures (see
+    /// [`HrcEngine`](crate::gpu::HrcEngine)).
+    Mean,
+    /// As [`Mean`](Self::Mean), and how far each quadrant's light spreads
+    /// round there, in the engine's spread texture: for shadows as soft as
+    /// their lamps are wide. The engine runs shaders of their own for it.
+    MeanAndSpread,
+}
+
 /// Choices beyond the paper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Settings {
+pub struct GridSettings {
     /// Apply the cross blur (equation 21).
     pub blur: bool,
     /// Add the light between each cell's centre and the probe its cone
@@ -54,18 +78,10 @@ pub struct Settings {
     /// `2^stop` and [`reach`](Self::reach) cells away, depending on where
     /// a cell sits between the cascade's columns.
     pub range: Option<u32>,
-    /// GPU only: keep each quadrant's light apart, so the engine's
-    /// direction texture says where each cell's light comes from (see
-    /// [`HrcEngine`](crate::gpu::HrcEngine)). The total is the same either
-    /// way; the CPU reference ignores this.
-    pub directional: bool,
-    /// GPU only, and only with [`directional`](Self::directional): also keep
-    /// how far each quadrant's light spreads round where it comes from, in the
-    /// engine's spread texture, for shadows as soft as their lamps are wide.
-    /// The light and its directions are the same either way, but for
-    /// rounding. Without it, the engine runs other shaders, which do nothing
-    /// for it.
-    pub spread: bool,
+    /// GPU only: how much to keep of where each cell's light comes from. The
+    /// light itself is the same whichever it is, but for rounding; the CPU
+    /// reference ignores this.
+    pub direction: LightDirection,
     /// GPU only: light that shines one way ([`aim`](crate::aim)) does.
     /// Without it, its lamps shine all round. Rays take twice the memory for
     /// it, whether there is any or not. The CPU reference always goes by the
@@ -73,7 +89,7 @@ pub struct Settings {
     pub aimed: bool,
 }
 
-impl Settings {
+impl GridSettings {
     /// Where the cascade stops for a quadrant whose grid is `width` cells
     /// along its local `+x`.
     pub fn cut(self, width: u32) -> Cut {
@@ -83,10 +99,14 @@ impl Settings {
         }
     }
 
-    /// Whether the engine keeps how far light spreads: [`spread`](Self::spread)
-    /// counts only with [`directional`](Self::directional).
+    /// Whether the engine keeps where light comes from.
+    pub fn directional(self) -> bool {
+        self.direction != LightDirection::None
+    }
+
+    /// Whether the engine keeps how far light spreads, too.
     pub fn spreads(self) -> bool {
-        self.directional && self.spread
+        self.direction == LightDirection::MeanAndSpread
     }
 
     /// With a range, how close a lamp must be to light every cell it would
@@ -112,26 +132,29 @@ impl Settings {
     }
 }
 
-impl Default for Settings {
+impl Default for GridSettings {
     fn default() -> Self {
         Self {
             blur: true,
             near_field: true,
             range: None,
-            directional: false,
-            spread: false,
+            direction: LightDirection::None,
             aimed: false,
         }
     }
 }
 
-/// The fluence at every cell, with the default [`Settings`].
+/// The fluence at every cell, with the default [`GridSettings`].
 pub fn fluence(scene: &Scene, ring: &EdgeRing) -> Fluence {
-    fluence_with(scene, ring, Settings::default())
+    fluence_with(scene, ring, GridSettings::default())
 }
 
 /// The fluence at every cell. Runs the four quadrants on their own threads.
-pub fn fluence_with(scene: &Scene, ring: &EdgeRing, settings: Settings) -> Fluence {
+#[expect(
+    clippy::missing_panics_doc,
+    reason = "only if a thread of its own does"
+)]
+pub fn fluence_with(scene: &Scene, ring: &EdgeRing, settings: GridSettings) -> Fluence {
     let quadrants = thread::scope(|s| {
         let handles =
             Quadrant::ALL.map(|q| s.spawn(move || quadrant_fluence(scene, ring, q, settings)));
@@ -156,7 +179,7 @@ pub fn quadrant_fluence(
     scene: &Scene,
     ring: &EdgeRing,
     quadrant: Quadrant,
-    settings: Settings,
+    settings: GridSettings,
 ) -> Fluence {
     let size = scene.size();
     let local = quadrant.local_size(size);
@@ -189,7 +212,7 @@ pub fn quadrant_fluence(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Material;
+    use crate::LightMaterial;
     use glam::{UVec2, Vec2, Vec3};
     use std::f32::consts::TAU;
 
@@ -235,13 +258,13 @@ mod tests {
             scene.fill_circle(
                 Vec2::new(9.0, 12.0),
                 3.0,
-                Material::lamp(Vec3::new(3.0, 2.0, 1.0)),
+                LightMaterial::lamp(Vec3::new(3.0, 2.0, 1.0)),
             );
-            scene.fill_rect(IVec2::new(14, 4), IVec2::new(16, 22), Material::wall());
+            scene.fill_rect(IVec2::new(14, 4), IVec2::new(16, 22), LightMaterial::wall());
             scene.fill_circle(
                 Vec2::new(22.0, 24.0),
                 5.0,
-                Material::medium(Vec3::splat(0.7)),
+                LightMaterial::medium(Vec3::splat(0.7)),
             );
             let lit = fluence(&scene, &EdgeRing::dark());
             let turned = fluence(&scene.rotated_quarter(), &EdgeRing::dark());
@@ -271,13 +294,17 @@ mod tests {
             (64, 13, 45),
         ] {
             let mut scene = Scene::new(size);
-            scene.fill_rect(IVec2::splat(lo), IVec2::splat(hi), Material::wall());
-            scene.fill_rect(IVec2::splat(lo + 1), IVec2::splat(hi - 1), Material::EMPTY);
+            scene.fill_rect(IVec2::splat(lo), IVec2::splat(hi), LightMaterial::wall());
+            scene.fill_rect(
+                IVec2::splat(lo + 1),
+                IVec2::splat(hi - 1),
+                LightMaterial::EMPTY,
+            );
             let (middle, half) = ((lo + hi) / 2, size as i32 / 32);
             scene.fill_rect(
                 IVec2::splat(middle - half),
                 IVec2::splat(middle + half),
-                Material::lamp(Vec3::ONE),
+                LightMaterial::lamp(Vec3::ONE),
             );
             let within = |p: UVec2, lo: i32, hi: i32| {
                 (lo..hi).contains(&(p.x as i32)) && (lo..hi).contains(&(p.y as i32))
@@ -311,8 +338,8 @@ mod tests {
         // the wall, with the lamp part of the way along.
         let light = |y: i32| {
             let mut scene = Scene::new(64);
-            scene.fill_rect(IVec2::new(48, 0), IVec2::new(49, 64), Material::wall());
-            let lamp = Material::lamp(Vec3::ONE);
+            scene.fill_rect(IVec2::new(48, 0), IVec2::new(49, 64), LightMaterial::wall());
+            let lamp = LightMaterial::lamp(Vec3::ONE);
             scene.fill_rect(IVec2::new(35, y), IVec2::new(38, y + 3), lamp);
             let f = quadrant_fluence(&scene, &EdgeRing::dark(), Quadrant::ALL[0], UNBLURRED);
             let cells = (4..20).flat_map(|x| (16..48).map(move |y| UVec2::new(x, y)));
@@ -327,15 +354,14 @@ mod tests {
         );
     }
 
-    const UNBLURRED: Settings = Settings {
+    const UNBLURRED: GridSettings = GridSettings {
         blur: false,
         near_field: false,
         range: None,
-        directional: false,
-        spread: false,
+        direction: LightDirection::None,
         aimed: false,
     };
-    const UNBLURRED_NEAR: Settings = Settings {
+    const UNBLURRED_NEAR: GridSettings = GridSettings {
         near_field: true,
         ..UNBLURRED
     };
@@ -345,12 +371,12 @@ mod tests {
     #[test]
     fn near_field_changes_only_cells_at_material() {
         let mut scene = Scene::new(32);
-        scene.fill_circle(Vec2::splat(10.0), 3.0, Material::lamp(Vec3::ONE));
-        scene.fill_rect(IVec2::new(20, 4), IVec2::new(22, 28), Material::wall());
+        scene.fill_circle(Vec2::splat(10.0), 3.0, LightMaterial::lamp(Vec3::ONE));
+        scene.fill_rect(IVec2::new(20, 4), IVec2::new(22, 28), LightMaterial::wall());
         scene.fill_rect(
             IVec2::new(4, 20),
             IVec2::new(16, 28),
-            Material::medium(Vec3::splat(0.7)),
+            LightMaterial::medium(Vec3::splat(0.7)),
         );
         let ring = EdgeRing::uniform(Vec3::splat(0.5));
         let plain = fluence_with(&scene, &ring, UNBLURRED);
@@ -358,7 +384,7 @@ mod tests {
         let touches = |p: UVec2| {
             [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
                 .iter()
-                .any(|&d| scene.get(p.as_ivec2() + d) != Material::EMPTY)
+                .any(|&d| scene.get(p.as_ivec2() + d) != LightMaterial::EMPTY)
         };
         for y in 0..32 {
             for x in 0..32 {
@@ -377,7 +403,7 @@ mod tests {
     #[test]
     fn near_field_sees_the_cells_own_emission() {
         let mut scene = Scene::new(32);
-        scene.set(IVec2::splat(16), Material::glow(Vec3::ONE));
+        scene.set(IVec2::splat(16), LightMaterial::glow(Vec3::ONE));
         let at = |settings| {
             fluence_with(&scene, &EdgeRing::dark(), settings)
                 .get(UVec2::splat(16))
@@ -392,7 +418,7 @@ mod tests {
     #[test]
     fn near_field_darkens_wall_centres() {
         let mut scene = Scene::new(32);
-        scene.fill_rect(IVec2::new(15, 4), IVec2::new(16, 28), Material::wall());
+        scene.fill_rect(IVec2::new(15, 4), IVec2::new(16, 28), LightMaterial::wall());
         let ring = EdgeRing::uniform(Vec3::ONE);
         let at = |settings| {
             fluence_with(&scene, &ring, settings)
@@ -408,7 +434,7 @@ mod tests {
     #[test]
     fn deep_fog_reaches_its_source_function() {
         let mut scene = Scene::new(64);
-        let fog = Material {
+        let fog = LightMaterial {
             emission: Vec3::ONE,
             absorption: Vec3::splat(0.5),
         };
@@ -429,9 +455,13 @@ mod tests {
         scene.fill_rect(
             IVec2::ZERO,
             IVec2::splat(32),
-            Material::medium(Vec3::splat(0.6)),
+            LightMaterial::medium(Vec3::splat(0.6)),
         );
-        scene.fill_circle(Vec2::splat(16.0), 2.0, Material::lamp(Vec3::splat(4.0)));
+        scene.fill_circle(
+            Vec2::splat(16.0),
+            2.0,
+            LightMaterial::lamp(Vec3::splat(4.0)),
+        );
         let ring = EdgeRing::dark();
         let truth = crate::reference::brute::fluence(&scene, &ring, 1024);
         let error = |settings| {
@@ -442,8 +472,8 @@ mod tests {
         assert!(near < 0.6 * plain, "near field {near}, without {plain}");
     }
 
-    fn ranged(range: u32) -> Settings {
-        Settings {
+    fn ranged(range: u32) -> GridSettings {
+        GridSettings {
             range: Some(range),
             ..UNBLURRED_NEAR
         }
@@ -451,8 +481,12 @@ mod tests {
 
     fn lamp_scene(size: u32, at: Vec2) -> Scene {
         let mut scene = Scene::new(size);
-        scene.fill_circle(at, 2.0, Material::lamp(Vec3::ONE));
-        scene.fill_rect(IVec2::new(20, 40), IVec2::new(22, 60), Material::wall());
+        scene.fill_circle(at, 2.0, LightMaterial::lamp(Vec3::ONE));
+        scene.fill_rect(
+            IVec2::new(20, 40),
+            IVec2::new(22, 60),
+            LightMaterial::wall(),
+        );
         scene
     }
 
@@ -505,14 +539,14 @@ mod tests {
     /// How much the light a few cells from a small lamp changes as the lamp
     /// moves across one repeat of the cascade's columns: the largest value
     /// over the smallest, worst of 5 and 7 cells either side.
-    fn swing(settings: Settings) -> f32 {
+    fn swing(settings: GridSettings) -> f32 {
         let mut worst: f32 = 1.0;
         for dx in [-7, -5, 5, 7] {
             let (mut lo, mut hi) = (f32::INFINITY, 0.0_f32);
             for x in 24..40 {
                 let lamp = Vec2::new(x as f32 + 0.5, 32.5);
                 let mut scene = Scene::new(64);
-                scene.fill_circle(lamp, 1.5, Material::lamp(Vec3::ONE));
+                scene.fill_circle(lamp, 1.5, LightMaterial::lamp(Vec3::ONE));
                 let f = fluence_with(&scene, &EdgeRing::dark(), settings);
                 let v = f.get(UVec2::new((x + dx) as u32, 32)).x;
                 lo = lo.min(v);
@@ -542,9 +576,9 @@ mod tests {
     #[test]
     fn open_space_lets_the_sky_in_at_the_end_of_the_range() {
         let mut scene = Scene::new(128);
-        scene.fill_rect(IVec2::splat(50), IVec2::splat(78), Material::wall());
-        scene.fill_rect(IVec2::splat(51), IVec2::splat(77), Material::EMPTY);
-        scene.fill_rect(IVec2::new(50, 60), IVec2::new(51, 68), Material::EMPTY);
+        scene.fill_rect(IVec2::splat(50), IVec2::splat(78), LightMaterial::wall());
+        scene.fill_rect(IVec2::splat(51), IVec2::splat(77), LightMaterial::EMPTY);
+        scene.fill_rect(IVec2::new(50, 60), IVec2::new(51, 68), LightMaterial::EMPTY);
         let ring = EdgeRing::uniform(Vec3::ONE);
         let settings = ranged(8);
         let closed = fluence_with(&scene, &ring, settings);
