@@ -12,7 +12,9 @@ Nearly everything in the plugin has a new name or place. Most changes are for th
 - **`RenderLayers` count.** A grid draws only the shapes and canvases that share a layer with it. `LightFollow`'s grids have their camera's layers.
 - **Canvases turn and scale** with their entity. Before, only their position counted.
 - **Bounce light without a direction** is dimmer, as it could grow for ever. Set `direction: LightDirection::Mean`.
-- **`LightFollow` stops at 2048 × 2048 cells** when it's a `range` that asks for more, with bigger cells instead. Raise `most_cells` for finer ones.
+- **`LightFollow` can use bigger cells** when a `range` asks for more than 2048 × 2048 of them, and more than twice what the screen takes without it. Raise `most_cells` for finer ones.
+- **`LightFollow` fades between cell sizes in real time**, so slowing or pausing the game no longer slows or stops it.
+- **Lit cameras always get `Hdr`.** If another camera draws over the same window, give it `Hdr` too. To do without, remove it once the lit camera is spawned.
 - **`LightingPlugin` goes after `DefaultPlugins`**, and says so if it doesn't.
 - **Bevy features:** the plugin no longer turns on Bevy's `2d`. If you turned off Bevy's default features, turn on those your game needs. Without this crate's own default feature, `sprites`, there's no `LitSprite`.
 
@@ -65,3 +67,5 @@ The plugin no longer exports `hrc_lighting`: to use it directly, add it to your 
 | `Material`, `Outline` | `LightMaterial`, `ShapeOutline` |
 | `HrcEngine::largest_buffer(size, storage)` | `largest_buffer(size, settings, storage)`, or `HrcEngine::fits` |
 | `Shape::in_grid(placement)` | `Shape::in_grid(placement, lobes)` |
+| `HrcEngine::bounced_texture()` | `HrcEngine::emission_texture()`, with the sun's light in it too |
+| `HrcEngine::sunlit_texture()` | `HrcEngine::emission_texture()`, or `HrcEngine::sunlit_view()` for only how much of the sun each cell sees |

@@ -5,8 +5,9 @@ Both crates are released together, under one version. A release happens only whe
 ## Every release
 
 1. On a machine with a GPU, run `cargo test --workspace`. GitHub's machines have none, so they skip the GPU tests.
-2. Push to `main` and wait for CI to pass.
-3. On GitHub: **Actions → Release → Run workflow**. Type the version, such as `0.2.0`, and run it. Tick *dry run* to check it without publishing.
+2. If the middle number goes up, add a row for it to the tables of versions in `README.md` and `crates/bevy_hrc_lighting/README.md`, and say what to change in `UPGRADING.md`. The workflow stops if a table has no row.
+3. Push to `main` and wait for CI to pass.
+4. On GitHub: **Actions → Release → Run workflow**. Type the version, such as `0.2.0`, and run it. Tick *dry run* to check it without publishing.
 
 The workflow runs CI again, sets the version, publishes `hrc_lighting` then `bevy_hrc_lighting`, tags the commit `v0.2.0` and makes a GitHub release with notes. If it fails partway, run it again with the same version: it skips what's already published.
 

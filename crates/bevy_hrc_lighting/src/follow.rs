@@ -76,8 +76,10 @@ pub struct LightFollow {
     /// [`range`](GridLighting::range). Zooming in makes cells smaller, so it takes
     /// more of them to reach as far past the screen, four times as many each time
     /// they halve. Past this many they stay bigger instead, so light gets blockier
-    /// up close but reaches as far. By default it's as many as a grid 2048 cells
-    /// a side has, which take about half a gigabyte of the GPU's memory.
+    /// up close but reaches as far. A grid can always have twice what it would
+    /// without the range, though, however fine its cells are. By default it's as
+    /// many as a grid 2048 cells a side has, which take about half a gigabyte of
+    /// the GPU's memory, or more with everything on.
     pub most_cells: u32,
     /// Cells of grid past each side of the viewport, to bring in light from
     /// lamps just off screen. Only without a [`range`](GridLighting::range): with one, the
@@ -93,7 +95,8 @@ pub struct LightFollow {
     /// the corners of a view turned far then reach past its grids, and show the
     /// light at their edge. A little camera shake needs no more.
     pub turns: bool,
-    /// Seconds a change of cell size takes to crossfade.
+    /// Seconds a change of cell size takes to crossfade, even while the game is
+    /// paused ([`Time<Real>`]).
     pub fade: f32,
 }
 
@@ -168,21 +171,16 @@ impl LightFollow {
         )
     }
 
-    /// `cell_size`, or bigger if a grid for a `viewport` would have more than
-    /// [`most_cells`](Self::most_cells) and bigger cells would make them fewer.
+    /// `cell_size`, or bigger if its range would take a grid for a `viewport` past
+    /// [`most_cells`](Self::most_cells). Bigger cells make only the part for the
+    /// range smaller, so what the viewport takes by itself is always allowed.
     fn affordable(&self, viewport: UVec2, mut cell_size: f32) -> f32 {
-        let cells = |cell_size| {
-            self.size_for(viewport, cell_size)
-                .as_u64vec2()
-                .element_product()
-        };
+        let cells = |size: UVec2| size.as_u64vec2().element_product();
+        let without_range = cells(self.size_with(viewport, self.margin));
+        let most = u64::from(self.most_cells).max(2 * without_range);
         let largest = self.cell_sizes.0.max(self.cell_sizes.1);
-        while cells(cell_size) > u64::from(self.most_cells) {
-            let bigger = cell_size * 2.0;
-            if bigger > largest || cells(bigger) >= cells(cell_size) {
-                break;
-            }
-            cell_size = bigger;
+        while cell_size < largest && cells(self.size_for(viewport, cell_size)) > most {
+            cell_size *= 2.0;
         }
         cell_size
     }
@@ -194,7 +192,11 @@ impl LightFollow {
     /// covers the viewport's diagonal each way if it [`turns`](Self::turns).
     pub fn size_for(&self, viewport: UVec2, cell_size: f32) -> UVec2 {
         let settings = self.lighting.settings(cell_size);
-        let margin = settings.sure_reach().unwrap_or(self.margin);
+        self.size_with(viewport, settings.sure_reach().unwrap_or(self.margin))
+    }
+
+    /// [`size_for`](Self::size_for) with a `margin` of that many cells.
+    fn size_with(&self, viewport: UVec2, margin: u32) -> UVec2 {
         let viewport = if self.turns {
             UVec2::splat(viewport.as_vec2().length().ceil() as u32)
         } else {
@@ -275,7 +277,8 @@ fn remove_grids(
 
 fn follow_cameras(
     mut commands: Commands,
-    time: Res<Time>,
+    // A paused game's camera can still zoom.
+    time: Res<Time<Real>>,
     mut cameras: Query<(
         Entity,
         &LightFollow,
@@ -597,6 +600,75 @@ mod tests {
         follow.lighting.range = None;
         follow.most_cells = 1;
         assert_eq!(follow.affordable(viewport, 1.0), 1.0);
+    }
+
+    /// Where the screen by itself takes more cells than that, bigger ones wouldn't
+    /// make them fewer, so a range makes them little bigger.
+    #[test]
+    fn a_range_leaves_fine_cells_fine() {
+        for (viewport, pixels_per_cell) in [
+            (UVec2::new(1920, 1080), 1.0),
+            (UVec2::new(2560, 1440), 1.0),
+            (UVec2::new(3840, 2160), 1.0),
+            (UVec2::new(3840, 2160), 2.0),
+        ] {
+            for turns in [false, true] {
+                let mut follow = LightFollow {
+                    pixels_per_cell,
+                    turns,
+                    ..follow()
+                };
+                let cell = follow.cell_size_for(1.0, None);
+                let without = follow.size_for(viewport, cell).element_product();
+                assert!(without > follow.most_cells);
+                assert_eq!(follow.affordable(viewport, cell), cell);
+                for (range, most) in [(20.0, 1.0), (100.0, 1.0), (400.0, 2.0)] {
+                    follow.lighting.range = Some(range);
+                    let affordable = follow.affordable(viewport, cell);
+                    assert!(
+                        affordable <= cell * most,
+                        "{viewport} at {pixels_per_cell} with {range}: {affordable}"
+                    );
+                    let size = follow.size_for(viewport, affordable);
+                    assert!(size.element_product() <= 2 * without, "{size}");
+                }
+            }
+        }
+    }
+
+    /// A camera that zooms while the game is paused fades to its new cells, and on
+    /// to the next, so its grids go on covering the view.
+    #[test]
+    fn grids_keep_up_while_the_game_is_paused() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let mut app = app(build);
+        let step = Duration::from_millis(100);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(step));
+        let camera = camera(&mut app, UVec2::splat(400));
+        app.world_mut().entity_mut(camera).insert(follow());
+        app.update();
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        for (width, cell) in [(800.0, 8.0), (1600.0, 16.0), (3200.0, 32.0)] {
+            let mut projection = app.world_mut().get_mut::<Projection>(camera).unwrap();
+            let Projection::Orthographic(ortho) = &mut *projection else {
+                panic!("not orthographic");
+            };
+            ortho.area = Rect::from_center_size(Vec2::ZERO, Vec2::splat(width));
+            app.update();
+            let lit = app.world().get::<RadianceCascades2d>(camera).unwrap();
+            assert!(lit.crossfade.is_some());
+            for _ in 0..4 {
+                app.update();
+            }
+            let lit = app.world().get::<RadianceCascades2d>(camera).unwrap();
+            assert_eq!(lit.crossfade, None);
+            let grid = app.world().get::<LightGrid>(lit.grid).unwrap();
+            assert_eq!(grid.cell_size, cell);
+            assert!(grid.extent().min_element() >= width);
+        }
+        assert_eq!(app.world().resource::<Time>().elapsed_secs(), 0.1);
     }
 
     /// The camera's grids are those.

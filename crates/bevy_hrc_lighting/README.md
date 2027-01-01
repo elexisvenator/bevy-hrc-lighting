@@ -35,6 +35,9 @@ The method is from [Holographic Radiance Cascades for 2D Global Illumination](ht
 
 | bevy_hrc_lighting | Bevy |
 | --- | --- |
+| 0.2 | 0.20 |
 | 0.1 | 0.20 |
+
+Coming from an older version? [Upgrading](https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/UPGRADING.md) lists what to change.
 
 Licensed under [MIT](https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/LICENSE-MIT) or [Apache-2.0](https://github.com/elexisvenator/bevy-hrc-lighting/blob/main/LICENSE-APACHE), as you prefer.

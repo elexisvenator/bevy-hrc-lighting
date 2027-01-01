@@ -121,7 +121,7 @@ For bounce light, give `LightFollow::new` a `GridLighting` with `direction: Ligh
 
 The prelude holds what most games use, and the rest is at the top of the crate. The engine isn't: for its own API, add [`hrc_lighting`](crates/hrc_lighting) to your dependencies.
 
-Coming from 0.1? [UPGRADING.md](UPGRADING.md) lists what has a new name.
+Coming from 0.1? [UPGRADING.md](UPGRADING.md) lists what has a new name, and what acts differently.
 
 Good to know in a bigger game:
 
@@ -143,6 +143,7 @@ In the sandbox you can paint walls, lamps, glass and smoke, and change every set
 
 | bevy_hrc_lighting | hrc_lighting | Bevy | wgpu |
 | --- | --- | --- | --- |
+| 0.2 | 0.2 | 0.20 | 30 |
 | 0.1 | 0.1 | 0.20 | 30 |
 
 ## Performance

@@ -84,12 +84,26 @@ impl LightMaterial {
     }
 
     /// A lamp that shines with `radiance`: a dense block whose source
-    /// function is `radiance`.
+    /// function is `radiance`. In a [`Shape`](crate::shapes::Shape) much narrower
+    /// than a world unit some light gets through it, so it's dimmer: half as bright
+    /// at a tenth of a unit. Make those with [`small_lamp`](Self::small_lamp).
     pub fn lamp(radiance: impl Rgb) -> Self {
         Self {
             emission: radiance.rgb() * Self::LAMP_ABSORPTION,
             absorption: Vec3::splat(Self::LAMP_ABSORPTION),
         }
+    }
+
+    /// A lamp that shines with `radiance` however small it is, `width` across: for
+    /// games measured in metres, where a bulb is a tenth of a unit. It's as dense
+    /// for its width as a [`lamp`](Self::lamp) a unit across, and the same as one
+    /// from there up.
+    pub fn small_lamp(radiance: impl Rgb, width: f32) -> Self {
+        let mut lamp = Self::lamp(radiance);
+        let denser = width.clamp(1e-3, 1.0).recip();
+        lamp.emission *= denser;
+        lamp.absorption *= denser;
+        lamp
     }
 
     /// Glass, smoke or anything that lets `transmittance` of the light through
@@ -403,6 +417,29 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A small lamp is as solid as one a unit across, and as bright.
+    #[test]
+    fn small_lamps_are_as_bright() {
+        let light = Vec3::new(4.0, 2.0, 0.5);
+        let across = |lamp: LightMaterial, width: f32| {
+            let solid = 1.0 - (-lamp.absorption * width).exp();
+            solid * lamp.emission / lamp.absorption
+        };
+        let unit = across(LightMaterial::lamp(light), 1.0);
+        for width in [0.002, 0.1, 0.4] {
+            let small = across(LightMaterial::small_lamp(light, width), width);
+            assert!(small.abs_diff_eq(unit, 1e-3), "{small} at {width}");
+        }
+        // The plain one isn't.
+        assert!(across(LightMaterial::lamp(light), 0.1).x < 0.6 * unit.x);
+        for width in [1.0, 24.0] {
+            let wide = LightMaterial::small_lamp(light, width);
+            assert_eq!(wide, LightMaterial::lamp(light));
+        }
+        let none = LightMaterial::small_lamp(light, 0.0);
+        assert!(none.emission.is_finite() && none.absorption.is_finite());
+    }
 
     /// A pane of glass lets the same light through, however thick it is.
     #[test]
