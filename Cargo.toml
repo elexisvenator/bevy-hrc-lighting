@@ -5,7 +5,7 @@ members = ["crates/hrc_lighting", "crates/bevy_hrc_lighting"]
 # Both crates are released together, under one version. The release workflow
 # rewrites the two marked lines; don't move them onto others.
 [workspace.package]
-version = "0.1.0" # release
+version = "0.2.0" # release
 edition = "2024"
 rust-version = "1.97.1"
 authors = ["Ben Edwards"]
@@ -13,7 +13,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/elexisvenator/bevy-hrc-lighting"
 
 [workspace.dependencies]
-hrc_lighting = { path = "crates/hrc_lighting", version = "0.1.0" } # release
+hrc_lighting = { path = "crates/hrc_lighting", version = "0.2.0" } # release
 # With no features: the plugin picks its own.
 bevy = { version = "0.20.1", default-features = false }
 glam = "0.33.12" # must match the version Bevy uses

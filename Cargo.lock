@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_hrc_lighting"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "half",
@@ -3015,7 +3015,7 @@ dependencies = [
 
 [[package]]
 name = "hrc_lighting"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bevy_color",
  "bevy_reflect",

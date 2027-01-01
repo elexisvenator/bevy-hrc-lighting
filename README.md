@@ -83,7 +83,7 @@ All from the sandbox example.
 ```toml
 [dependencies]
 bevy = "0.20"
-bevy_hrc_lighting = "0.1"
+bevy_hrc_lighting = "0.2"
 ```
 
 The plugin turns on only the Bevy features it uses (`std`, `bevy_log`, `bevy_core_pipeline` and, for sprites, `bevy_sprite_render`). If you turn off Bevy's default features, pick your own for windows, input, threads and the rest: `2d` has them all.
@@ -91,7 +91,7 @@ The plugin turns on only the Bevy features it uses (`std`, `bevy_log`, `bevy_cor
 The plugin has one feature of its own, `sprites`, which is on by default. It's for `LitSprite`, and brings in Bevy's sprites. If you draw everything another way, leave it out:
 
 ```toml
-bevy_hrc_lighting = { version = "0.1", default-features = false }
+bevy_hrc_lighting = { version = "0.2", default-features = false }
 ```
 
 ```rust
