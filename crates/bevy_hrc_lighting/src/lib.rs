@@ -3,6 +3,9 @@
 //! Lamps light the room and walls cast soft shadows, for as many lamps as you like.
 //! Light can bounce too. This is the plugin for [`hrc_lighting`], which does the work.
 //!
+//! [The guide](https://elexisvenator.github.io/bevy-hrc-lighting/guide/) has a page
+//! for each feature, with pictures, and one on choosing settings for speed.
+//!
 //! # Quick start
 //!
 //! ```no_run

@@ -1,0 +1,30 @@
+<svg class="diagram" viewBox="0 0 720 300" role="img" aria-label="Long rays are joined from two short ones: straight where that fits, else the average of two bent ones">
+<line class="rule" x1="50.0" y1="50.0" x2="50.0" y2="262.0"/>
+<line class="rule" x1="138.0" y1="50.0" x2="138.0" y2="262.0"/>
+<line class="rule" x1="226.0" y1="50.0" x2="226.0" y2="262.0"/>
+<line class="warm" x1="50.0" y1="190.0" x2="138.0" y2="146.0"/>
+<line class="warm" x1="138.0" y1="146.0" x2="226.0" y2="102.0"/>
+<circle class="warm-fill" cx="138.0" cy="146.0" r="4"/>
+<circle class="dot" cx="50.0" cy="190.0" r="5"/>
+<circle class="dot" cx="226.0" cy="102.0" r="4"/>
+<text class="strong" x="138.0" y="30.0" text-anchor="middle">Even rays: one straight join</text>
+<text class="small" x="50.0" y="282.0" text-anchor="middle">the probe</text>
+<text class="small" x="138.0" y="282.0" text-anchor="middle">4 cells along</text>
+<text class="small" x="226.0" y="282.0" text-anchor="middle">8 cells</text>
+<line class="rule" x1="420.0" y1="50.0" x2="420.0" y2="262.0"/>
+<line class="rule" x1="508.0" y1="50.0" x2="508.0" y2="262.0"/>
+<line class="rule" x1="596.0" y1="50.0" x2="596.0" y2="262.0"/>
+<line class="warm" x1="420.0" y1="190.0" x2="508.0" y2="190.0"/>
+<line class="warm" x1="508.0" y1="190.0" x2="596.0" y2="146.0"/>
+<circle class="warm-fill" cx="508.0" cy="190.0" r="4"/>
+<line class="cool" x1="420.0" y1="190.0" x2="508.0" y2="146.0"/>
+<line class="cool" x1="508.0" y1="146.0" x2="596.0" y2="146.0"/>
+<circle class="cool-fill" cx="508.0" cy="146.0" r="4"/>
+<line class="plain dash" x1="420.0" y1="190.0" x2="596.0" y2="146.0"/>
+<circle class="dot" cx="420.0" cy="190.0" r="5"/>
+<circle class="dot" cx="596.0" cy="146.0" r="4"/>
+<text class="strong" x="508.0" y="30.0" text-anchor="middle">Odd rays: the average of two bent ones</text>
+<text class="small" x="420.0" y="282.0" text-anchor="middle">the probe</text>
+<text class="small" x="508.0" y="282.0" text-anchor="middle">4 cells along</text>
+<text class="small" x="596.0" y="282.0" text-anchor="middle">8 cells</text>
+</svg>

@@ -1,0 +1,23 @@
+[book]
+title = "bevy_hrc_lighting guide"
+description = "2D global illumination for Bevy: how to use it, how it works and what it costs."
+authors = ["Ben Edwards"]
+language = "en"
+
+[build]
+# build-site.sh puts it in the site. On its own, it goes with Cargo's builds.
+build-dir = "../target/book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "coal"
+additional-css = ["theme/guide.css"]
+additional-js = ["theme/guide.js"]
+git-repository-url = "https://github.com/elexisvenator/bevy-hrc-lighting"
+edit-url-template = "https://github.com/elexisvenator/bevy-hrc-lighting/edit/main/book/{path}"
+site-url = "/bevy-hrc-lighting/guide/"
+
+[output.html.playground]
+# Bevy isn't on the playground.
+runnable = false

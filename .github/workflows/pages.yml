@@ -1,6 +1,6 @@
 name: Pages
 
-# Builds the project page, with the sandbox in it, and puts it up at
+# Builds the project page, with the sandbox and the guide in it, and puts it up at
 # https://elexisvenator.github.io/bevy-hrc-lighting/. Needs the repository's
 # Settings > Pages > Source to be "GitHub Actions".
 on:
@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/pages.yml
+      - book/**
       - Cargo.*
       - crates/**
       - docs/images/**
@@ -42,6 +43,8 @@ jobs:
         run: |
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
           cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Install mdBook
+        run: cargo install mdbook --version 0.5.4 --locked
       - run: ./scripts/build-site.sh
       - uses: actions/upload-pages-artifact@v5
         with:

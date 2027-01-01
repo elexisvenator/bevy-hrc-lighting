@@ -4,6 +4,7 @@
 //! cargo run -p bevy_hrc_lighting --example minimal
 //! ```
 
+// ANCHOR: minimal
 use bevy::prelude::*;
 use bevy_hrc_lighting::prelude::*;
 
@@ -51,3 +52,4 @@ fn circle(time: Res<Time>, mut lamps: Query<&mut Transform, With<Circling>>) {
         lamp.translation = (Vec2::from_angle(time.elapsed_secs()) * 200.0).extend(0.0);
     }
 }
+// ANCHOR_END: minimal

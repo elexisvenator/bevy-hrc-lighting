@@ -1,0 +1,17 @@
+<svg class="diagram" viewBox="0 0 720 300" role="img" aria-label="The edge of a shadow is sharp near the wall and soft far from it">
+<rect class="warm-fill" x="58.0" y="60.0" width="12.0" height="90.0" rx="0"/>
+<polygon class="faint" points="250.0,130.0 655.0,85.0 655.0,290.0 238.0,290.0 238.0,130.0"/>
+<polygon class="warm-area" points="250.0,130.0 655.0,85.0 655.0,287.5"/>
+<rect class="wall" x="238.0" y="130.0" width="12.0" height="160.0" rx="0"/>
+<line class="warm" x1="70.0" y1="60.0" x2="655.0" y2="287.5"/>
+<line class="warm" x1="70.0" y1="150.0" x2="655.0" y2="85.0"/>
+<text class="" x="64.0" y="46.0" text-anchor="middle">lamp</text>
+<text class="" x="244.0" y="120.0" text-anchor="middle">wall</text>
+<line class="cool" x1="300.0" y1="124.4" x2="300.0" y2="149.4"/>
+<text class="strong" x="300.0" y="114.4" text-anchor="middle">near: sharp</text>
+<line class="cool" x1="600.0" y1="91.1" x2="600.0" y2="266.1"/>
+<text class="strong" x="600.0" y="81.1" text-anchor="middle">far: soft</text>
+<text class="" x="470.0" y="272.0" text-anchor="middle">in shadow</text>
+<text class="" x="470.0" y="60.0" text-anchor="middle">fully lit</text>
+<text class="small" x="628.0" y="200.0" text-anchor="middle">partly</text>
+</svg>

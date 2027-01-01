@@ -67,12 +67,14 @@ fn setup(mut commands: Commands) {
         }
     }
 
+    // ANCHOR: shapes
     // What light meets: every wall and window, on one entity.
     let glass = LightMaterial::medium(Vec3::new(0.99, 0.996, 1.0));
     let shapes: LightShapes = runs('#', LightMaterial::wall())
         .chain(runs('=', glass))
         .collect();
     commands.spawn(shapes);
+    // ANCHOR_END: shapes
 
     for (y, row) in MAP.iter().enumerate() {
         for (x, _) in row.match_indices('o') {
@@ -101,6 +103,7 @@ fn middle(first: usize, last: usize, y: usize) -> Vec2 {
     Vec2::new(across, -down) * TILE
 }
 
+// ANCHOR: runs
 /// A rectangle for each run of `tile`s along a row. One for each tile would
 /// look the same: this only leaves fewer to draw.
 fn runs(tile: char, material: LightMaterial) -> impl Iterator<Item = Shape> {
@@ -115,6 +118,7 @@ fn runs(tile: char, material: LightMaterial) -> impl Iterator<Item = Shape> {
         })
     })
 }
+// ANCHOR_END: runs
 
 fn carry_torch(
     window: Single<&Window, With<PrimaryWindow>>,

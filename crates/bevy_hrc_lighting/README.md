@@ -1,6 +1,6 @@
 # bevy_hrc_lighting
 
-2D global illumination for [Bevy](https://bevy.org) with holographic radiance cascades (HRC): soft shadows from any number of lights, bounce light, tinted glass, glowing fog, sunlight, normal maps, metal, wetness and ambient occlusion. [Try it in your browser](https://elexisvenator.github.io/bevy-hrc-lighting/).
+2D global illumination for [Bevy](https://bevy.org) with holographic radiance cascades (HRC): soft shadows from any number of lights, bounce light, tinted glass, glowing fog, sunlight, normal maps, metal, wetness and ambient occlusion. [Try it in your browser](https://elexisvenator.github.io/bevy-hrc-lighting/), or [read the guide](https://elexisvenator.github.io/bevy-hrc-lighting/guide/).
 
 ![A demo scene of nine rooms, each lit differently](https://raw.githubusercontent.com/elexisvenator/bevy-hrc-lighting/main/docs/images/gallery.png)
 

@@ -1,0 +1,98 @@
+<svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="The directions round a cell split into four quarters, each worked out by itself">
+<polygon class="warm-area" points="150.0,125.0 250.0,225.0 250.0,25.0"/>
+<text class="" x="220.0" y="130.0" text-anchor="middle">right</text>
+<polygon class="cool-area" points="150.0,125.0 250.0,25.0 50.0,25.0"/>
+<text class="" x="150.0" y="59.0" text-anchor="middle">up</text>
+<polygon class="warm-area" points="150.0,125.0 50.0,25.0 50.0,225.0"/>
+<text class="" x="80.0" y="130.0" text-anchor="middle">left</text>
+<polygon class="cool-area" points="150.0,125.0 50.0,225.0 250.0,225.0"/>
+<text class="" x="150.0" y="201.0" text-anchor="middle">down</text>
+<circle class="dot" cx="150.0" cy="125.0" r="5"/>
+<line class="plain" x1="275.0" y1="125.0" x2="345.0" y2="125.0"/>
+<line class="plain" x1="345.0" y1="125.0" x2="338.1" y2="129.1"/>
+<line class="plain" x1="345.0" y1="125.0" x2="338.1" y2="120.9"/>
+<rect class="box" x="375.0" y="20.0" width="90.0" height="90.0" rx="0"/>
+<circle class="dot" cx="387.0" cy="32.0" r="2"/>
+<circle class="dot" cx="413.0" cy="32.0" r="2"/>
+<circle class="dot" cx="439.0" cy="32.0" r="2"/>
+<circle class="dot" cx="387.0" cy="45.0" r="2"/>
+<circle class="dot" cx="413.0" cy="45.0" r="2"/>
+<circle class="dot" cx="439.0" cy="45.0" r="2"/>
+<circle class="dot" cx="387.0" cy="58.0" r="2"/>
+<circle class="dot" cx="413.0" cy="58.0" r="2"/>
+<circle class="dot" cx="439.0" cy="58.0" r="2"/>
+<circle class="dot" cx="387.0" cy="71.0" r="2"/>
+<circle class="dot" cx="413.0" cy="71.0" r="2"/>
+<circle class="dot" cx="439.0" cy="71.0" r="2"/>
+<circle class="dot" cx="387.0" cy="84.0" r="2"/>
+<circle class="dot" cx="413.0" cy="84.0" r="2"/>
+<circle class="dot" cx="439.0" cy="84.0" r="2"/>
+<circle class="dot" cx="387.0" cy="97.0" r="2"/>
+<circle class="dot" cx="413.0" cy="97.0" r="2"/>
+<circle class="dot" cx="439.0" cy="97.0" r="2"/>
+<polygon class="warm-area" points="387.0,71.0 453.0,104.0 453.0,38.0"/>
+<text class="small" x="473.0" y="70.0" text-anchor="start">as it is</text>
+<rect class="box" x="555.0" y="20.0" width="90.0" height="90.0" rx="0"/>
+<circle class="dot" cx="567.0" cy="32.0" r="2"/>
+<circle class="dot" cx="593.0" cy="32.0" r="2"/>
+<circle class="dot" cx="619.0" cy="32.0" r="2"/>
+<circle class="dot" cx="567.0" cy="45.0" r="2"/>
+<circle class="dot" cx="593.0" cy="45.0" r="2"/>
+<circle class="dot" cx="619.0" cy="45.0" r="2"/>
+<circle class="dot" cx="567.0" cy="58.0" r="2"/>
+<circle class="dot" cx="593.0" cy="58.0" r="2"/>
+<circle class="dot" cx="619.0" cy="58.0" r="2"/>
+<circle class="dot" cx="567.0" cy="71.0" r="2"/>
+<circle class="dot" cx="593.0" cy="71.0" r="2"/>
+<circle class="dot" cx="619.0" cy="71.0" r="2"/>
+<circle class="dot" cx="567.0" cy="84.0" r="2"/>
+<circle class="dot" cx="593.0" cy="84.0" r="2"/>
+<circle class="dot" cx="619.0" cy="84.0" r="2"/>
+<circle class="dot" cx="567.0" cy="97.0" r="2"/>
+<circle class="dot" cx="593.0" cy="97.0" r="2"/>
+<circle class="dot" cx="619.0" cy="97.0" r="2"/>
+<polygon class="cool-area" points="567.0,71.0 633.0,104.0 633.0,38.0"/>
+<text class="small" x="653.0" y="70.0" text-anchor="start">turned 90°</text>
+<rect class="box" x="375.0" y="135.0" width="90.0" height="90.0" rx="0"/>
+<circle class="dot" cx="387.0" cy="147.0" r="2"/>
+<circle class="dot" cx="413.0" cy="147.0" r="2"/>
+<circle class="dot" cx="439.0" cy="147.0" r="2"/>
+<circle class="dot" cx="387.0" cy="160.0" r="2"/>
+<circle class="dot" cx="413.0" cy="160.0" r="2"/>
+<circle class="dot" cx="439.0" cy="160.0" r="2"/>
+<circle class="dot" cx="387.0" cy="173.0" r="2"/>
+<circle class="dot" cx="413.0" cy="173.0" r="2"/>
+<circle class="dot" cx="439.0" cy="173.0" r="2"/>
+<circle class="dot" cx="387.0" cy="186.0" r="2"/>
+<circle class="dot" cx="413.0" cy="186.0" r="2"/>
+<circle class="dot" cx="439.0" cy="186.0" r="2"/>
+<circle class="dot" cx="387.0" cy="199.0" r="2"/>
+<circle class="dot" cx="413.0" cy="199.0" r="2"/>
+<circle class="dot" cx="439.0" cy="199.0" r="2"/>
+<circle class="dot" cx="387.0" cy="212.0" r="2"/>
+<circle class="dot" cx="413.0" cy="212.0" r="2"/>
+<circle class="dot" cx="439.0" cy="212.0" r="2"/>
+<polygon class="warm-area" points="387.0,186.0 453.0,219.0 453.0,153.0"/>
+<text class="small" x="473.0" y="185.0" text-anchor="start">turned 180°</text>
+<rect class="box" x="555.0" y="135.0" width="90.0" height="90.0" rx="0"/>
+<circle class="dot" cx="567.0" cy="147.0" r="2"/>
+<circle class="dot" cx="593.0" cy="147.0" r="2"/>
+<circle class="dot" cx="619.0" cy="147.0" r="2"/>
+<circle class="dot" cx="567.0" cy="160.0" r="2"/>
+<circle class="dot" cx="593.0" cy="160.0" r="2"/>
+<circle class="dot" cx="619.0" cy="160.0" r="2"/>
+<circle class="dot" cx="567.0" cy="173.0" r="2"/>
+<circle class="dot" cx="593.0" cy="173.0" r="2"/>
+<circle class="dot" cx="619.0" cy="173.0" r="2"/>
+<circle class="dot" cx="567.0" cy="186.0" r="2"/>
+<circle class="dot" cx="593.0" cy="186.0" r="2"/>
+<circle class="dot" cx="619.0" cy="186.0" r="2"/>
+<circle class="dot" cx="567.0" cy="199.0" r="2"/>
+<circle class="dot" cx="593.0" cy="199.0" r="2"/>
+<circle class="dot" cx="619.0" cy="199.0" r="2"/>
+<circle class="dot" cx="567.0" cy="212.0" r="2"/>
+<circle class="dot" cx="593.0" cy="212.0" r="2"/>
+<circle class="dot" cx="619.0" cy="212.0" r="2"/>
+<polygon class="cool-area" points="567.0,186.0 633.0,219.0 633.0,153.0"/>
+<text class="small" x="653.0" y="185.0" text-anchor="start">turned 270°</text>
+</svg>

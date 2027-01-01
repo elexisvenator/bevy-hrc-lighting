@@ -7,6 +7,8 @@ Real-time 2D global illumination on the GPU, with holographic radiance cascades 
 
 **[Try it in your browser](https://elexisvenator.github.io/bevy-hrc-lighting/)**: the sandbox runs on the project page, in browsers with WebGPU.
 
+**[Read the guide](https://elexisvenator.github.io/bevy-hrc-lighting/guide/)**: a quick start, a page for each feature with pictures and what it costs, how the method works, and how to choose settings.
+
 ![Nine rooms, each lit differently: shadows, coloured lamps, tinted windows, glass and smoke, glowing gas, pillars, a strip light and a corridor](docs/images/gallery.png)
 
 This repository holds two crates:
@@ -139,7 +141,7 @@ cargo run -p bevy_hrc_lighting --example sandbox
 cargo run -p bevy_hrc_lighting --example sandbox -- --scene materials --gi
 ```
 
-In the sandbox you can paint walls, lamps, glass and smoke, and change every setting from its panel. Rest the mouse on a setting to see what it does and its key. `./scripts/build-site.sh` builds the project page with the sandbox in it.
+In the sandbox you can paint walls, lamps, glass and smoke, and change every setting from its panel. Rest the mouse on a setting to see what it does and its key. `./scripts/build-site.sh` builds the project page with the sandbox and the guide in it, and [book/README.md](book/README.md) is about writing the guide.
 
 | bevy_hrc_lighting | hrc_lighting | Bevy | wgpu |
 | --- | --- | --- | --- |
