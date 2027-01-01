@@ -6,10 +6,11 @@ Both crates are released together, under one version. A release happens only whe
 
 1. On a machine with a GPU, run `cargo test --workspace`. GitHub's machines have none, so they skip the GPU tests.
 2. If the middle number goes up, add a row for it to the tables of versions in `README.md` and `crates/bevy_hrc_lighting/README.md`, and say what to change in `UPGRADING.md`. The workflow stops if a table has no row.
-3. Push to `main` and wait for CI to pass.
-4. On GitHub: **Actions → Release → Run workflow**. Type the version, such as `0.2.0`, and run it. Tick *dry run* to check it without publishing.
+3. Give the version a section in `CHANGELOG.md`, such as `## 0.2.0`. It becomes the top of the GitHub release's description, above GitHub's own list of the pull requests merged, so write its links out in full. `scripts/release-notes.sh 0.2.0` prints what will go in. The workflow stops if there's no section.
+4. Push to `main` and wait for CI to pass.
+5. On GitHub: **Actions → Release → Run workflow**. Type the version, such as `0.2.0`, and run it. Tick *dry run* to check it without publishing: the run's page then shows the notes from the changelog.
 
-The workflow runs CI again, sets the version, publishes `hrc_lighting` then `bevy_hrc_lighting`, tags the commit `v0.2.0` and makes a GitHub release with notes. If it fails partway, run it again with the same version: it skips what's already published.
+The workflow runs CI again, sets the version, publishes `hrc_lighting` then `bevy_hrc_lighting`, tags the commit `v0.2.0` and makes a GitHub release with the changelog's notes. If it fails partway, run it again with the same version: it skips what's already published.
 
 **Choosing the version.** Before 1.0, raise the middle number for anything that could break someone's code (including a new Bevy or wgpu version) and the last for everything else.
 
