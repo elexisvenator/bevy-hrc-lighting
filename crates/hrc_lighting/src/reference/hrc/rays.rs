@@ -32,8 +32,9 @@ use crate::{Interval, Lobe, Medium, march};
 /// Levels traced directly. Above this they are built from shorter rays.
 pub const TRACED_LEVELS: u32 = 2;
 
-/// The first level whose probes, for rays and cones, are on every other row
-/// (`HALVED_LEVEL` in `cascade.wesl`). Must be above [`TRACED_LEVELS`]: only
+/// The first level whose probes, for rays and cones, are on every other row.
+///
+/// It's `HALVED_LEVEL` in `cascade.wesl` too. Must be above [`TRACED_LEVELS`]: only
 /// joined rays can be halved. A level lower saves a little more, but softens
 /// light through openings two cells wide.
 pub const HALVED_LEVEL: u32 = 4;
@@ -49,8 +50,9 @@ fn clear(medium: &impl Medium, cell: IVec2) -> f32 {
     (-medium.get(cell).absorption.min_element()).exp()
 }
 
-/// What an odd row's probe takes from the even rows above and below it, at
-/// `(x, y − 1)` and `(x, y + 1)`, of a level that has only those. They share
+/// What an odd row's probe takes from the even rows above and below it.
+///
+/// They're at `(x, y − 1)` and `(x, y + 1)`, of a level that has only those. They share
 /// by how clear they are, so floor beside a wall takes its light from the
 /// other side, and rows outside the grid give nothing.
 pub fn row_shares(medium: &impl Medium, probe: IVec2) -> [f32; 2] {

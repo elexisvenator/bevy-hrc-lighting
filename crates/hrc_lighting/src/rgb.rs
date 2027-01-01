@@ -6,6 +6,8 @@ use glam::Vec3;
 /// With the `bevy` feature, which the Bevy plugin turns on, so is any of Bevy's
 /// colours, whose alpha is ignored.
 pub trait Rgb {
+    /// As linear red, green and blue, each 1 at full brightness and more for
+    /// brighter light.
     fn rgb(self) -> Vec3;
 }
 

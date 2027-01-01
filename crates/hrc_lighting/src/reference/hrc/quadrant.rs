@@ -63,6 +63,7 @@ pub struct QuadrantView<'a, M> {
 }
 
 impl<'a, M: Medium> QuadrantView<'a, M> {
+    /// `medium` as `quadrant` sees it, whose light comes from local `+x`.
     pub fn new(medium: &'a M, quadrant: Quadrant) -> Self {
         Self { medium, quadrant }
     }

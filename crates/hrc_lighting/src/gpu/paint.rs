@@ -49,7 +49,10 @@ const SOLID_FORMAT: TextureFormat = TextureFormat::R16Float;
     reflect(Default, Debug, Clone, PartialEq)
 )]
 pub struct Background {
+    /// What every cell is made of, per world unit.
     pub material: LightMaterial,
+    /// How open every cell is: 1 for open space, which sunlight comes in through,
+    /// and 0 for indoors.
     pub open: f32,
 }
 
@@ -72,12 +75,14 @@ impl Default for Background {
     }
 }
 
-/// A layer on the GPU: two textures of materials per world unit (and
-/// openness in the absorption's alpha, scattering per world unit in the
-/// emission's), stretched over a world rectangle at any angle, row 0 at the
-/// top.
+/// A layer on the GPU: textures of materials stretched over a world rectangle.
+///
+/// Materials are per world unit. The rectangle can be at any angle, and row 0 is at
+/// its top.
 pub struct GpuLayer<'a> {
+    /// Emission in `.rgb`, and scattering in `.a`.
     pub emission: &'a TextureView,
+    /// Absorption in `.rgb`, and openness in `.a`.
     pub absorption: &'a TextureView,
     /// Albedo in `.rgb` and how much of each texel has that surface in
     /// `.a`, for bounce light: the same size as the other two.

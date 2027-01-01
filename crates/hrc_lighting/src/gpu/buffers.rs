@@ -3,8 +3,9 @@
 use wgpu::util::BufferInitDescriptor;
 use wgpu::{Buffer, BufferDescriptor, COPY_BUFFER_ALIGNMENT, Device};
 
-/// A buffer holding what `init` says, as wgpu's `create_buffer_init` makes. But
-/// that panics when the device has been lost, which a game may be about to put
+/// A buffer holding what `init` says, as wgpu's `create_buffer_init` makes.
+///
+/// But that panics when the device has been lost, which a game may be about to put
 /// right: from this comes a buffer that's no use, as wgpu's others are then.
 pub fn filled_buffer(device: &Device, init: &BufferInitDescriptor) -> Buffer {
     let size = init.contents.len();

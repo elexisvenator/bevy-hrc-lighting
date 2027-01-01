@@ -145,6 +145,10 @@ impl<'a, M: Medium, F: Fn(u32, u32) -> Vec3> Cones<'a, M, F> {
     /// Merges levels `cut.stop − 1` down to 0, as for a light range. At the
     /// stop a cone continues with the light from outside if its probe is
     /// open space ([`Medium::open`]), else with none.
+    ///
+    /// # Panics
+    ///
+    /// If `cut.stop` is 0, or `rays` has no level that high.
     pub fn merge_cut(rays: &'a [RayLevel], medium: &'a M, cut: Cut, outside: F) -> Self {
         let size = medium.size();
         let top = cut.stop;

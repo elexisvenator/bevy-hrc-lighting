@@ -1,5 +1,63 @@
-//! 2D global illumination for Bevy with holographic radiance cascades: the
-//! plugin for [`hrc_lighting`]. Add [`LightingPlugin`], then:
+//! 2D global illumination for Bevy with holographic radiance cascades.
+//!
+//! Lamps light the room and walls cast soft shadows, for as many lamps as you like.
+//! Light can bounce too. This is the plugin for [`hrc_lighting`], which does the work.
+//!
+//! # Quick start
+//!
+//! ```no_run
+//! use bevy::prelude::*;
+//! use bevy_hrc_lighting::prelude::*;
+//!
+//! fn main() {
+//!     App::new()
+//!         .add_plugins((DefaultPlugins, LightingPlugin))
+//!         .add_systems(Startup, setup)
+//!         .run();
+//! }
+//!
+//! fn setup(mut commands: Commands) {
+//!     // A camera lit by grids that follow it.
+//!     commands.spawn((Camera2d, LightFollow::default()));
+//!     // Something to light: any sprite will do.
+//!     commands.spawn(Sprite::from_color(Color::WHITE, Vec2::splat(2000.0)));
+//!     // A wall and a lamp.
+//!     let wall = Shape::disc(Vec2::ZERO, 60.0, LightMaterial::wall());
+//!     commands.spawn(LightShape(wall));
+//!     let glow = LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0));
+//!     commands.spawn((
+//!         LightShape(Shape::disc(Vec2::ZERO, 24.0, glow)),
+//!         Transform::from_xyz(200.0, 0.0, 0.0),
+//!     ));
+//! }
+//! ```
+//!
+//! # What to use for what
+//!
+//! - **Light a camera:** [`LightFollow`], with a [`GridLighting`] for bounce light,
+//!   sunlight and how far light travels.
+//! - **Lamps, walls, windows and fog:** [`LightShape`] and [`LightShapes`], made of
+//!   a [`LightMaterial`]. [`Aim`] makes a spotlight.
+//! - **Smoke, or a painted map:** [`LightCanvas`].
+//! - **Leave some of the view unlit:** [`LightMask`].
+//! - **Normal maps, metal, wet floors, ambient occlusion and the shadows of
+//!   furniture:** [`LightSurfaces`] and [`Shading`], with [`LitSprite`] for a
+//!   sprite's own maps.
+//! - **Light a fixed part of the world:** a [`LightGrid`] of your own, shown by a
+//!   camera's [`RadianceCascades2d`].
+//!
+//! Most of these are off until asked for, and some need more than one thing
+//! set. If one does nothing for want of another, a warning says what's
+//! missing, once for each kind.
+//!
+//! The [`prelude`] holds what most games use. What's made of the engine's own
+//! types is here too, but the rest of [`hrc_lighting`] isn't: a game that wants
+//! it depends on it, at the version this has.
+//!
+//! [`LitSprite`] is all that uses Bevy's sprites. It's behind the `sprites`
+//! feature, which is on by default.
+//!
+//! # How it works
 //!
 //! - A [`LightGrid`] is a rectangle of lighting cells placed in the world.
 //!   Every frame, on Bevy's own device and before any camera renders, the
@@ -22,19 +80,10 @@
 //! shape and canvas that falls inside it and shares a render layer with it (see
 //! [`LightGrid`]).
 //!
-//! Most features are off until asked for, and some need more than one thing
-//! set. If one does nothing for want of another, a warning says what's
-//! missing, once for each kind.
-//!
-//! [`LitSprite`], a sprite with surface maps of its own, is all that uses Bevy's
-//! sprites. It's behind the `sprites` feature, which is on by default.
-//!
-//! The [`prelude`] holds what most games use. What's made of the engine's own
-//! types is here too, but the rest of [`hrc_lighting`] isn't: a game that wants
-//! it depends on it, at the version this has.
-//!
 //! To run a system before or after the plugin's own, order it by
 //! [`LightingSystems`].
+//!
+//! # Directions
 //!
 //! Directions and angles are the world's, as elsewhere in Bevy: `+y` is up,
 //! and angles turn anticlockwise from `+x`. That goes for [`LightSun`],
@@ -46,6 +95,9 @@
 
 // The docs link to `LitSprite`, which is only there with `sprites`.
 #![cfg_attr(not(feature = "sprites"), allow(rustdoc::broken_intra_doc_links))]
+// Marks what needs a feature, on docs.rs.
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs, clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
 /// Compiles the readme's example.
 #[cfg(doctest)]
@@ -102,8 +154,16 @@ pub mod prelude {
     };
 }
 
-/// Lights 2D cameras with holographic radiance cascades. See the module
-/// docs. Add it after `DefaultPlugins`.
+/// Lights 2D cameras with holographic radiance cascades. Add it after
+/// `DefaultPlugins`.
+///
+/// ```no_run
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::LightingPlugin;
+/// App::new().add_plugins((DefaultPlugins, LightingPlugin)).run();
+/// ```
+///
+/// The [crate's docs](crate) say what to spawn then.
 ///
 /// On a server, with no renderer (`MinimalPlugins`, say), it only registers its
 /// components for reflection: a game can add it, and spawn lamps and walls, the
@@ -261,9 +321,10 @@ pub struct LightGrid {
     pub lighting: GridLighting,
 }
 
-/// How a [`LightGrid`] is lit, or the grids of a [`LightFollow`]: the light
-/// that shapes and canvases don't make, and what's worked out. None of it goes by
-/// the size of the grid's cells: lengths are in world units.
+/// How a [`LightGrid`] is lit, or the grids of a [`LightFollow`].
+///
+/// It's the light that shapes and canvases don't make, and what's worked out. None
+/// of it goes by the size of the grid's cells: lengths are in world units.
 ///
 /// ```
 /// # use bevy::prelude::*;
@@ -460,14 +521,36 @@ impl LightSun {
     }
 }
 
-/// An image of what the scene shows of itself, over a world rectangle,
-/// row 0 at the top: a float image of any size, sampled bilinearly. Each texel
-/// is the radiance that shows there.
+/// An image of what the scene shows of itself ([`GridLighting::glow_image`]).
+///
+/// It makes lamps round where the grid's cells are coarse. Their light is the
+/// grid's all the same.
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::{GlowImage, LightGrid, LightMaterial, Painting};
+/// fn spawn_grid(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+///     // Four texels across for each of the grid's cells.
+///     let mut painting = Painting::new(UVec2::splat(256), LightMaterial::EMPTY, 0.0);
+///     let lamp = LightMaterial::lamp(Vec3::splat(4.0));
+///     painting.fill_circle(Vec2::splat(128.0), 12.0, lamp, 0.0);
+///
+///     let mut grid = LightGrid::new(UVec2::splat(64), 1.0);
+///     let half = grid.extent() / 2.0;
+///     let glow = GlowImage::from_painting(&painting, -half, half, &mut images);
+///     grid.lighting.glow_image = Some(glow);
+///     commands.spawn(grid);
+/// }
+/// ```
 #[derive(Clone, Debug, Reflect)]
 #[reflect(Debug, Clone)]
 pub struct GlowImage {
+    /// The radiance that shows at each texel, `.rgb`, row 0 at the top: a float
+    /// image of any size, sampled bilinearly.
     pub image: Handle<Image>,
+    /// The bottom left corner of the rectangle that it covers, in the world.
     pub min: Vec2,
+    /// The top right corner.
     pub max: Vec2,
 }
 
@@ -494,6 +577,10 @@ impl GlowImage {
 
     /// Shows `painting` instead, which can have more cells or fewer, as a new image
     /// under the same handle.
+    ///
+    /// # Panics
+    ///
+    /// If the image isn't one of `images`, as when it's from another app.
     pub fn write_painting(&self, painting: &Painting, images: &mut Assets<Image>) {
         let image = half_float_image(painting.size(), half_floats(&glow(painting)));
         images
@@ -502,9 +589,10 @@ impl GlowImage {
     }
 }
 
-/// Something that lights or blocks light, in its entity's frame: its
-/// points move, turn and scale with the entity's `GlobalTransform` (a
-/// capsule's radius scales by the mean of x and y). Hidden entities aren't
+/// Something that lights or blocks light: a lamp, a wall, a window.
+///
+/// It's in its entity's frame: its points move, turn and scale with the entity's
+/// `GlobalTransform` (a capsule's radius scales by the mean of x and y). Hidden entities aren't
 /// drawn. Change it every frame if you like: shapes are sent to the GPU
 /// every frame anyway. For several on one entity, see [`LightShapes`].
 ///
@@ -579,9 +667,11 @@ impl FromIterator<Shape> for LightShapes {
     }
 }
 
-/// An image of materials per world unit stretched over a rectangle: smoke and
-/// gas from a simulation, a painted canvas, or a painted ship. It's centred on
-/// the entity, and moves, turns and scales with it. Each grid averages the
+/// An image of what lights and blocks light, stretched over a rectangle.
+///
+/// It's for smoke and gas from a simulation, or a painted ship. It's centred on
+/// the entity, and moves, turns and scales with it. Its materials are per world
+/// unit. Each grid averages the
 /// texels over its cells, by exactly how much of each they cover, so walls stay
 /// solid at any angle. A turned canvas takes the GPU longer to draw than an upright
 /// one.
@@ -636,6 +726,10 @@ impl LightCanvas {
     /// Shows `painting` instead, which can have more texels or fewer. It's new
     /// images that are kept under the same handles, so whatever else shows them
     /// changes too.
+    ///
+    /// # Panics
+    ///
+    /// If its own aren't among `images`, as when they're from another app.
     pub fn write_painting(&self, painting: &Painting, images: &mut Assets<Image>) {
         self.write(painting.size(), painting_texels(painting), images);
     }
@@ -658,10 +752,11 @@ impl LightCanvas {
     }
 }
 
-/// What a [`LightCanvas`]'s surfaces reflect, for bounce light: an image the
-/// size of its others, albedo in `.rgb` (linear, so an sRGB image is fine)
-/// and how much of each texel has that surface in `.a`. On the canvas's
-/// entity.
+/// What a [`LightCanvas`]'s surfaces reflect, for bounce light. Put it on the
+/// canvas's entity.
+///
+/// It's an image the size of the canvas's others, with albedo in `.rgb` (linear, so
+/// an sRGB image is fine) and how much of each texel has that surface in `.a`.
 #[derive(Component, Clone, Debug, Reflect, FromTemplate)]
 #[reflect(Component, Debug, Clone)]
 pub struct LightCanvasAlbedo(pub Handle<Image>);
@@ -698,8 +793,27 @@ pub enum Upscale {
     WallAware,
 }
 
-/// Lights a 2D camera with a [`LightGrid`]. Light values above 1 are normal, so
-/// it gives the camera [`Hdr`] (`Bloom` and tonemapping are up to you). To do
+/// Lights a 2D camera with a [`LightGrid`].
+///
+/// A camera with [`LightFollow`] has one already, and grids to go with it. Add your
+/// own to change how the view looks, or to show a grid you placed yourself:
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::{LightGrid, RadianceCascades2d};
+/// # let mut world = World::new();
+/// # let mut commands = world.commands();
+/// let room = commands.spawn(LightGrid::new(UVec2::splat(256), 2.0)).id();
+/// commands.spawn((
+///     Camera2d,
+///     RadianceCascades2d {
+///         exposure: 1.5,
+///         ..RadianceCascades2d::new(room)
+///     },
+/// ));
+/// ```
+///
+/// Light values above 1 are normal, so it gives the camera [`Hdr`] (`Bloom` and tonemapping are up to you). To do
 /// without, remove `Hdr` once the camera is spawned: anything brighter than 1 is
 /// then cut off. Cameras that draw over the same window or image, one on top of
 /// another, must all have it or none.
@@ -726,7 +840,9 @@ pub struct RadianceCascades2d {
     /// The entity with the [`LightGrid`].
     #[entities]
     pub grid: Entity,
+    /// What to show: the lit scene, or one part of what makes it, for debugging.
     pub view: LightView,
+    /// How light is brought from cells to pixels.
     pub upscale: Upscale,
     /// Scales the light. 1 shows a surface lit evenly by radiance 1 at its
     /// own colour.
@@ -752,7 +868,40 @@ pub struct RadianceCascades2d {
 }
 
 /// How a [`RadianceCascades2d`] camera shades pixels from their
-/// [`LightSurfaces`]. Light comes from four quadrants, each a 90° wedge in
+/// [`LightSurfaces`].
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy::camera::visibility::RenderLayers;
+/// # use bevy_hrc_lighting::{
+/// #     GridLighting, LightDirection, LightFollow, LightSurfaces, RadianceCascades2d, Shading,
+/// # };
+/// # let mut world = World::new();
+/// # let mut commands = world.commands();
+/// // Crates and tables, drawn with their height on layer 1, cast shadows.
+/// let shading = Shading {
+///     shadows: 0.6,
+///     shadow_length: 1.5,
+///     ..default()
+/// };
+/// commands.spawn((
+///     Camera2d,
+///     LightFollow::new(GridLighting {
+///         direction: LightDirection::Mean,
+///         ..default()
+///     }),
+///     LightSurfaces {
+///         normals: Some(RenderLayers::layer(1)),
+///         ..default()
+///     },
+///     RadianceCascades2d {
+///         shading: Some(shading),
+///         ..default()
+///     },
+/// ));
+/// ```
+///
+/// Light comes from four quadrants, each a 90° wedge in
 /// the plane, so highlights are never quite sharp: with [`lean`](Self::lean)
 /// surfaces shine as if at least 0.2 rough, without it 0.4. Bumps a few
 /// pixels across blur theirs more, so they don't flicker as things move.
@@ -843,6 +992,8 @@ impl Default for Shading {
 }
 
 impl RadianceCascades2d {
+    /// Shows the light of `grid`, an entity with a [`LightGrid`], as it is:
+    /// without [`shading`](Self::shading), and with nothing scaled.
     pub fn new(grid: Entity) -> Self {
         Self {
             grid,

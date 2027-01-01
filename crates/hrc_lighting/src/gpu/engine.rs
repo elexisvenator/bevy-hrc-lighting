@@ -85,8 +85,9 @@ const RESOLVE_TILE: u32 = 16;
 const SUN_LIGHT_BYTES: u64 = 32;
 /// `Held` in `resolve.wesl`.
 const HELD_BYTES: u64 = 96;
-/// The direction texture's format: each quadrant's light, RGB with a shared
-/// exponent in 32 bits (`wedges.wesl`; [`unpack_light`] reads it). Floating,
+/// The direction texture's format: each quadrant's light, in 32 bits.
+///
+/// It's RGB with a shared exponent (`wedges.wesl`; [`unpack_light`] reads it). Floating,
 /// not a fraction in 8 bits: bounce takes a wall's light from the one wedge
 /// facing it, often a small part of it all, and 8 bits' rounding of that
 /// flipped from frame to frame, so bounce light flickered by about 1%.
@@ -214,11 +215,17 @@ impl Storage {
     }
 }
 
-/// The scene, as two textures of world cells: emission and absorption,
-/// `.rgb`, with float texels readable by `textureLoad` (`Rgba32Float` here).
-/// The emission's alpha is scattering, which only bounce light reads.
+/// The scene, as textures of world cells.
+///
+/// Those of light have float texels that `textureLoad` can read, such as
+/// `Rgba32Float`. [`Painter::inputs`](super::Painter::inputs) gives these, drawn from
+/// shapes.
 pub struct Inputs<'a> {
+    /// What each cell emits, `.rgb`. Its alpha is scattering, which only bounce
+    /// light reads.
     pub emission: &'a TextureView,
+    /// What each cell absorbs, `.rgb`, and how open it is, `.a`: 1 in open space,
+    /// which sunlight comes in through.
     pub absorption: &'a TextureView,
     /// Albedo times weight in `.rgb`, weight in `.a`, as the
     /// [`Painter`](super::Painter) draws it: what each cell reflects, for
@@ -236,12 +243,20 @@ pub const TAG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 /// The engine's passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pass {
+    /// Works out how much of the sun each cell sees.
     Sun,
+    /// Makes the scene ready to trace: adds the light that surfaces and media send
+    /// on.
     Prepare,
+    /// Traces the shortest rays through the cells.
     Trace,
+    /// Joins rays into ones twice as long.
     Extend,
+    /// Merges a level's cones with the level's above it.
     Merge,
+    /// Adds a quadrant's light to each cell's.
     Accumulate,
+    /// Adds the quadrants up and blurs them, into the output.
     Resolve,
 }
 
@@ -249,8 +264,12 @@ pub enum Pass {
 /// blur) and the level it writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dispatch {
+    /// The pass it's part of.
     pub pass: Pass,
+    /// The quadrant whose light it works on, or `None` for a pass over the whole
+    /// scene.
     pub quadrant: Option<Quadrant>,
+    /// The cascade level it writes, 0 for the finest.
     pub level: u32,
 }
 
@@ -718,9 +737,10 @@ pub struct HrcEngine {
     id: u64,
 }
 
-/// Light that bounces off walls and media, carried from one frame to the
-/// next (see `prepare.wesl`): colour bleeding off painted walls, and fog
-/// that glows where light crosses it. Each frame adds one bounce, so the
+/// Light that bounces off walls and media: colour bleeding off painted walls,
+/// and fog that glows where light crosses it.
+///
+/// It's carried from one frame to the next (see `prepare.wesl`). Each frame adds one bounce, so the
 /// light settles over a few frames. Set with [`HrcEngine::set_bounce`].
 /// (Floors don't bounce: see `prepare.wesl`.)
 ///
@@ -1078,6 +1098,11 @@ impl HrcEngine {
     /// Each quadrant runs on the grid as it sees it: the ones gathering
     /// along the longer side have more levels. Buffers are shared, sized
     /// for whichever quadrant needs more.
+    ///
+    /// # Panics
+    ///
+    /// If either side isn't a [`valid_side`]. Check first that the device can make
+    /// one so big, with [`fits`](Self::fits): wgpu reports it as an error if it can't.
     pub fn new(device: &Device, size: UVec2, settings: GridSettings, storage: Storage) -> Self {
         Self::build(device, size, settings, storage, Keep::Used, None)
     }
@@ -1085,6 +1110,10 @@ impl HrcEngine {
     /// [`new`](Self::new), but every cone level stays in a buffer of its own
     /// after a frame, for [`cone_buffer`](Self::cone_buffer) to compare with
     /// the CPU's.
+    ///
+    /// # Panics
+    ///
+    /// As [`new`](Self::new) does.
     pub fn keeping_cones(
         device: &Device,
         size: UVec2,

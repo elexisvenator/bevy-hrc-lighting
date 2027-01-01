@@ -48,9 +48,23 @@ use bevy_reflect::std_traits::ReflectDefault;
 
 use crate::{Lobe, Rgb, Tag};
 
-/// What a cell, or something drawn into cells, is made of. Its values are per unit
-/// of length: a cell in a [`Scene`], and a world unit in a
+/// What a cell, or something drawn into cells, is made of.
+///
+/// Its values are per unit of length: a cell in a [`Scene`], and a world unit in a
 /// [`Shape`](crate::shapes::Shape).
+///
+/// ```
+/// # use glam::Vec3;
+/// # use hrc_lighting::LightMaterial;
+/// let wall = LightMaterial::wall();
+/// let lamp = LightMaterial::lamp(Vec3::new(20.0, 15.0, 10.0));
+/// // A bulb a tenth of a unit across, in a game measured in metres.
+/// let bulb = LightMaterial::small_lamp(Vec3::splat(40.0), 0.1);
+/// // A pane two units thick that lets through most of the blue.
+/// let window = LightMaterial::glass(Vec3::new(0.5, 0.7, 0.9), 2.0);
+/// // Smoke that lets 98% of the light through for each unit it crosses.
+/// let smoke = LightMaterial::medium(Vec3::splat(0.98));
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(
     feature = "bevy",
@@ -140,7 +154,9 @@ impl LightMaterial {
 }
 
 /// Whether `side` can be a side of a grid: a power of two of at least 4, or
-/// any multiple of [`SIDE_STEP`]. HRC halves the grid level by level, so a
+/// any multiple of [`SIDE_STEP`].
+///
+/// HRC halves the grid level by level, so a
 /// side that isn't a power of two has a last probe column that falls short
 /// of the edge at the levels that don't divide it; the GPU's passes cover
 /// the grid in tiles that the step keeps whole.

@@ -23,6 +23,27 @@ pub(super) fn build(app: &mut App) {
 /// Lights a camera with grids that follow it, sized for its viewport, with
 /// a cell size from its zoom.
 ///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_hrc_lighting::{GridLighting, LightFollow};
+/// # let mut world = World::new();
+/// # let mut commands = world.commands();
+/// commands.spawn((
+///     Camera2d,
+///     LightFollow {
+///         // Finer light than the usual four.
+///         pixels_per_cell: 2.0,
+///         ..LightFollow::new(GridLighting {
+///             // Lamps light this far, so ones off screen count too.
+///             range: Some(400.0),
+///             ..default()
+///         })
+///     },
+/// ));
+/// ```
+///
+/// # How the grids are placed
+///
 /// - The cell size is the power of two of world units nearest to
 ///   [`pixels_per_cell`](Self::pixels_per_cell) screen pixels, within
 ///   [`cell_sizes`](Self::cell_sizes), or bigger if there'd be more than
@@ -53,6 +74,8 @@ pub(super) fn build(app: &mut App) {
 ///   new size. Two grids are kept, so this builds nothing unless a light
 ///   range in world units makes the levels and sizes differ; only the grids a camera
 ///   shows are lit, so the idle one costs memory alone.
+///
+/// # What it needs of the camera
 ///
 /// The camera needs an orthographic [`Projection`], zoomed by its scale
 /// or by the camera's `Transform` scale. It can have a parent, and goes by

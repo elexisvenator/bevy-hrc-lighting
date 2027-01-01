@@ -8,8 +8,9 @@ use crate::{Interval, Medium};
 /// can matter, so marching stops.
 const CUTOFF: f32 = 1e-7;
 
-/// Integrates the segment from `from` to `to` (in cells) through `scene`,
-/// cell by cell (the Amanatides and Woo DDA). Each cell's piece is integrated
+/// Integrates the segment from `from` to `to` (in cells) through `scene`.
+///
+/// It goes cell by cell (the Amanatides and Woo DDA). Each cell's piece is integrated
 /// exactly. The parts of the segment outside the grid are empty space.
 ///
 /// The result describes light travelling from `to` towards `from`: `from` is

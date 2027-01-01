@@ -80,6 +80,10 @@ fn directions(rays: u32) -> Vec<(Vec2, f32)> {
 
 /// The fluence at every cell centre, from `rays` rays each. Runs on every
 /// core.
+///
+/// # Panics
+///
+/// If `rays` is 0.
 pub fn fluence(scene: &Scene, ring: &EdgeRing, rays: u32) -> Fluence {
     let width = scene.size().x as usize;
     let dirs = directions(rays);

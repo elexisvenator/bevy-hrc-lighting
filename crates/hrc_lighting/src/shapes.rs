@@ -124,7 +124,14 @@ impl Placement {
 pub enum ShapeOutline {
     /// Every point within `radius` of the segment from `a` to `b`: a wall, a
     /// strip light, or a disc when `a` is `b`.
-    Capsule { a: Vec2, b: Vec2, radius: f32 },
+    Capsule {
+        /// One end of the segment.
+        a: Vec2,
+        /// The other end.
+        b: Vec2,
+        /// Half its width, which the rounded ends reach past the segment.
+        radius: f32,
+    },
     /// A triangle, either way round.
     Triangle([Vec2; 3]),
     /// A rectangle at any angle, or one that's been squashed askew: three of
@@ -134,6 +141,28 @@ pub enum ShapeOutline {
 }
 
 /// Something that lights or blocks light: an outline and what fills it.
+///
+/// ```
+/// # use glam::{Vec2, Vec3};
+/// # use hrc_lighting::LightMaterial;
+/// # use hrc_lighting::shapes::Shape;
+/// // A red wall, which stays solid however far the view zooms out.
+/// let wall = Shape::line(Vec2::ZERO, Vec2::new(200.0, 0.0), 8.0, LightMaterial::wall())
+///     .with_albedo(Vec3::new(0.8, 0.1, 0.1))
+///     .at_least(1.0);
+///
+/// // A torch to carry about, whose light doesn't shimmer as it moves.
+/// let flame = LightMaterial::lamp(Vec3::new(20.0, 12.0, 5.0));
+/// let torch = Shape::disc(Vec2::new(60.0, 40.0), 4.0, flame).steady();
+///
+/// // Mist that fills a room of any outline, and glows where light crosses it.
+/// let corners = [(0.0, 0.0), (90.0, 0.0), (90.0, 40.0), (0.0, 70.0)].map(Vec2::from);
+/// let mist = LightMaterial::medium(Vec3::splat(0.99));
+/// let room: Vec<Shape> = Shape::polygon(&corners, mist)
+///     .into_iter()
+///     .map(|part| part.with_scatter(0.01))
+///     .collect();
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "bevy",
@@ -141,8 +170,9 @@ pub enum ShapeOutline {
     reflect(Default, Debug, Clone, PartialEq)
 )]
 pub struct Shape {
+    /// Where it is and how big, in world units.
     pub outline: ShapeOutline,
-    /// Per world unit (see the module docs).
+    /// What fills it, per world unit: see [`shapes`](self#units).
     pub material: LightMaterial,
     /// Added to each covered cell's openness, times its cover: 1 marks open
     /// space, −1 closes it, 0 leaves it.
@@ -167,8 +197,8 @@ pub struct Shape {
     /// like absorption (and at most it): smoke or fog that glows where light
     /// passes through ([`Bounce::scatter`](crate::Bounce)).
     pub scatter: f32,
-    /// Has its light shine one way (see [`aim`](crate::aim)), with
-    /// `GridSettings::aimed`. Where two such shapes overlap, the later one has
+    /// Has its light shine one way (see [`aim`](crate::aim)), in a grid whose
+    /// settings have `aimed` on. Without, it shines all round. Where two such shapes overlap, the later one has
     /// the cell's light, and so has either over one that shines all round.
     pub aim: Option<Aim>,
 }
@@ -335,6 +365,7 @@ impl Shape {
     /// The shape in the cells of a grid at `placement`: what the CPU and
     /// GPU both draw. How it spreads, if it's aimed, goes in the grid's
     /// `lobes`, for the engine ([`Scene::set_lobes`] on the CPU).
+    #[expect(clippy::missing_panics_doc, reason = "every shape is wanted")]
     pub fn in_grid(&self, placement: &Placement, lobes: &mut Lobes) -> GridShape {
         self.fit(placement, lobes, |_| true).expect("wanted")
     }
@@ -778,7 +809,7 @@ impl Walls {
 }
 
 /// Whether a material both glows and absorbs in every channel, so its cover
-/// is an alpha (see the module docs).
+/// is an alpha (see [`shapes`](self#partial-cover)).
 fn is_lamp(material: &LightMaterial) -> bool {
     material.emission.max_element() > 0.0 && material.absorption.min_element() > 0.0
 }
@@ -830,8 +861,11 @@ fn capsule_cover_integral(length: f32, radius: f32) -> f32 {
 /// What kind of outline a [`GridShape`] has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapeKind {
+    /// [`ShapeOutline::Capsule`].
     Capsule = 0,
+    /// [`ShapeOutline::Triangle`].
     Triangle = 1,
+    /// [`ShapeOutline::Parallelogram`].
     Parallelogram = 2,
 }
 
@@ -839,6 +873,7 @@ pub enum ShapeKind {
 /// cell with the thinning of thin ones applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridShape {
+    /// What its points mean.
     pub kind: ShapeKind,
     /// A capsule's ends are the first two; a triangle's corners all three, and
     /// three of a parallelogram's in order, at least a cell across.
@@ -848,9 +883,11 @@ pub struct GridShape {
     /// How far in from there it fades, in cells, or 0 for a crisp edge
     /// ([`Shape::steady`]).
     pub fade: f32,
-    /// Per cell, for a cell it covers fully.
+    /// What it emits per cell, for a cell it covers fully.
     pub emission: Vec3,
+    /// What it absorbs per cell, for a cell it covers fully.
     pub absorption: Vec3,
+    /// What it adds to the openness of a cell it covers fully ([`Shape::open`]).
     pub open: f32,
     /// Albedo times its weight, `.rgb`, and the weight, `.w`, for a cell it
     /// covers fully: the surface texture adds these up, so dividing by
@@ -1044,8 +1081,9 @@ fn touches_triangle(p: Vec2, [a, b, c]: [Vec2; 3]) -> bool {
     (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0)
 }
 
-/// Emission, absorption and openness per cell, of any size, row 0 at the
-/// top. A grid's drawn inputs (the CPU reference for the GPU's), or the
+/// An image of materials: emission, absorption and openness per cell.
+///
+/// It can be any size, and row 0 is at the top. It's a grid's drawn inputs (the CPU reference for the GPU's), or the
 /// texels of a [`Layer`]. Openness is 1 in open space, which sunlight comes in
 /// through, and 0 indoors.
 #[derive(Clone, Debug, PartialEq)]
@@ -1070,6 +1108,7 @@ impl Painting {
         }
     }
 
+    /// Cells across (`x`) and down (`y`).
     pub fn size(&self) -> UVec2 {
         self.size
     }
@@ -1233,6 +1272,10 @@ impl Painting {
 
     /// The scene the engine lights: each cell's material, and open space
     /// where its openness is over ½.
+    ///
+    /// # Panics
+    ///
+    /// If it isn't a size that a [`Scene`] can be ([`Scene::with_size`]).
     pub fn scene(&self) -> Scene {
         let mut scene = Scene::with_size(self.size);
         for y in 0..self.size.y as i32 {
@@ -1274,6 +1317,7 @@ impl Painting {
 /// material per world unit, and openness, row 0 at the top.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
+    /// The image.
     pub texels: Painting,
     /// Puts the unit square round the origin, `y` up, where the image is in the
     /// world: see [`over_rect`] for one that's upright.
@@ -1327,8 +1371,11 @@ pub fn footprint(size: UVec2, over: Affine2, placement: &Placement) -> Option<Fo
 /// parallelogram, if the layer is turned or squashed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Footprint {
+    /// The grid's top left corner, in texels from the layer's.
     pub origin: Vec2,
+    /// From one cell to the next across, in texels.
     pub right: Vec2,
+    /// From one cell to the next down, in texels.
     pub down: Vec2,
 }
 

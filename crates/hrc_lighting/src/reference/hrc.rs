@@ -150,6 +150,10 @@ pub fn fluence(scene: &Scene, ring: &EdgeRing) -> Fluence {
 }
 
 /// The fluence at every cell. Runs the four quadrants on their own threads.
+#[expect(
+    clippy::missing_panics_doc,
+    reason = "only if a thread of its own does"
+)]
 pub fn fluence_with(scene: &Scene, ring: &EdgeRing, settings: GridSettings) -> Fluence {
     let quadrants = thread::scope(|s| {
         let handles =

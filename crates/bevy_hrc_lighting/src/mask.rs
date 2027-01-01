@@ -27,8 +27,23 @@ pub(super) fn build(app: &mut App) {
 }
 
 /// Lights only part of a [`RadianceCascades2d`](super::RadianceCascades2d)
-/// camera's view: the pixels where what's drawn on `layers` is white. The
-/// rest shows as the camera drew it, unlit, so a wall or a starfield drawn
+/// camera's view.
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy::camera::visibility::RenderLayers;
+/// # use bevy_hrc_lighting::{LightFollow, LightMask};
+/// # let mut world = World::new();
+/// # let mut commands = world.commands();
+/// const LIT: RenderLayers = RenderLayers::layer(1);
+/// commands.spawn((Camera2d, LightFollow::default(), LightMask { layers: LIT }));
+/// // A floor, and its shape in white on the mask. Nothing else is lit.
+/// let size = Vec2::new(320.0, 180.0);
+/// commands.spawn(Sprite::from_color(Color::srgb(0.4, 0.4, 0.5), size));
+/// commands.spawn((Sprite::from_color(Color::WHITE, size), LIT));
+/// ```
+///
+/// The pixels where what's drawn on `layers` is white are lit. The rest shows as the camera drew it, unlit, so a wall or a starfield drawn
 /// there keeps its own colour. Grey lights a pixel part of the way, so an
 /// edge smoothed by MSAA stays smooth.
 ///
@@ -43,6 +58,7 @@ pub(super) fn build(app: &mut App) {
 #[derive(Component, Clone, Debug, Reflect)]
 #[reflect(Component, Default, Debug, Clone)]
 pub struct LightMask {
+    /// What draws the mask. Keep these for the mask alone.
     pub layers: RenderLayers,
 }
 

@@ -8,9 +8,10 @@ use super::hrc::{self, GridSettings};
 use crate::sun::{Strip, SunLines, how_open, step_transmittance};
 use crate::{EdgeRing, Fluence, LightMaterial, Medium, Scene, Sun};
 
-/// Each cell's visibility of a sun towards `angle`, row by row: the light
-/// that gets to it along the two lines beside it from the grid's edge, all of
-/// it where those start in open space and none where they don't.
+/// Each cell's visibility of a sun towards `angle`, row by row.
+///
+/// It's the light that gets to the cell along the two lines beside it from the
+/// grid's edge, all of it where those start in open space and none where they don't.
 ///
 /// A cell's own absorption doesn't count against it, only that of the cells
 /// before it, so a wall's face towards the sun is lit.

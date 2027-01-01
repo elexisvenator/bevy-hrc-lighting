@@ -40,8 +40,10 @@ pub(super) fn build(app: &mut App) {
     }
 }
 
-/// Surface maps for the sprite on the same entity: give the entity a `Sprite`
-/// for its colour, and these for what it's made of. A child draws each, where
+/// Surface maps for the sprite on the same entity.
+///
+/// Give the entity a `Sprite` for its colour, and these for what it's made of. A
+/// child draws each, where
 /// the sprite is and as big, for the cameras with [`LightSurfaces`].
 ///
 /// ```
@@ -71,6 +73,7 @@ pub(super) fn build(app: &mut App) {
 /// half. They don't follow its `image_mode`.
 ///
 /// It needs the `sprites` feature, which is on by default.
+#[cfg_attr(docsrs, doc(cfg(feature = "sprites")))]
 #[derive(Component, Clone, Debug, Default, Reflect, FromTemplate)]
 #[require(Transform, Visibility)]
 #[reflect(Component, Default, Debug, Clone)]
@@ -78,12 +81,18 @@ pub struct LitSprite {
     /// How big the maps are drawn, in world units, if not as big as the
     /// `Sprite`. Without a `Sprite`, nothing is drawn unless this says.
     pub size: Option<Vec2>,
+    /// Which way it faces, in red and green, and its height, in blue: see
+    /// [`LightSurfaces::normals`].
     #[template(built_in)]
     pub normals: Option<Handle<Image>>,
+    /// Roughness in red, metalness in green and brushing in blue: see
+    /// [`LightSurfaces::material`].
     #[template(built_in)]
     pub material: Option<Handle<Image>>,
+    /// Wetness in red and dirt in green: see [`LightSurfaces::weather`].
     #[template(built_in)]
     pub weather: Option<Handle<Image>>,
+    /// What it shows of itself, unlit: see [`LightSurfaces::emissive`].
     #[template(built_in)]
     pub emissive: Option<Handle<Image>>,
     /// Which layers each kind of map goes on, if not all those that cameras'
@@ -107,6 +116,7 @@ impl LitSprite {
 /// One of a [`LitSprite`]'s maps, on a child of it. The child has a `Sprite` or a
 /// mesh, so a query for a game's own sprites can leave these out:
 /// `Without<LitSpriteMap>`.
+#[cfg_attr(docsrs, doc(cfg(feature = "sprites")))]
 #[derive(Component, Debug, Reflect)]
 #[reflect(Component, Debug)]
 pub struct LitSpriteMap(pub SurfaceMap);

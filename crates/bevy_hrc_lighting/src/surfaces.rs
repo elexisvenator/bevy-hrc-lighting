@@ -29,9 +29,49 @@ pub(super) fn build(app: &mut App) {
 }
 
 /// Shades a [`RadianceCascades2d`](super::RadianceCascades2d) camera's view
-/// per pixel, from maps drawn on render layers: give each kind of map its
-/// own layers, and draw each object's map there as a sprite where its
-/// colour sprite is. Kinds left `None` are as if drawn flat, matte,
+/// per pixel, from maps drawn on render layers.
+///
+/// Give each kind of map its own layers, and draw each object's map there as a
+/// sprite where its colour sprite is. [`LitSprite`](super::LitSprite) does that
+/// for you.
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy::camera::visibility::RenderLayers;
+/// # use bevy_hrc_lighting::{
+/// #     GridLighting, LightDirection, LightFollow, LightSurfaces, RadianceCascades2d, Shading,
+/// # };
+/// # let mut world = World::new();
+/// # let mut commands = world.commands();
+/// const NORMALS: RenderLayers = RenderLayers::layer(1);
+/// commands.spawn((
+///     Camera2d,
+///     // Shading goes by where light comes from.
+///     LightFollow::new(GridLighting {
+///         direction: LightDirection::Mean,
+///         ..default()
+///     }),
+///     LightSurfaces {
+///         normals: Some(NORMALS),
+///         ..default()
+///     },
+///     RadianceCascades2d {
+///         shading: Some(Shading::default()),
+///         ..default()
+///     },
+/// ));
+/// // A ramp that faces right, and the same on the normal map.
+/// let size = Vec2::splat(32.0);
+/// commands.spawn(Sprite::from_color(Color::WHITE, size));
+/// commands.spawn((
+///     Sprite::from_color(Color::linear_rgb(0.85, 0.5, 0.0), size),
+///     NORMALS,
+/// ));
+/// ```
+///
+/// # The maps
+///
+/// Kinds left `None` are as if drawn flat, matte,
 /// dielectric, dry, clean and dark. The maps' values are data, linear, in
 /// red, green and blue; alpha is only how much of a pixel a sprite covers,
 /// blending its values over what's beneath, as sprites do. (Sprite colours
@@ -67,9 +107,13 @@ pub(super) fn build(app: &mut App) {
 #[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, Clone, PartialEq)]
 pub struct LightSurfaces {
+    /// Which way surfaces face, in red and green, and their height, in blue.
     pub normals: Option<RenderLayers>,
+    /// Roughness in red, metalness in green and brushing in blue.
     pub material: Option<RenderLayers>,
+    /// Wetness in red and dirt in green.
     pub weather: Option<RenderLayers>,
+    /// What surfaces show of themselves, unlit: screens, signs, embers.
     pub emissive: Option<RenderLayers>,
 }
 
@@ -96,13 +140,18 @@ impl LightSurfaces {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 #[reflect(Debug, Clone, PartialEq)]
 pub enum SurfaceMap {
+    /// [`LightSurfaces::normals`]: which way surfaces face, and their height.
     Normals,
+    /// [`LightSurfaces::material`]: roughness, metalness and brushing.
     Material,
+    /// [`LightSurfaces::weather`]: wetness and dirt.
     Weather,
+    /// [`LightSurfaces::emissive`]: what surfaces show of themselves.
     Emissive,
 }
 
 impl SurfaceMap {
+    /// Every kind, in the order that [`LightSurfaceImages`] has them.
     pub const ALL: [Self; 4] = [Self::Normals, Self::Material, Self::Weather, Self::Emissive];
 
     pub(super) fn layers(self, surfaces: &LightSurfaces) -> Option<&RenderLayers> {

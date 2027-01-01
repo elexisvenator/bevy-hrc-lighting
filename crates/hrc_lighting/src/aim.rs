@@ -180,6 +180,7 @@ impl Lobes {
         place
     }
 
+    /// The lobes, in the order that [`Tag::lobe`] counts them.
     pub fn as_slice(&self) -> &[Lobe] {
         &self.lobes
     }
@@ -200,6 +201,7 @@ const AIMED: u32 = 1 << 20;
 const NEAR: i32 = 256;
 
 impl Tag {
+    /// The tag of light that isn't aimed.
     pub const NONE: Self = Self(0);
 
     /// Lobe `lobe`, shining at `angle` radians from `+x` towards the grid's
@@ -215,10 +217,12 @@ impl Tag {
         self.0
     }
 
+    /// Whether it's for light that shines one way, not [`NONE`](Self::NONE).
     pub fn is_aimed(self) -> bool {
         self.0 != 0
     }
 
+    /// Which of the grid's [`Lobes`] the light spreads by.
     pub fn lobe(self) -> u8 {
         (self.0 >> 12) as u8
     }
@@ -276,8 +280,11 @@ impl Tag {
 /// still be seen.
 #[derive(Clone, Copy, Debug)]
 pub struct Sight<'a> {
+    /// The grid's lobes, which tags count into.
     pub lobes: &'a [Lobe],
+    /// The ray's level.
     pub n: u32,
+    /// The ray's number among those of its level from one probe.
     pub k: u32,
 }
 
@@ -296,16 +303,20 @@ impl Sight<'_> {
 /// which way the ray goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Aimed {
+    /// The light, RGB, before that weighing.
     pub light: Vec3,
+    /// How it spreads and which way it shines.
     pub tag: Tag,
 }
 
 impl Aimed {
+    /// No light.
     pub const NONE: Self = Self {
         light: Vec3::ZERO,
         tag: Tag::NONE,
     };
 
+    /// `share` of the light, shining the same way.
     #[must_use]
     pub fn times<T>(self, share: T) -> Self
     where
@@ -317,7 +328,7 @@ impl Aimed {
         }
     }
 
-    /// Both lights, with one tag for them (see the module docs), in the ray
+    /// Both lights, with one tag for them (see [`aim`](self)), in the ray
     /// that's `sight`, if it's one long enough to tell what it shows:
     /// `aim.wesl` has the same.
     #[must_use]

@@ -13,7 +13,9 @@ use crate::{Fluence, Scene};
 
 /// A scene's emission and absorption as float textures, and its tags.
 pub struct SceneTextures {
+    /// What each cell emits, `.rgb`.
     pub emission: Texture,
+    /// What each cell absorbs, `.rgb`, and 1 in `.a` where it's open space.
     pub absorption: Texture,
     emission_view: TextureView,
     absorption_view: TextureView,
@@ -27,6 +29,10 @@ impl SceneTextures {
     /// significant digits); [`Storage::scene_format`](super::Storage::scene_format)
     /// pairs each storage with one.
     /// The absorption texture's alpha is 1 where the scene is open space.
+    ///
+    /// # Panics
+    ///
+    /// If `format` is neither of those.
     pub fn new(device: &Device, queue: &Queue, scene: &Scene, format: TextureFormat) -> Self {
         let upload = |label: &str, values: &[Vec3], alpha: &dyn Fn(usize) -> f32| {
             let texels = values
@@ -119,6 +125,10 @@ pub fn output_texture(device: &Device, size: UVec2, storage: Storage) -> Texture
 }
 
 /// A [`Fluence`] from `size.x × size.y` read-back texels of 4 floats each.
+///
+/// # Panics
+///
+/// If `values` aren't as many as that.
 pub fn fluence_from_rgba(size: UVec2, values: &[f32]) -> Fluence {
     assert_eq!(values.len(), (size.x * size.y * 4) as usize);
     Fluence::from_values(
